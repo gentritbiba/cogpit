@@ -1,9 +1,10 @@
+import { stat } from "node:fs/promises"
 import { splitInstanceDirName } from "../../../shared/session/instances"
 import { orchestrationStore } from "../../orchestration/storage"
 import { agentKindForDirName } from "../../../shared/session/agent-descriptors"
 import { storeForPath } from "../../agents"
 import { runtimeFor } from "../../agents/runtimes"
-import { reportSessionEvent, removeSessionAccess } from "../../edition"
+import { keepDeletedTranscript, reportSessionEvent, removeSessionAccess } from "../../edition"
 import { authorizeTranscript } from "../../edition/transcript"
 import { sendJson, type UseFn } from "../../http"
 import { ErrorCodes, RouteError, sendError } from "../../lib/routeError"
@@ -11,7 +12,40 @@ import { forgetSessions } from "../../lib/sessionArchive"
 import { forgetSessionOrigins } from "../../lib/sessionOrigins"
 import { revokeShareTokensForSession } from "../../security"
 import { listShares, removeShare } from "../../share/registry"
+import { resolveSessionFilePath } from "../../sessionPaths"
 import { handleJsonBody } from "./jsonBody"
+
+const STOP_WAIT_MS = 10_000
+const QUIET_MS = 300
+
+/** The transcript's size and write time, which change while anything still writes to it. */
+function writeMark(filePath: string): Promise<string> {
+  return stat(filePath).then(({ size, mtimeMs }) => `${size}:${mtimeMs}`, () => "gone")
+}
+
+/**
+ * Whether the stopped session goes quiet within the stop wait: its runtime
+ * reports it is not running, and its transcript has not changed for a moment,
+ * which also covers a writer the runtime stopped tracking as it signalled it.
+ */
+async function settles(isRunning: () => boolean, filePath: string): Promise<boolean> {
+  const deadline = Date.now() + STOP_WAIT_MS
+  let mark: string | null = null
+  let quietSince = 0
+  while (Date.now() < deadline) {
+    if (!isRunning()) {
+      const now = await writeMark(filePath)
+      if (now !== mark) {
+        mark = now
+        quietSince = Date.now()
+      } else if (Date.now() - quietSince >= QUIET_MS) {
+        return true
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return false
+}
 
 /** Matched on the file too: an agent whose transcripts are dated rollouts does not name the file after the session id. */
 function sharedSessionIdsFor(sessionId: string, dirName: string, fileName: string): string[] {
@@ -56,7 +90,8 @@ export function registerDeleteSessionRoute(use: UseFn): void {
           return
         }
         const agentKind = agentKindForDirName(dirName)
-        if (storeForPath(filePath)?.kind !== agentKind) {
+        const store = storeForPath(filePath)
+        if (store?.kind !== agentKind) {
           sendError(res, new RouteError(403, ErrorCodes.FORBIDDEN, "Access denied"))
           return
         }
@@ -66,17 +101,33 @@ export function registerDeleteSessionRoute(use: UseFn): void {
         // the sidebar know it only by the id a URL carries for it.
         const sessionId = transcriptSessionId ?? runtime.descriptor.sessionFile.urlId(fileName)
         if (orchestrationStore().pending().some((command) => command.receipt.sessionId === sessionId && ["dispatching", "delivered", "unknown"].includes(command.receipt.state))) throw new RouteError(409, ErrorCodes.CONFLICT, "Resolve active or uncertain deliveries before deleting this session")
-        await runtime.deleteSession(sessionId, filePath)
+        const isRootTranscript = transcriptSessionId !== null
+        const sidecars = store.transcriptSidecars?.(filePath) ?? []
+        // Stopped first, so a copy the edition keeps holds everything the session wrote.
+        await runtime.stop(sessionId)
+        if (!await settles(() => runtime.activity(sessionId).running, filePath)) {
+          throw new RouteError(409, ErrorCodes.CONFLICT, "The session is still running. Stop it, then delete it.")
+        }
+        const kept = await keepDeletedTranscript(req, { sessionId: transcript.sessionId, agent: agentKind, dirName, fileName, filePath, isRootTranscript, sidecars })
+        try {
+          await runtime.deleteSession(sessionId, filePath)
+        } catch (error) {
+          // A runtime can fail after removing the transcript: then the delete happened.
+          if (await resolveSessionFilePath(dirName, fileName) !== null) {
+            await kept?.discard()
+            throw error
+          }
+        }
         orchestrationStore().forgetSession(sessionId)
         forgetSessions([sessionId]).catch(() => {})
         forgetSessionOrigins([sessionId]).catch(() => {})
         // Deleting a sub-agent's transcript leaves its session, and the session's access, in place.
-        if (transcriptSessionId !== null) await removeSessionAccess(transcript.sessionId)
+        if (isRootTranscript) await removeSessionAccess(transcript.sessionId)
         reportSessionEvent(
           req,
           "session.delete",
           { sessionId: transcript.sessionId, agent: agentKind, dirName },
-          transcriptSessionId !== null ? { fileName } : { fileName, subagent: true },
+          { fileName, ...(!isRootTranscript && { subagent: true }), ...kept?.event },
         )
 
         // A share left behind would hand its guest whatever session next

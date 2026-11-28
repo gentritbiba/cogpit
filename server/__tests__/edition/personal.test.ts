@@ -11,6 +11,7 @@ import {
   editionOwnsSignIn,
   filterVisible,
   handPrompt,
+  keepDeletedTranscript,
   markDecided,
   mayActHostWide,
   parseScope,
@@ -73,6 +74,18 @@ describe("personal edition", () => {
     recordSessionOwner(req, SESSION, "claude")
     markDecided(req)
     await expect(removeSessionAccess(SESSION)).resolves.toBeUndefined()
+  })
+
+  it("keeps no copy of a deleted transcript", async () => {
+    await expect(keepDeletedTranscript(req, {
+      sessionId: SESSION,
+      agent: "claude",
+      dirName: "-Users-me-proj",
+      fileName: `${SESSION}.jsonl`,
+      filePath: `/nowhere/${SESSION}.jsonl`,
+      isRootTranscript: true,
+      sidecars: [],
+    })).resolves.toBeNull()
   })
 
   it("passes every request through authorization", () => {

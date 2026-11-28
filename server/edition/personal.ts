@@ -74,6 +74,8 @@ export const PERSONAL_EDITION: EditionModule = {
     send: (_req, runtime, sessionId, request) => runtime.send(sessionId, request),
     hand: (_req, _prompt, deliver) => deliver(),
   },
+  // The one owner's delete is final.
+  deletions: { keep: async () => null },
   sessionSettings: {
     settleTurn: async (_req, _session, request) => request,
     holdLiveUpdate: (updates) => updates,

@@ -13,7 +13,9 @@ import type {
   AuthEventData,
   AuthorizedSession,
   DataArgs,
+  DeletedTranscript,
   HandedPrompt,
+  KeptTranscript,
   ItemVisibility,
   LineageHint,
   SendContext,
@@ -202,6 +204,14 @@ export function observeAgentTeam(teamName: string): void {
 /** Tell the session's open streams its stored config changed, where the edition streams it. Never throws. */
 export function announceSessionConfig(sessionId: string): void {
   editionModule().access.announceSessionConfig(sessionId)
+}
+
+/**
+ * Called before a transcript is deleted: the edition may keep a copy, and
+ * throws to refuse the delete when it cannot. Null when it keeps none.
+ */
+export function keepDeletedTranscript(req: IncomingMessage, transcript: DeletedTranscript): Promise<KeptTranscript | null> {
+  return editionModule().deletions.keep(req, transcript)
 }
 
 // ── Browser profiles ─────────────────────────────────────────────────

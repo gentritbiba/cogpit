@@ -77,6 +77,8 @@ vi.mock("../../config", async (importOriginal) => ({
 }))
 
 vi.mock("../../sdk-session", () => ({
+  sdkSessions: new Map(),
+  isSDKQueryLive: vi.fn(() => false),
   stopSDKSession: vi.fn(() => false),
   cleanupAllSDKSessions: vi.fn(() => 0),
   interruptSDKTurn: vi.fn(),
