@@ -9,27 +9,51 @@ const option = (name) => { const index = process.argv.indexOf(name); return inde
 const log = option("--log")
 const record = (method, params) => { if (log) appendFileSync(log, JSON.stringify({ method, params }) + "\n") }
 const version = option("--version") ?? "1.5.16"
-const configOptions = () => [
-  { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-3.8-flash", options: [{ value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }, { value: "gemini-pro-agent", name: "Gemini 3.1 Pro" }] },
-  { id: "thinking_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "medium", options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
-  { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }, { value: "plan", name: "Plan" }] },
+// Like the real agent, it reports thinking levels only for the selected model, and each model has its own.
+const MODELS = [
+  { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash", thinking: ["low", "medium", "high"] },
+  { value: "gemini-pro-agent", name: "Gemini 3.1 Pro", thinking: ["low", "high"] },
+  { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)", thinking: [] },
 ]
+const level = (value) => ({ value, name: value[0].toUpperCase() + value.slice(1) })
+const sessions = new Map()
+const state = (sessionId) => sessions.get(sessionId) ?? sessions.set(sessionId, { model: "gemini-3.8-flash", thinking: "medium", mode: "default" }).get(sessionId)
+const configOptions = (sessionId) => {
+  const { model, thinking, mode } = state(sessionId)
+  const levels = MODELS.find((value) => value.value === model).thinking
+  return [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: MODELS.map(({ value, name }) => ({ value, name })) },
+    ...levels.length ? [{ id: "thinking_level", name: "Thinking", category: "thought_level", type: "select", currentValue: thinking, options: levels.map(level) }] : [],
+    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode, options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }, { value: "plan", name: "Plan" }] },
+  ]
+}
 const cancellations = new Map()
 const app = agent({ name: "Antigravity ACP Server" })
 app.onRequest("initialize", ({ params }) => {
   record("initialize", params)
-  return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: "Antigravity ACP Server", version }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {} }, promptCapabilities: { image: true, audio: true, embeddedContext: true } }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] }
+  return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: "Antigravity ACP Server", version }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {}, close: {} }, promptCapabilities: { image: true, audio: true, embeddedContext: true } }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] }
 })
 app.onRequest("session/new", ({ params }) => {
   record("session/new", params)
   if (process.argv.includes("--signed-out")) throw new RequestError(-32000, "Authentication required")
-  return { sessionId: randomUUID(), configOptions: configOptions() }
+  const sessionId = randomUUID()
+  return { sessionId, configOptions: configOptions(sessionId) }
 })
-app.onRequest("session/resume", ({ params }) => { record("session/resume", params); return { configOptions: configOptions() } })
-app.onRequest("session/load", ({ params }) => { record("session/load", params); return { configOptions: configOptions() } })
+app.onRequest("session/resume", ({ params }) => {
+  record("session/resume", params)
+  if (params.sessionId.startsWith("gone-")) throw new RequestError(-32603, `Failed to read session ${params.sessionId}`)
+  return { configOptions: configOptions(params.sessionId) }
+})
+app.onRequest("session/load", ({ params }) => { record("session/load", params); return { configOptions: configOptions(params.sessionId) } })
+app.onRequest("session/close", ({ params }) => { record("session/close", params); sessions.delete(params.sessionId); return {} })
 app.onRequest("session/set_config_option", ({ params }) => {
   record("session/set_config_option", params)
-  return { configOptions: configOptions().map((value) => value.id === params.configId ? { ...value, currentValue: params.value } : value) }
+  const current = state(params.sessionId)
+  const key = { model: "model", thinking_level: "thinking", mode: "mode" }[params.configId]
+  current[key] = params.value
+  const levels = MODELS.find((value) => value.value === current.model).thinking
+  if (key === "model" && !levels.includes(current.thinking)) current.thinking = levels[0]
+  return { configOptions: configOptions(params.sessionId) }
 })
 app.onNotification("session/cancel", ({ params }) => { cancellations.get(params.sessionId)?.({ stopReason: "cancelled" }); cancellations.delete(params.sessionId) })
 app.onRequest("session/prompt", async ({ params, client }) => {

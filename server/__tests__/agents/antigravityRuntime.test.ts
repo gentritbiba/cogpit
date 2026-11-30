@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { createAcpRuntime } from "../../agents/acpRuntime"
 import { createAntigravityStore } from "../../agents/acpStore"
 import { antigravityProfile, antigravityToolUse, antigravityTurnSettings } from "../../agents/antigravityRuntime"
 import type { AgentRuntime } from "../../agents/runtimeTypes"
-import { descriptorFor } from "../../../shared/session/agent-descriptors"
+import { ANTIGRAVITY_TRANSCRIPTS_DIR, descriptorFor } from "../../../shared/session/agent-descriptors"
 import { formatFor, formatForText } from "../../../shared/session/agents"
 import { instanceSessionId } from "../../../shared/session/instances"
 
@@ -37,6 +37,15 @@ async function requests(method: string): Promise<Record<string, unknown>[]> {
   return lines.filter((line) => line.method === method).map((line) => line.params)
 }
 
+async function eventually(method: string, count: number): Promise<Record<string, unknown>[]> {
+  const deadline = Date.now() + 10000
+  for (;;) {
+    const found = await requests(method)
+    if (found.length >= count || Date.now() > deadline) return found
+    await new Promise((done) => setTimeout(done, 20))
+  }
+}
+
 async function until(predicate: () => boolean, timeout = 10000): Promise<void> {
   const deadline = Date.now() + timeout
   while (!predicate()) {
@@ -44,6 +53,15 @@ async function until(predicate: () => boolean, timeout = 10000): Promise<void> {
     await new Promise((done) => setTimeout(done, 20))
   }
 }
+
+const probeFile = () => join(home, ANTIGRAVITY_TRANSCRIPTS_DIR, ".model-probe")
+const levels = (...values: string[]) => values.map((value) => ({ value, label: value[0]!.toUpperCase() + value.slice(1) }))
+const CATALOG = [
+  { value: "", label: "Provider default", supportsEffort: false },
+  { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash", supportsEffort: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: levels("low", "medium", "high") },
+  { value: "gemini-pro-agent", label: "Gemini 3.1 Pro", supportsEffort: true, defaultReasoningEffort: "low", supportedReasoningEfforts: levels("low", "high") },
+  { value: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 (Thinking)", supportsEffort: false },
+]
 
 const start = (agent: AgentRuntime, message = "hello", extra: object = {}) => agent.start({ cwd: home, dirName: descriptor.dirName.encode(home), message, ...extra })
 
@@ -79,15 +97,45 @@ describe("Antigravity runtime", () => {
     ])
   })
 
-  it("lists the account's models, with thinking levels only on the one the agent reported them for", async () => {
+  it("lists every model before any session starts, each with its own thinking levels", async () => {
     const agent = runtime()
-    const started = await start(agent)
-    await finished(agent, started.sessionId)
-    expect(await agent.listModels()).toEqual([
-      { value: "", label: "Provider default", supportsEffort: false },
-      { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash", supportsEffort: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }] },
-      { value: "gemini-pro-agent", label: "Gemini 3.1 Pro", supportsEffort: false },
+    expect(await agent.listModels()).toEqual(CATALOG)
+    expect(await requests("session/new")).toEqual([{ cwd: tmpdir(), mcpServers: [] }])
+    const probe = await readFile(probeFile(), "utf8")
+    expect(await requests("session/set_config_option")).toEqual([
+      { sessionId: probe, configId: "model", value: "gemini-pro-agent" },
+      { sessionId: probe, configId: "model", value: "claude-sonnet-4-6" },
     ])
+    expect(await eventually("session/close", 1)).toEqual([{ sessionId: probe }])
+    expect(await readdir(join(home, ANTIGRAVITY_TRANSCRIPTS_DIR))).toEqual([".model-probe"])
+  })
+
+  it("reads the catalog once, and from the same agent session after a restart", async () => {
+    const first = runtime()
+    await first.listModels()
+    expect(await first.listModels()).toEqual(CATALOG)
+    await first.shutdown()
+    const second = runtime()
+    expect(await second.listModels()).toEqual(CATALOG)
+    expect(await requests("session/new")).toHaveLength(1)
+    expect(await requests("session/resume")).toEqual([{ sessionId: await readFile(probeFile(), "utf8"), cwd: tmpdir(), mcpServers: [] }])
+  })
+
+  it("starts a new catalog session when the agent no longer has the saved one", async () => {
+    await mkdir(join(home, ANTIGRAVITY_TRANSCRIPTS_DIR), { recursive: true })
+    await writeFile(probeFile(), "gone-1")
+    const agent = runtime()
+    expect(await agent.listModels()).toEqual(CATALOG)
+    expect(await requests("session/resume")).toEqual([{ sessionId: "gone-1", cwd: tmpdir(), mcpServers: [] }])
+    expect(await requests("session/new")).toHaveLength(1)
+    expect(await readFile(probeFile(), "utf8")).not.toBe("gone-1")
+  })
+
+  it("has no catalog while signed out, and asks again next time", async () => {
+    const agent = runtime("--signed-out")
+    expect(await agent.listModels()).toBeNull()
+    expect(await agent.listModels()).toBeNull()
+    expect(await requests("session/new")).toHaveLength(2)
   })
 
   it("refuses a model the account does not offer instead of falling back", async () => {

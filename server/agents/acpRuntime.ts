@@ -1,8 +1,9 @@
 import { isSessionStarting } from "./runtimeTypes"
 import { beforeFirstTurn } from "./startup"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { randomUUID } from "node:crypto"
 import { publishError, publishAgentProgress } from "../lib/streamBus"
@@ -10,6 +11,8 @@ import { resolveAgentCommand } from "../lib/binaryResolver"
 import * as acp from "@agentclientprotocol/sdk"
 import { descriptorFor, type AgentKind, type ModelOption } from "../../shared/session/agent-descriptors"
 import { acpStore } from "./acpStore"
+import { MODEL_FETCH_TIMEOUT_MS } from "./modelCatalog"
+import { withTimeout } from "./timeout"
 import type { AgentStore } from "./types"
 import { pluginSkillContext } from "../plugins/skillContext"
 import { AgentRuntimeError, reportSessionId, selectAvailableDecision, resolvedApproval, type AgentRuntime, type PendingApproval, type PendingQuestion, type ApprovalDecision, type SendRequest, type TurnResult } from "./runtimeTypes"
@@ -79,6 +82,18 @@ export function selectOptions(option: acp.SessionConfigOption): acp.SessionConfi
   return option.options.flatMap((value) => "group" in value ? value.options : [value])
 }
 
+const selectConfig = (options: acp.SessionConfigOption[] | null | undefined, category: string) => options?.find((option) => option.category === category && option.type === "select")
+
+/** Beside the transcripts: the agent's session the model catalog is read from, reused so each read leaves no new conversation. */
+const MODEL_PROBE_FILE = ".model-probe"
+
+function modelRow(choice: acp.SessionConfigSelectOption, thought: acp.SessionConfigOption | undefined): ModelOption {
+  const row = { value: choice.value, label: choice.name, ...choice.description ? { description: choice.description } : {} }
+  const efforts = thought ? selectOptions(thought).map((option) => ({ value: option.value, label: option.name })) : []
+  if (!thought || !efforts.length) return { ...row, supportsEffort: false }
+  return { ...row, supportsEffort: true, supportedReasoningEfforts: efforts, defaultReasoningEffort: String(thought.currentValue) }
+}
+
 const defaultToolUse = (tool: AcpToolCallState): AcpToolUse => ({ name: tool.title || tool.kind || "Tool", input: (tool.rawInput ?? {}) as Record<string, unknown> })
 
 export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
@@ -93,6 +108,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   let child: ChildProcessWithoutNullStreams | undefined
   let ready: Promise<acp.ClientConnection> | undefined
   let initialization: acp.InitializeResponse | undefined
+  let catalog: Promise<ModelOption[] | null> | undefined
   let generation = 0
   let requests = 0
   const error = (status: number, message: string) => new AgentRuntimeError(status, "ACP_ERROR", message)
@@ -127,6 +143,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     connection = undefined
     ready = undefined
     initialization = undefined
+    catalog = undefined
     cancelPending()
     sessions.clear()
     child?.kill()
@@ -251,7 +268,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   }
   async function applySettings(session: LiveSession, settings: AcpTurnSetting[]): Promise<void> {
     for (const setting of settings) {
-      const option = session.configOptions?.find((value) => value.category === setting.category && value.type === "select")
+      const option = selectConfig(session.configOptions, setting.category)
       const offered = option ? selectOptions(option).some((value) => value.value === setting.value) : false
       if (!option || !offered) {
         if (setting.required) throw error(400, `${profile.label} did not offer ${setting.category === "model" ? "this model" : `the ${setting.category} "${setting.value}"`}`)
@@ -331,6 +348,38 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     if (request.message || request.images?.length) { const outcome = await send(id, request); void outcome.completion?.catch(() => {}) }
     return { sessionId: id, dirName, cwd: request.cwd, ...path, initialContent: readFileSync(path.filePath, "utf8") }
   }
+  async function openProbe(connected: acp.ClientConnection, signal: AbortSignal): Promise<{ sessionId: string; configOptions: acp.SessionConfigOption[] }> {
+    const root = store.sessionsRoot()
+    const file = root && initialization?.agentCapabilities?.sessionCapabilities?.resume ? join(root, MODEL_PROBE_FILE) : undefined
+    const params: acp.NewSessionRequest = { cwd: tmpdir(), mcpServers: [] }
+    const saved = file && existsSync(file) ? readFileSync(file, "utf8").trim() : ""
+    if (saved) {
+      const resumed = await connected.agent.request("session/resume", { ...params, sessionId: saved }, { cancellationSignal: signal }).catch(() => undefined)
+      if (resumed) return { sessionId: saved, configOptions: resumed.configOptions ?? [] }
+    }
+    const created = await connected.agent.request("session/new", params, { cancellationSignal: signal })
+    if (file) { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, created.sessionId, { mode: 0o600 }) }
+    return { sessionId: created.sessionId, configOptions: created.configOptions ?? [] }
+  }
+  /** Every model the agent offers, each with the thinking levels it reports once that model is selected. */
+  async function readCatalog(): Promise<ModelOption[] | null> {
+    const connected = await connect()
+    const signal = AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS)
+    const probe = await openProbe(connected, signal)
+    try {
+      let options = probe.configOptions
+      const model = selectConfig(options, "model")
+      if (!model) return null
+      const rows: ModelOption[] = []
+      for (const choice of selectOptions(model)) {
+        if (selectConfig(options, "model")?.currentValue !== choice.value) options = (await connected.agent.request("session/set_config_option", { sessionId: probe.sessionId, configId: model.id, value: choice.value }, { cancellationSignal: signal })).configOptions
+        rows.push(modelRow(choice, selectConfig(options, "thought_level")))
+      }
+      return [{ value: "", label: "Provider default", supportsEffort: false }, ...rows]
+    } finally {
+      if (initialization?.agentCapabilities?.sessionCapabilities?.close) void connected.agent.request("session/close", { sessionId: probe.sessionId }).catch(() => {})
+    }
+  }
   const runtime: AgentRuntime = {
     kind: profile.kind, descriptor,
     start,
@@ -370,15 +419,11 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     },
     async describeRuntime() { await connect(); return initialization },
     async listModels() {
-      const options = [...sessions.values()].find((session) => session.configOptions?.some((option) => option.category === "model"))?.configOptions ?? []
-      const model = options.find((option) => option.category === "model" && option.type === "select")
-      if (!model) return null
-      // Thinking levels are reported for the selected model only, so no other model claims them.
-      const thought = options.find((option) => option.category === "thought_level" && option.type === "select")
-      const efforts = thought ? selectOptions(thought).map((option) => ({ value: option.value, label: option.name })) : []
-      return [{ value: "", label: "Provider default", supportsEffort: false }, ...selectOptions(model).map((option): ModelOption => option.value === model.currentValue && efforts.length
-        ? { value: option.value, label: option.name, supportsEffort: true, supportedReasoningEfforts: efforts, defaultReasoningEffort: String(thought!.currentValue) }
-        : { value: option.value, label: option.name, supportsEffort: false })]
+      if (!catalog) {
+        const pending: Promise<ModelOption[] | null> = readCatalog().catch((cause: unknown) => { if (catalog === pending) catalog = undefined; throw cause })
+        catalog = pending
+      }
+      try { return await withTimeout(catalog, MODEL_FETCH_TIMEOUT_MS, `${profile.label} models`) } catch { return null }
     },
     liveUsageRecords: async () => [], fork: async () => { throw error(400, `${profile.label} native fork is unsupported`) },
     async shutdown() { lose(error(503, `${profile.label} runtime stopped`)) },
