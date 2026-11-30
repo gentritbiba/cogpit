@@ -73,6 +73,7 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
   /** Every model the agent offers, each with the thinking levels it reports once that model is selected. */
   async function list(signal: AbortSignal, using: (sessionId: string) => void): Promise<ModelOption[] | null> {
     const { connection, capabilities } = await agent.connect()
+    signal.throwIfAborted()
     const { resume, close } = capabilities?.sessionCapabilities ?? {}
     const reopen = resume ? "session/resume" : capabilities?.loadSession ? "session/load" : null
     const file = reopen ? probeFile() : null

@@ -15,7 +15,7 @@ let root: string
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "cogpit-acp-catalog-")) })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); chmodSync(root, 0o700); rmSync(root, { recursive: true, force: true }) })
 
-function catalogOf(capabilities: acp.AgentCapabilities, answers: Record<string, Answer>) {
+function catalogOf(capabilities: acp.AgentCapabilities, answers: Record<string, Answer>, connected: () => Promise<void> = async () => {}) {
   let created = 0
   const all: Record<string, Answer> = {
     "session/new": () => ({ sessionId: `native-${++created}`, configOptions: selector("a", "a", "b") }),
@@ -29,7 +29,7 @@ function catalogOf(capabilities: acp.AgentCapabilities, answers: Record<string, 
     return all[method]!(params)
   }
   const connection = { agent: { request } } as unknown as acp.ClientConnection
-  const catalog = createAcpModelCatalog({ kind: "acp", sessionsRoot: () => root, connect: async () => ({ connection, capabilities }) })
+  const catalog = createAcpModelCatalog({ kind: "acp", sessionsRoot: () => root, connect: async () => { await connected(); return { connection, capabilities } } })
   const read = async () => (await catalog.read())?.map((row) => row.value) ?? null
   return { catalog, read, asked, opened: () => asked.filter((line) => /session\/(new|load|resume)/.test(line)) }
 }
@@ -149,6 +149,23 @@ describe("an agent that stops answering", () => {
     resumed[0]!({ configOptions: selector("a", "a", "b") })
     await vi.waitFor(() => expect(closes()).toBe(2))
     expect(saved()).toBe("native-2")
+  })
+
+  it("asks nothing for a read that gave up while the agent was still starting", async () => {
+    const deadlines: AbortController[] = []
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => { const controller = new AbortController(); deadlines.push(controller); return controller.signal })
+    let started!: () => void
+    const starting = new Promise<void>((resolve) => { started = resolve })
+    const { read, asked, opened } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, { "session/resume": () => ({ configOptions: selector("a", "a", "b") }) }, () => starting)
+    const late = read()
+    deadlines[0]!.abort(new Error("timed out"))
+    expect(await late).toBeNull()
+    const retry = read()
+    started()
+    expect(await retry).toEqual(rows("a", "b"))
+    expect(opened()).toEqual(["session/new"])
+    expect(asked.filter((line) => line.startsWith("session/close"))).toEqual(["session/close native-1"])
+    expect(saved()).toBe("native-1")
   })
 
   it("leaves a later read's session alone when an expired read's close gives up", async () => {
