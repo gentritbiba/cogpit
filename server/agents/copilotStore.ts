@@ -59,6 +59,7 @@ export function createCopilotStore(homeDir = process.env.COPILOT_HOME || join(ho
     }
   }
 
+  const workspaceSidecars = (filePath: string) => [join(dirname(filePath), "workspace.yaml")]
   const catalogSource: StoreCatalogSource = {
     root: () => SESSIONS_DIR,
     listDir,
@@ -67,13 +68,14 @@ export function createCopilotStore(homeDir = process.env.COPILOT_HOME || join(ho
     readSessionMeta: readCopilotSessionMeta,
     // The identity may come from a later resume record or the workspace sidecar, so it is never final.
     identityIsFinal: () => false,
-    identitySidecars: (filePath) => [join(dirname(filePath), "workspace.yaml")],
+    identitySidecars: workspaceSidecars,
   }
   const catalog = createStoreCatalog(catalogSource)
 
   const copilotStore: AgentStore = {
     kind: "copilot",
     descriptor,
+    transcriptSidecars: workspaceSidecars,
 
     sessionsRoot: () => SESSIONS_DIR,
 

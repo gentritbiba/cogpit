@@ -2,6 +2,7 @@ import type {
   EditionActivity,
   EditionAuth,
   EditionBrowsers,
+  EditionDeletions,
   EditionModule,
   EditionSessionAccess,
   EditionSessionSettings,
@@ -62,6 +63,10 @@ const TURNS = {
   hand: "function",
 } as const satisfies Record<keyof EditionTurns, Member>
 
+const DELETIONS = {
+  keep: "function",
+} as const satisfies Record<keyof EditionDeletions, Member>
+
 const SESSION_SETTINGS = {
   settleTurn: "function",
   holdLiveUpdate: "function",
@@ -102,6 +107,7 @@ const MODULE = {
   activity: ACTIVITY,
   browsers: BROWSERS,
   turns: TURNS,
+  deletions: DELETIONS,
   sessionSettings: SESSION_SETTINGS,
   notificationRetention: NOTIFICATION_RETENTION,
 } as const satisfies Record<Exclude<keyof EditionModule, "edition" | "auth" | "unattended">, Member>
