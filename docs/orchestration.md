@@ -102,7 +102,7 @@ SQLite at `<dataRoot>/orchestration/state.sqlite` is separate from native provid
 transcripts. Node uses its native SQLite driver; Bun uses `bun:sqlite`. It uses WAL and FULL synchronous transactions, owner-only files on
 POSIX, transactional schema version 4 migrations, and refuses future schemas.
 Answer links and handoff reservations retain the caller scope. Legacy answer links
-remain resolved until explicit reconciliation; legacy handoffs acquire an owner
+remain resolved; legacy handoffs acquire an owner
 only when exactly one stored operation identifies it. Ambiguous legacy records
 remain blocked for inspection. Commands admit at most 100 pending items per conversation, 50 MB per payload,
 and 512 MB of retained command payloads globally. Replay keeps 10,000 events.

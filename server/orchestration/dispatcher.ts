@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { CommandReceipt } from "../../shared/contracts/orchestration"
 import { DeliveryRefused } from "./deliveryGuards"
-import { OrchestrationStore, settlesOnDelivery, type DispatcherLease, type StoredCommand } from "./store"
+import { OrchestrationStore, type DispatcherLease, type StoredCommand } from "./store"
 
 const SETTLED = { isError: false, message: undefined }
 
@@ -107,11 +107,12 @@ export class CommandDispatcher {
       }
       if (!this.store.finish(command, lease, "delivered", { delivery: outcome.delivery, turnId: outcome.turnId })) return
       delivered = true
-      const settled = settlesOnDelivery(outcome.delivery, command.payload)
       if (outcome.completion) {
+        // A message that joined a running turn, or only informs, is done once the agent accepts it: the turn's outcome is not its own.
+        const settled = outcome.delivery !== "started" || command.payload.notification === true
         const result = await (settled ? outcome.completion.then(() => SETTLED, () => SETTLED) : outcome.completion)
         if (!this.closed) this.store.finish(command, lease, result.isError ? "failed" : "completed", { error: result.isError ? result.message ?? "Turn failed" : undefined })
-      } else this.active.set(JSON.stringify([command.scope, command.receipt.id]), { ...command, receipt: { ...command.receipt, delivery: outcome.delivery } })
+      } else this.active.set(JSON.stringify([command.scope, command.receipt.id]), command)
     } catch (error) {
       if (this.closed) return
       if (error instanceof DeliveryRefused) {

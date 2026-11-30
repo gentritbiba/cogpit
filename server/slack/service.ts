@@ -476,7 +476,7 @@ export class SlackService {
     const bot = link && await this.deps.store.bot(link.bot)
     if (link && bot) {
       const answered = state.sent.some((record) => record.bot === link.bot && record.channel === message.channel && record.threadTs === message.threadTs && record.at >= message.receivedAt)
-      if (link.autoPost && ended && "reply" in ended && ended.reply && !answered) {
+      if (link.autoPost && ended?.reply && !answered) {
         await this.post(link, { channel: message.channel, threadTs: message.threadTs, text: ended.reply }).catch((error: unknown) => {
           this.log(`Automatic post to ${message.channel} failed: ${errorText(error)}`)
         })

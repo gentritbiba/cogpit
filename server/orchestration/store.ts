@@ -79,10 +79,6 @@ function decode<T>(value: unknown): T { return JSON.parse(String(value)) as T }
 function receipt(row: Row): CommandReceipt {
   return { ...decode<CommandReceipt>(row.receipt), state: row.state as CommandState, position: Number(row.position), updatedAt: Number(row.updated_at) }
 }
-/** A message that joined a turn already running, or only informs, is done once the agent accepts it: the turn's outcome is not its own. */
-export function settlesOnDelivery(delivery: string | undefined, payload: Record<string, unknown>): boolean {
-  return delivery !== undefined && (delivery !== "started" || payload.notification === true)
-}
 
 export class OrchestrationStore {
   private readonly db: SqliteDatabase
