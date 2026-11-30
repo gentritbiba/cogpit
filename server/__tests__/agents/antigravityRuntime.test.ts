@@ -37,15 +37,6 @@ async function requests(method: string): Promise<Record<string, unknown>[]> {
   return lines.filter((line) => line.method === method).map((line) => line.params)
 }
 
-async function eventually(method: string, count: number): Promise<Record<string, unknown>[]> {
-  const deadline = Date.now() + 10000
-  for (;;) {
-    const found = await requests(method)
-    if (found.length >= count || Date.now() > deadline) return found
-    await new Promise((done) => setTimeout(done, 20))
-  }
-}
-
 async function until(predicate: () => boolean, timeout = 10000): Promise<void> {
   const deadline = Date.now() + timeout
   while (!predicate()) {
@@ -106,7 +97,7 @@ describe("Antigravity runtime", () => {
       { sessionId: probe, configId: "model", value: "gemini-pro-agent" },
       { sessionId: probe, configId: "model", value: "claude-sonnet-4-6" },
     ])
-    expect(await eventually("session/close", 1)).toEqual([{ sessionId: probe }])
+    expect(await requests("session/close")).toEqual([{ sessionId: probe }])
     expect(await readdir(join(home, ANTIGRAVITY_TRANSCRIPTS_DIR))).toEqual([".model-probe"])
   })
 
@@ -132,7 +123,7 @@ describe("Antigravity runtime", () => {
     try {
       const agent = runtime()
       expect(await agent.listModels()).toEqual(CATALOG)
-      expect(await eventually("session/close", 1)).toHaveLength(1)
+      expect(await requests("session/close")).toHaveLength(1)
       expect(warned).toHaveBeenCalled()
     } finally { warned.mockRestore() }
   })

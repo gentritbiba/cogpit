@@ -87,6 +87,8 @@ const selectConfig = (options: acp.SessionConfigOption[] | null | undefined, cat
 /** Beside the transcripts: the agent's session the model catalog is read from, reused so each read leaves no new conversation. */
 const MODEL_PROBE_FILE = ".model-probe"
 
+interface ModelProbe { sessionId: string; configOptions: acp.SessionConfigOption[] }
+
 function modelRow(choice: acp.SessionConfigSelectOption, thought: acp.SessionConfigOption | undefined): ModelOption {
   const row = { value: choice.value, label: choice.name, ...choice.description ? { description: choice.description } : {} }
   const efforts = thought ? selectOptions(thought).map((option) => ({ value: option.value, label: option.name })) : []
@@ -110,6 +112,8 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   let initialization: acp.InitializeResponse | undefined
   /** The catalog read in flight, which every caller shares. */
   let catalog: Promise<ModelOption[] | null> | undefined
+  /** The session an agent that cannot close one keeps open for its catalog. */
+  let openedProbe: ModelProbe | undefined
   let generation = 0
   let requests = 0
   const error = (status: number, message: string) => new AgentRuntimeError(status, "ACP_ERROR", message)
@@ -145,6 +149,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     ready = undefined
     initialization = undefined
     catalog = undefined
+    openedProbe = undefined
     cancelPending()
     sessions.clear()
     child?.kill()
@@ -349,14 +354,18 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     if (request.message || request.images?.length) { const outcome = await send(id, request); void outcome.completion?.catch(() => {}) }
     return { sessionId: id, dirName, cwd: request.cwd, ...path, initialContent: readFileSync(path.filePath, "utf8") }
   }
-  async function openProbe(connected: acp.ClientConnection, signal: AbortSignal): Promise<{ sessionId: string; configOptions: acp.SessionConfigOption[] }> {
+  async function openProbe(connected: acp.ClientConnection, signal: AbortSignal): Promise<ModelProbe> {
     const root = store.sessionsRoot()
-    const file = root && initialization?.agentCapabilities?.sessionCapabilities?.resume ? join(root, MODEL_PROBE_FILE) : undefined
+    const { loadSession, sessionCapabilities } = initialization?.agentCapabilities ?? {}
+    const file = root && (sessionCapabilities?.resume || loadSession) ? join(root, MODEL_PROBE_FILE) : undefined
     const params: acp.NewSessionRequest = { cwd: tmpdir(), mcpServers: [] }
     const saved = file && existsSync(file) ? readFileSync(file, "utf8").trim() : ""
     if (saved) {
-      const resumed = await connected.agent.request("session/resume", { ...params, sessionId: saved }, { cancellationSignal: signal }).catch(() => undefined)
-      if (resumed) return { sessionId: saved, configOptions: resumed.configOptions ?? [] }
+      const reopen = { ...params, sessionId: saved }
+      const reopened = await (sessionCapabilities?.resume
+        ? connected.agent.request("session/resume", reopen, { cancellationSignal: signal })
+        : connected.agent.request("session/load", reopen, { cancellationSignal: signal })).catch(() => undefined)
+      if (reopened) return { sessionId: saved, configOptions: reopened.configOptions ?? [] }
     }
     const created = await connected.agent.request("session/new", params, { cancellationSignal: signal })
     if (file) {
@@ -368,19 +377,31 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   async function readCatalog(): Promise<ModelOption[] | null> {
     const connected = await connect()
     const signal = AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS)
-    const probe = await openProbe(connected, signal)
+    const reused = openedProbe
+    const probe = reused ?? await openProbe(connected, signal)
+    const closes = Boolean(initialization?.agentCapabilities?.sessionCapabilities?.close)
+    if (!closes) openedProbe = probe
+    const select = async (option: acp.SessionConfigOption, value: string) => {
+      probe.configOptions = (await connected.agent.request("session/set_config_option", { sessionId: probe.sessionId, configId: option.id, value }, { cancellationSignal: signal })).configOptions
+    }
     try {
-      let options = probe.configOptions
-      const model = selectConfig(options, "model")
+      const known = selectConfig(probe.configOptions, "model")
+      // A session left open holds the options of the read before, so it is asked again.
+      if (known && reused) await select(known, String(known.currentValue))
+      const model = selectConfig(probe.configOptions, "model")
       if (!model) return null
       const rows: ModelOption[] = []
       for (const choice of selectOptions(model)) {
-        if (selectConfig(options, "model")?.currentValue !== choice.value) options = (await connected.agent.request("session/set_config_option", { sessionId: probe.sessionId, configId: model.id, value: choice.value }, { cancellationSignal: signal })).configOptions
-        rows.push(modelRow(choice, selectConfig(options, "thought_level")))
+        if (selectConfig(probe.configOptions, "model")?.currentValue !== choice.value) await select(model, choice.value)
+        rows.push(modelRow(choice, selectConfig(probe.configOptions, "thought_level")))
       }
       return [{ value: "", label: "Provider default", supportsEffort: false }, ...rows]
+    } catch (cause) {
+      openedProbe = undefined
+      throw cause
     } finally {
-      if (initialization?.agentCapabilities?.sessionCapabilities?.close) void connected.agent.request("session/close", { sessionId: probe.sessionId }).catch(() => {})
+      // Awaited: the next read reopens this session, and a close still on its way would end that one.
+      if (closes) await connected.agent.request("session/close", { sessionId: probe.sessionId }, { cancellationSignal: signal }).catch(() => {})
     }
   }
   const runtime: AgentRuntime = {

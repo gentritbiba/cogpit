@@ -215,8 +215,8 @@ describe("CodexAppServer transport", () => {
     const completion = harness.server.waitForCompletion("thread-busy", "turn-1")
     child.stderr.write("lost transport")
     child.close(7)
-    await expect(completion).rejects.toThrow("Codex app-server exited with code 7")
-    expect(harness.reportError.mock.calls).toEqual([["thread-busy", "Codex app-server exited with code 7: lost transport"]])
+    await expect(completion).rejects.toThrow(/^Codex disconnected before completing this turn\.$/)
+    expect(harness.reportError.mock.calls).toEqual([["thread-busy", "Codex disconnected before completing this turn."]])
   })
 
   it("rejects in-flight calls on close and reconnects on the next call", async () => {

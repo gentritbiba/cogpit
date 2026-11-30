@@ -44,6 +44,8 @@ function unreachable(sessionId: string, error: unknown): SessionState {
   }
 }
 
+const isParked = (command: CommandReceipt) => (command.state as string) === "unknown"
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -94,12 +96,23 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
   const encoded = (sessionId: string) => encodeURIComponent(sessionId)
 
-  /** An older Cogpit parks a message it lost track of as `unknown`, which blocks its queue until it is told the outcome. */
-  async function settleUnknown(receipt: CommandReceipt): Promise<CommandReceipt> {
-    if ((receipt.state as string) !== "unknown") return receipt
-    await call("POST", "/api/session-commands", { action: "resolve", commandId: receipt.id, disposition: "completed", sessionId: receipt.sessionId })
-    return { ...receipt, state: "completed" }
+  /**
+   * A session's open messages, once none is left `unknown`: an older Cogpit
+   * parks a message it lost track of there, and holds back every message
+   * after it until it is told the outcome.
+   */
+  async function openMessages(sessionId: string): Promise<CommandReceipt[]> {
+    const list = async () => (await call<{ commands: CommandReceipt[] }>("GET", `/api/session-commands?sessionId=${encoded(sessionId)}`)).commands
+    const commands = await list()
+    const parked = commands.filter(isParked)
+    if (!parked.length) return commands
+    // Another reader may settle the same message first, so what the device says afterwards decides.
+    for (const { id } of parked) await call("POST", "/api/session-commands", { action: "resolve", commandId: id, disposition: "completed", sessionId }).catch(() => {})
+    const settled = await list()
+    if (settled.some(isParked)) throw parkedError()
+    return settled
   }
+  const parkedError = () => new DeviceRequestError(deviceId, 409, `${registered(deviceId).name} lost track of a message and holds back the ones after it. Update Cogpit there.`, "DEVICE_TOO_OLD")
 
   return {
     id: deviceId,
@@ -142,10 +155,16 @@ export function createRemoteHost(deviceId: string): SessionHost {
     async receipt(commandId, _req, waitMs) {
       await ensureDurableApi(deviceId)
       const deadline = Date.now() + (waitMs ?? 0)
+      const read = async () => (await call<{ receipt: CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`)).receipt
       for (;;) {
         let receipt: CommandReceipt
         try {
-          receipt = await settleUnknown((await call<{ receipt: CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`)).receipt)
+          receipt = await read()
+          if (isParked(receipt)) {
+            await openMessages(receipt.sessionId)
+            receipt = await read()
+            if (isParked(receipt)) throw parkedError()
+          } else if (receipt.state === "queued") await openMessages(receipt.sessionId)
         } catch (error) {
           if (error instanceof DeviceRequestError && error.status === 404 && error.code !== "UNKNOWN_DEVICE") return null
           throw error
@@ -221,10 +240,8 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
     async queue(sessionId, action) {
       await ensureDurableApi(deviceId)
-      const answer = action
-        ? await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })
-        : await call<{ commands: CommandReceipt[] }>("GET", `/api/session-commands?sessionId=${encoded(sessionId)}`)
-      return Promise.all(answer.commands.map(settleUnknown))
+      if (!action) return openMessages(sessionId)
+      return (await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })).commands
     },
 
     async stop(sessionId) {

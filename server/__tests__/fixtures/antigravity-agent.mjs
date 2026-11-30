@@ -45,7 +45,7 @@ app.onRequest("session/resume", ({ params }) => {
   return { configOptions: configOptions(params.sessionId) }
 })
 app.onRequest("session/load", ({ params }) => { record("session/load", params); return { configOptions: configOptions(params.sessionId) } })
-app.onRequest("session/close", ({ params }) => { record("session/close", params); sessions.delete(params.sessionId); return {} })
+app.onRequest("session/close", async ({ params }) => { await new Promise((resolve) => setTimeout(resolve, 50)); record("session/close", params); sessions.delete(params.sessionId); return {} })
 app.onRequest("session/set_config_option", ({ params }) => {
   record("session/set_config_option", params)
   const current = state(params.sessionId)

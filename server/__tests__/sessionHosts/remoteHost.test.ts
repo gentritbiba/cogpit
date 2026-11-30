@@ -107,14 +107,42 @@ describe("remote session host", () => {
     ])
   })
 
-  it("settles a delivery an older device could not confirm there, so neither its queue nor the caller waits on it", async () => {
-    const parked = { id: "follow-up", sessionId: "s1", state: "unknown" }
-    const { device, seen } = await fakeDevice((req, res) => send(res, 200, req.method === "POST" ? { commands: [] } : req.url.startsWith("/api/command-receipt") ? { receipt: parked } : { commands: [parked, { id: "next", sessionId: "s1", state: "queued" }] }), { sessionApi: 2 })
-    const host = createRemoteHost(device.id)
-    await expect(host.receipt!("follow-up", undefined, 60_000)).resolves.toMatchObject({ id: "follow-up", state: "completed" })
-    expect((await host.queue!("s1", null)).map((command) => command.state)).toEqual(["completed", "queued"])
-    const settled = { method: "POST", url: "/api/session-commands", body: { action: "resolve", commandId: "follow-up", disposition: "completed", sessionId: "s1" } }
-    expect(seen.filter((request) => request.method === "POST").map(({ method, url, body }) => ({ method, url, body }))).toEqual([settled, settled])
+  describe("on an older device that lost track of a message", () => {
+    /** Holds `next` back behind `lost` until told what became of it, and refuses to be told twice. */
+    async function olderDevice({ refuses = false } = {}) {
+      const state: Record<string, string> = { lost: "unknown", next: "queued" }
+      const commands = () => Object.entries(state).map(([id, value]) => ({ id, sessionId: "s1", state: value, ...(value === "unknown" && { error: "Inspect native history" }) }))
+      const { device, seen } = await fakeDevice((req, res) => {
+        const id = new URL(req.url, "http://device").searchParams.get("commandId")
+        if (req.method === "POST") {
+          if (refuses || state.lost !== "unknown") return send(res, 409, { error: "Command is not awaiting delivery reconciliation" })
+          state.lost = "completed"; state.next = "completed"
+          return send(res, 200, { commands: [] })
+        }
+        send(res, 200, id ? { receipt: commands().find((command) => command.id === id) } : { commands: commands().filter((command) => command.state !== "completed") })
+      }, { sessionApi: 2 })
+      return { host: createRemoteHost(device.id), seen }
+    }
+
+    it("settles it there for whoever waits on it or on a message behind it", async () => {
+      const { host, seen } = await olderDevice()
+      await expect(host.receipt!("next", undefined, 5000)).resolves.toMatchObject({ id: "next", state: "completed" })
+      expect(seen.filter((request) => request.method === "POST").map((request) => request.body)).toEqual([{ action: "resolve", commandId: "lost", disposition: "completed", sessionId: "s1" }])
+      await expect(host.receipt!("lost")).resolves.toEqual({ id: "lost", sessionId: "s1", state: "completed" })
+      expect(await host.queue!("s1", null)).toEqual([])
+    })
+
+    it("gives readers that race to settle it the same answer", async () => {
+      const { host } = await olderDevice()
+      const reads = await Promise.all([host.receipt!("lost"), host.receipt!("lost"), host.queue!("s1", null)])
+      expect(reads).toEqual([{ id: "lost", sessionId: "s1", state: "completed" }, { id: "lost", sessionId: "s1", state: "completed" }, []])
+    })
+
+    it("names the fix when the device will not settle it", async () => {
+      const { host } = await olderDevice({ refuses: true })
+      await expect(host.receipt!("next", undefined, 5000)).rejects.toThrow("Update Cogpit there.")
+      await expect(host.queue!("s1", null)).rejects.toThrow("Update Cogpit there.")
+    })
   })
 
   it("returns null for an absent durable receipt so a first answer can proceed", async () => {
