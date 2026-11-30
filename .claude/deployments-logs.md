@@ -5,6 +5,10 @@ Historical reference only. Use [deployments.md](deployments.md) for current reso
 Earlier Cogpit history is also retained in the [global deployment log](/Users/gentritbiba/project-manager/deployments-logs.md).
 
 
+## v3.8.1 release and Mac mini team upgrade, 2026-11-30
+
+Kept deleted sessions (PR #68) plus finished-turn telemetry. The first tag (`d4abc49c`, run [46330117880](https://github.com/gentritbiba/cogpit/actions/runs/46330117880)) published nothing: edition quality failed `check:duplicates` at 51/50, because the team pointer moved past its sharded CI workflow. cogpit-team #18 shares those steps and checks for duplicates itself; the tag moved to `c35d8390` (run [46331821707](https://github.com/gentritbiba/cogpit/actions/runs/46331821707)). GitHub and AUR published, npm did not (`NPM_TOKEN` expired). The Mac mini team server went 3.7.8 → 3.8.1 (`3.8.1-team.c35d8390.e407f5d`).
+
 ## v3.7.9 attempt and v3.8.0 release, 2026-11-25
 
 v3.7.9 (tag at `9fcba1d7`) never published: run [45663609878](https://github.com/gentritbiba/cogpit/actions/runs/45663609878) had every job green except `build (macOS)`, which was never acquired by a hosted macOS runner ("capacity constraints") and was cancelled after 15 min, so `publish` was skipped. v3.8.0 followed from master `5170f0d9` with the Claude Code Mode setting (#67), Antigravity (#65) and the snappy machine swipe (#66): GitHub release and AUR published, npm blocked by the expired `NPM_TOKEN` (E404 on PUT). MacBook: 3.7.9 local build installed 20:59 UTC, 3.8.0 local build staged 21:05 UTC.
