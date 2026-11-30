@@ -117,7 +117,7 @@ export interface CodexTurnResult {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 const DEFAULT_VERSION_CHECK_INTERVAL_MS = 60_000
-/** What a turn learns of a lost connection. The process serves every thread, so its own output stays out of them. */
+/** What a turn learns of a lost connection. */
 const TURN_LOST = "Codex disconnected before completing this turn."
 const MAX_STDERR_LENGTH = 16_000
 const SHUTDOWN_GRACE_MS = 3_000
@@ -698,10 +698,12 @@ export class CodexAppServer {
         ? `signal ${signal}`
         : `code ${code === null ? "unknown" : code}`
       const stderr = this.stderr.trim()
+      const exited = `Codex app-server exited with ${detail}`
+      // Once it runs, the process serves every thread: its output is for the host, not for whichever thread was waiting.
+      const serving = this.initializeResult !== null
+      if (serving && stderr) console.warn(`[codex] ${exited}: ${stderr}`)
       this.disconnect(
-        new CodexAppServerError(
-          `Codex app-server exited with ${detail}${stderr ? `: ${stderr}` : ""}`,
-        ),
+        new CodexAppServerError(stderr && !serving ? `${exited}: ${stderr}` : exited),
         child,
         false,
       )

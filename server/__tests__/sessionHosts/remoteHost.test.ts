@@ -88,9 +88,9 @@ describe("remote session host", () => {
   })
 
   it("preserves notification and idle guards when sending to a compatible device", async () => {
-    const { device, seen } = await fakeDevice((_req, res) => send(res, 200, { delivery: "queued" }), { sessionApi: 2, crewChat: 1 })
+    const { device, seen } = await fakeDevice((req, res) => send(res, 200, req.method === "GET" ? { commands: [] } : { delivery: "queued" }), { sessionApi: 2, crewChat: 1 })
     await createRemoteHost(device.id).send("s1", "Notice", { commandId: "notification-current-device", notification: true, onlyWhileRunning: true, intent: "steer" })
-    expect(seen[0]).toMatchObject({ url: "/api/session-send", body: { sessionId: "s1", message: "Notice", notification: true, onlyWhileRunning: true, intent: "steer" } })
+    expect(seen.at(-1)).toMatchObject({ url: "/api/session-send", body: { sessionId: "s1", message: "Notice", notification: true, onlyWhileRunning: true, intent: "steer" } })
   })
 
   it("reads and changes a device session's queue, and asks a stop to cancel what still waits", async () => {
@@ -101,6 +101,7 @@ describe("remote session host", () => {
     await host.queue!("s1", { action: "resume" })
     expect(await host.stop("s1")).toBe(true)
     expect(seen.map(({ method, url, body }) => ({ method, url, body }))).toEqual([
+      { method: "GET", url: "/api/session-commands?sessionId=s1", body: undefined },
       { method: "GET", url: "/api/session-commands?sessionId=s1", body: undefined },
       { method: "POST", url: "/api/session-commands", body: { action: "resume", sessionId: "s1" } },
       { method: "POST", url: "/api/stop-session", body: { sessionId: "s1", cancelQueued: true } },
@@ -114,7 +115,9 @@ describe("remote session host", () => {
       const commands = () => Object.entries(state).map(([id, value]) => ({ id, sessionId: "s1", state: value, ...(value === "unknown" && { error: "Inspect native history" }) }))
       const { device, seen } = await fakeDevice((req, res) => {
         const id = new URL(req.url, "http://device").searchParams.get("commandId")
+        if (req.url === "/api/session-send") return send(res, 200, { delivery: "queued" })
         if (req.method === "POST") {
+          if ((req.body as { action?: string }).action === "resume") return send(res, state.lost === "unknown" ? 409 : 200, state.lost === "unknown" ? { error: "Resolve uncertain deliveries before resuming the queue" } : { commands: [] })
           if (refuses || state.lost !== "unknown") return send(res, 409, { error: "Command is not awaiting delivery reconciliation" })
           state.lost = "completed"; state.next = "completed"
           return send(res, 200, { commands: [] })
@@ -132,6 +135,14 @@ describe("remote session host", () => {
       expect(await host.queue!("s1", null)).toEqual([])
     })
 
+    it("settles it before a message or a resume that nobody follows up on", async () => {
+      const sent = await olderDevice()
+      await sent.host.send("s1", "Delegated task finished", { commandId: "task-result-0001" })
+      expect(sent.seen.filter((request) => request.method === "POST").map((request) => request.url)).toEqual(["/api/session-commands", "/api/session-send"])
+      const resumed = await olderDevice()
+      await expect(resumed.host.queue!("s1", { action: "resume" })).resolves.toEqual([])
+    })
+
     it("gives readers that race to settle it the same answer", async () => {
       const { host } = await olderDevice()
       const reads = await Promise.all([host.receipt!("lost"), host.receipt!("lost"), host.queue!("s1", null)])
@@ -142,6 +153,7 @@ describe("remote session host", () => {
       const { host } = await olderDevice({ refuses: true })
       await expect(host.receipt!("next", undefined, 5000)).rejects.toThrow("Update Cogpit there.")
       await expect(host.queue!("s1", null)).rejects.toThrow("Update Cogpit there.")
+      await expect(host.send("s1", "Never queued behind it", { commandId: "task-result-0002" })).rejects.toThrow("Update Cogpit there.")
     })
   })
 

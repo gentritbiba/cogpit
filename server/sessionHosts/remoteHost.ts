@@ -99,7 +99,8 @@ export function createRemoteHost(deviceId: string): SessionHost {
   /**
    * A session's open messages, once none is left `unknown`: an older Cogpit
    * parks a message it lost track of there, and holds back every message
-   * after it until it is told the outcome.
+   * after it until it is told the outcome. Checked before a message joins the
+   * queue, since whoever sent it may not look again.
    */
   async function openMessages(sessionId: string): Promise<CommandReceipt[]> {
     const list = async () => (await call<{ commands: CommandReceipt[] }>("GET", `/api/session-commands?sessionId=${encoded(sessionId)}`)).commands
@@ -149,6 +150,7 @@ export function createRemoteHost(deviceId: string): SessionHost {
         const hello = await deviceJson<{ crewChat?: number }>(deviceId, "GET", "/api/hello")
         if ((hello.crewChat ?? 0) < 1) throw new DeviceRequestError(deviceId, 426, `Update ${registered(deviceId).name} to receive crew chat notifications.`, "DEVICE_TOO_OLD")
       }
+      if (commandId) await openMessages(sessionId)
       return call("POST", "/api/session-send", { sessionId, message, interrupt, commandId, intent, ...(onlyWhileRunning ? { onlyWhileRunning: true } : {}), ...(notification ? { notification: true } : {}) })
     },
 
@@ -240,7 +242,8 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
     async queue(sessionId, action) {
       await ensureDurableApi(deviceId)
-      if (!action) return openMessages(sessionId)
+      const open = await openMessages(sessionId)
+      if (!action) return open
       return (await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })).commands
     },
 

@@ -1,18 +1,16 @@
 import { isSessionStarting } from "./runtimeTypes"
 import { beforeFirstTurn } from "./startup"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { randomUUID } from "node:crypto"
 import { publishError, publishAgentProgress } from "../lib/streamBus"
 import { resolveAgentCommand } from "../lib/binaryResolver"
 import * as acp from "@agentclientprotocol/sdk"
-import { descriptorFor, type AgentKind, type ModelOption } from "../../shared/session/agent-descriptors"
+import { descriptorFor, type AgentKind } from "../../shared/session/agent-descriptors"
 import { acpStore } from "./acpStore"
-import { MODEL_FETCH_TIMEOUT_MS } from "./modelCatalog"
-import { withTimeout } from "./timeout"
+import { createAcpModelCatalog, selectConfig, selectOptions } from "./acpModelCatalog"
 import type { AgentStore } from "./types"
 import { pluginSkillContext } from "../plugins/skillContext"
 import { AgentRuntimeError, reportSessionId, selectAvailableDecision, resolvedApproval, type AgentRuntime, type PendingApproval, type PendingQuestion, type ApprovalDecision, type SendRequest, type TurnResult } from "./runtimeTypes"
@@ -77,25 +75,6 @@ interface Question { question: PendingQuestion; options: acp.PermissionOption[];
 const REQUEST_TIMEOUT_MS = 15 * 60 * 1000
 const CANCELLED: acp.RequestPermissionResponse = { outcome: { outcome: "cancelled" } }
 
-export function selectOptions(option: acp.SessionConfigOption): acp.SessionConfigSelectOption[] {
-  if (option.type !== "select") return []
-  return option.options.flatMap((value) => "group" in value ? value.options : [value])
-}
-
-const selectConfig = (options: acp.SessionConfigOption[] | null | undefined, category: string) => options?.find((option) => option.category === category && option.type === "select")
-
-/** Beside the transcripts: the agent's session the model catalog is read from, reused so each read leaves no new conversation. */
-const MODEL_PROBE_FILE = ".model-probe"
-
-interface ModelProbe { sessionId: string; configOptions: acp.SessionConfigOption[] }
-
-function modelRow(choice: acp.SessionConfigSelectOption, thought: acp.SessionConfigOption | undefined): ModelOption {
-  const row = { value: choice.value, label: choice.name, ...choice.description ? { description: choice.description } : {} }
-  const efforts = thought ? selectOptions(thought).map((option) => ({ value: option.value, label: option.name })) : []
-  if (!thought || !efforts.length) return { ...row, supportsEffort: false }
-  return { ...row, supportsEffort: true, supportedReasoningEfforts: efforts, defaultReasoningEffort: String(thought.currentValue) }
-}
-
 const defaultToolUse = (tool: AcpToolCallState): AcpToolUse => ({ name: tool.title || tool.kind || "Tool", input: (tool.rawInput ?? {}) as Record<string, unknown> })
 
 export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
@@ -110,10 +89,6 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   let child: ChildProcessWithoutNullStreams | undefined
   let ready: Promise<acp.ClientConnection> | undefined
   let initialization: acp.InitializeResponse | undefined
-  /** The catalog read in flight, which every caller shares. */
-  let catalog: Promise<ModelOption[] | null> | undefined
-  /** The session an agent that cannot close one keeps open for its catalog. */
-  let openedProbe: ModelProbe | undefined
   let generation = 0
   let requests = 0
   const error = (status: number, message: string) => new AgentRuntimeError(status, "ACP_ERROR", message)
@@ -148,8 +123,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     connection = undefined
     ready = undefined
     initialization = undefined
-    catalog = undefined
-    openedProbe = undefined
+    catalog.reset()
     cancelPending()
     sessions.clear()
     child?.kill()
@@ -354,56 +328,11 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     if (request.message || request.images?.length) { const outcome = await send(id, request); void outcome.completion?.catch(() => {}) }
     return { sessionId: id, dirName, cwd: request.cwd, ...path, initialContent: readFileSync(path.filePath, "utf8") }
   }
-  async function openProbe(connected: acp.ClientConnection, signal: AbortSignal): Promise<ModelProbe> {
-    const root = store.sessionsRoot()
-    const { loadSession, sessionCapabilities } = initialization?.agentCapabilities ?? {}
-    const file = root && (sessionCapabilities?.resume || loadSession) ? join(root, MODEL_PROBE_FILE) : undefined
-    const params: acp.NewSessionRequest = { cwd: tmpdir(), mcpServers: [] }
-    const saved = file && existsSync(file) ? readFileSync(file, "utf8").trim() : ""
-    if (saved) {
-      const reopen = { ...params, sessionId: saved }
-      const reopened = await (sessionCapabilities?.resume
-        ? connected.agent.request("session/resume", reopen, { cancellationSignal: signal })
-        : connected.agent.request("session/load", reopen, { cancellationSignal: signal })).catch(() => undefined)
-      if (reopened) return { sessionId: saved, configOptions: reopened.configOptions ?? [] }
-    }
-    const created = await connected.agent.request("session/new", params, { cancellationSignal: signal })
-    if (file) {
-      try { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, created.sessionId, { mode: 0o600 }) } catch (cause) { console.warn(`[${profile.kind}] could not save the model catalog session:`, cause) }
-    }
-    return { sessionId: created.sessionId, configOptions: created.configOptions ?? [] }
-  }
-  /** Every model the agent offers, each with the thinking levels it reports once that model is selected. */
-  async function readCatalog(): Promise<ModelOption[] | null> {
-    const connected = await connect()
-    const signal = AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS)
-    const reused = openedProbe
-    const probe = reused ?? await openProbe(connected, signal)
-    const closes = Boolean(initialization?.agentCapabilities?.sessionCapabilities?.close)
-    if (!closes) openedProbe = probe
-    const select = async (option: acp.SessionConfigOption, value: string) => {
-      probe.configOptions = (await connected.agent.request("session/set_config_option", { sessionId: probe.sessionId, configId: option.id, value }, { cancellationSignal: signal })).configOptions
-    }
-    try {
-      const known = selectConfig(probe.configOptions, "model")
-      // A session left open holds the options of the read before, so it is asked again.
-      if (known && reused) await select(known, String(known.currentValue))
-      const model = selectConfig(probe.configOptions, "model")
-      if (!model) return null
-      const rows: ModelOption[] = []
-      for (const choice of selectOptions(model)) {
-        if (selectConfig(probe.configOptions, "model")?.currentValue !== choice.value) await select(model, choice.value)
-        rows.push(modelRow(choice, selectConfig(probe.configOptions, "thought_level")))
-      }
-      return [{ value: "", label: "Provider default", supportsEffort: false }, ...rows]
-    } catch (cause) {
-      openedProbe = undefined
-      throw cause
-    } finally {
-      // Awaited: the next read reopens this session, and a close still on its way would end that one.
-      if (closes) await connected.agent.request("session/close", { sessionId: probe.sessionId }, { cancellationSignal: signal }).catch(() => {})
-    }
-  }
+  const catalog = createAcpModelCatalog({
+    kind: profile.kind,
+    sessionsRoot: () => store.sessionsRoot(),
+    connect: async () => ({ connection: await connect(), capabilities: initialization?.agentCapabilities }),
+  })
   const runtime: AgentRuntime = {
     kind: profile.kind, descriptor,
     start,
@@ -442,13 +371,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
       return { message: null }
     },
     async describeRuntime() { await connect(); return initialization },
-    async listModels() {
-      if (!catalog) {
-        const reading: Promise<ModelOption[] | null> = readCatalog().finally(() => { if (catalog === reading) catalog = undefined })
-        catalog = reading
-      }
-      try { return await withTimeout(catalog, MODEL_FETCH_TIMEOUT_MS, `${profile.label} models`) } catch { return null }
-    },
+    listModels: () => catalog.read(),
     liveUsageRecords: async () => [], fork: async () => { throw error(400, `${profile.label} native fork is unsupported`) },
     async shutdown() { lose(error(503, `${profile.label} runtime stopped`)) },
   }
