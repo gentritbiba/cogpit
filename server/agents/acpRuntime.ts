@@ -108,6 +108,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   let child: ChildProcessWithoutNullStreams | undefined
   let ready: Promise<acp.ClientConnection> | undefined
   let initialization: acp.InitializeResponse | undefined
+  /** The catalog read in flight, which every caller shares. */
   let catalog: Promise<ModelOption[] | null> | undefined
   let generation = 0
   let requests = 0
@@ -358,7 +359,9 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
       if (resumed) return { sessionId: saved, configOptions: resumed.configOptions ?? [] }
     }
     const created = await connected.agent.request("session/new", params, { cancellationSignal: signal })
-    if (file) { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, created.sessionId, { mode: 0o600 }) }
+    if (file) {
+      try { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, created.sessionId, { mode: 0o600 }) } catch (cause) { console.warn(`[${profile.kind}] could not save the model catalog session:`, cause) }
+    }
     return { sessionId: created.sessionId, configOptions: created.configOptions ?? [] }
   }
   /** Every model the agent offers, each with the thinking levels it reports once that model is selected. */
@@ -420,8 +423,8 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     async describeRuntime() { await connect(); return initialization },
     async listModels() {
       if (!catalog) {
-        const pending: Promise<ModelOption[] | null> = readCatalog().catch((cause: unknown) => { if (catalog === pending) catalog = undefined; throw cause })
-        catalog = pending
+        const reading: Promise<ModelOption[] | null> = readCatalog().finally(() => { if (catalog === reading) catalog = undefined })
+        catalog = reading
       }
       try { return await withTimeout(catalog, MODEL_FETCH_TIMEOUT_MS, `${profile.label} models`) } catch { return null }
     },

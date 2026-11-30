@@ -21,9 +21,8 @@ the lease over, so a host that slept past its expiry keeps its epoch and its wor
 Permissions are checked again before native delivery. On restart, unsent work is
 held, a message the agent already accepted completes, and one still being handed
 over fails with a note to send it again if it is missing; nothing is replayed
-automatically. A send that throws before the agent takes the message fails; an
-error after it took the message does not. Messages never take a failure from the
-turn they joined.
+automatically. A send that throws fails, and so does one whose own turn fails, is
+stopped or is lost. Messages never take a failure from the turn they joined.
 Definitive model rejection before a Codex turn is accepted can trigger one default
 model retry while the conversation is open; timeouts and partial turns cannot.
 A failed message never blocks the ones after it and asks nothing of the user. A

@@ -205,6 +205,20 @@ describe("CodexAppServer transport", () => {
     await Promise.resolve()
   })
 
+  it("reports a lost connection to the threads with a turn in flight", async () => {
+    const harness = createHarness()
+    const child = await initialize(harness)
+    child.send({ method: "turn/started", params: { threadId: "thread-busy", turn: { id: "turn-1" } } })
+    child.send({ method: "turn/started", params: { threadId: "thread-done", turn: { id: "turn-2" } } })
+    child.send({ method: "turn/completed", params: { threadId: "thread-done", turn: { id: "turn-2", status: "completed" } } })
+    await vi.waitFor(() => expect(harness.server.listActiveTurns()).toEqual([{ threadId: "thread-busy", turnId: "turn-1" }]))
+    const completion = harness.server.waitForCompletion("thread-busy", "turn-1")
+    child.stderr.write("lost transport")
+    child.close(7)
+    await expect(completion).rejects.toThrow("Codex app-server exited with code 7")
+    expect(harness.reportError.mock.calls).toEqual([["thread-busy", "Codex app-server exited with code 7: lost transport"]])
+  })
+
   it("rejects in-flight calls on close and reconnects on the next call", async () => {
     const harness = createHarness()
     const firstChild = await initialize(harness)

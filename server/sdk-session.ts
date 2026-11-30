@@ -885,7 +885,7 @@ function runQuery(state: SDKSessionState, prompt: string, opts: {
       if (state.onResult) {
         state.onResult({ type: "result", is_error: true, result })
         state.onResult = null
-      } else if (reason) {
+      } else if (reason && !(lastErrorResult && reason === base)) {
         streamBus.publishError(state.sessionId, reason)
       }
     } finally {

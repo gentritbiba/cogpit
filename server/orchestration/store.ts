@@ -460,9 +460,10 @@ export class OrchestrationStore {
     this.event(updated.conversationId, "command", updated, command.scope)
     if ((state === "cancelled" || state === "failed") && !command.receipt.delivery) this.releaseAnswer(command)
   }
+  /** A link from before answers kept their scope is released too, when only one command can own it. */
   private releaseAnswer(command: StoredCommand): void {
     const question = command.payload.answerQuestion as { instanceId: string; sessionId: string; requestId: string } | undefined
-    if (question) this.db.prepare("UPDATE questions SET answer_command_id=NULL,answer_scope=NULL WHERE instance_id=? AND session_id=? AND request_id=? AND answer_command_id=? AND answer_scope=?").run(question.instanceId, question.sessionId, question.requestId, command.receipt.id, command.scope)
+    if (question) this.db.prepare("UPDATE questions SET answer_command_id=NULL,answer_scope=NULL WHERE instance_id=? AND session_id=? AND request_id=? AND answer_command_id=? AND (answer_scope=? OR (answer_scope IS NULL AND (SELECT COUNT(*) FROM commands WHERE id=?)=1))").run(question.instanceId, question.sessionId, question.requestId, command.receipt.id, command.scope, command.receipt.id)
   }
   cancel(scope: string, id: string): CommandReceipt {
     return this.transaction(() => {

@@ -85,7 +85,7 @@ export class CommandDispatcher {
     } catch (error) { if (!this.closed) console.error("[orchestration] dispatcher tick failed", error) } finally { this.ticking = false }
   }
   private async dispatch(command: StoredCommand, lease: DispatcherLease, authority: DispatchAuthority): Promise<void> {
-    let delivered = false
+    let taken = false
     try {
       const verdict = await authority.authorize(command).catch(() => false)
       if (verdict !== true) { this.store.finish(command, lease, verdict ? verdict.disposition : "held", verdict ? { error: verdict.reason, errorCode: verdict.code } : { error: "Access changed before delivery" }); return }
@@ -106,7 +106,7 @@ export class CommandDispatcher {
         return
       }
       if (!this.store.finish(command, lease, "delivered", { delivery: outcome.delivery, turnId: outcome.turnId })) return
-      delivered = true
+      taken = true
       if (outcome.completion) {
         // A message that joined a running turn, or only informs, is done once the agent accepts it: the turn's outcome is not its own.
         const settled = outcome.delivery !== "started" || command.payload.notification === true
@@ -120,11 +120,8 @@ export class CommandDispatcher {
         void this.tick()
         return
       }
-      if (delivered) this.store.finish(command, lease, "completed")
-      else {
-        const reason = error instanceof Error ? error.message : "Agent delivery failed"
-        if (this.store.finish(command, lease, "failed", { error: reason })) authority.undelivered?.(command, reason)
-      }
+      const reason = error instanceof Error ? error.message : "Agent delivery failed"
+      if (this.store.finish(command, lease, "failed", { error: reason }) && !taken) authority.undelivered?.(command, reason)
     }
     void this.tick()
   }

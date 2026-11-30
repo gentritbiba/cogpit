@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { createAcpRuntime } from "../../agents/acpRuntime"
 import { createAntigravityStore } from "../../agents/acpStore"
 import { antigravityProfile, antigravityToolUse, antigravityTurnSettings } from "../../agents/antigravityRuntime"
@@ -110,15 +110,31 @@ describe("Antigravity runtime", () => {
     expect(await readdir(join(home, ANTIGRAVITY_TRANSCRIPTS_DIR))).toEqual([".model-probe"])
   })
 
-  it("reads the catalog once, and from the same agent session after a restart", async () => {
+  it("shares a catalog read in flight and reads again when asked later, always from the same agent session", async () => {
     const first = runtime()
-    await first.listModels()
+    expect(await Promise.all([first.listModels(), first.listModels()])).toEqual([CATALOG, CATALOG])
+    expect(await requests("session/new")).toHaveLength(1)
+    expect(await requests("session/resume")).toEqual([])
+    const reused = { sessionId: await readFile(probeFile(), "utf8"), cwd: tmpdir(), mcpServers: [] }
     expect(await first.listModels()).toEqual(CATALOG)
+    expect(await requests("session/resume")).toEqual([reused])
     await first.shutdown()
     const second = runtime()
     expect(await second.listModels()).toEqual(CATALOG)
     expect(await requests("session/new")).toHaveLength(1)
-    expect(await requests("session/resume")).toEqual([{ sessionId: await readFile(probeFile(), "utf8"), cwd: tmpdir(), mcpServers: [] }])
+    expect(await requests("session/resume")).toEqual([reused, reused])
+  })
+
+  it("still lists the models, and closes its session, when the session cannot be remembered", async () => {
+    await mkdir(dirname(join(home, ANTIGRAVITY_TRANSCRIPTS_DIR)), { recursive: true })
+    await writeFile(join(home, ANTIGRAVITY_TRANSCRIPTS_DIR), "a file where the folder belongs")
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const agent = runtime()
+      expect(await agent.listModels()).toEqual(CATALOG)
+      expect(await eventually("session/close", 1)).toHaveLength(1)
+      expect(warned).toHaveBeenCalled()
+    } finally { warned.mockRestore() }
   })
 
   it("starts a new catalog session when the agent no longer has the saved one", async () => {

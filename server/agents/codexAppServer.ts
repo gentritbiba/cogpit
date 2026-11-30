@@ -1062,6 +1062,7 @@ export class CodexAppServer {
     this.startPromise = null
     this.reader?.close()
     this.reader = null
+    for (const threadId of this.activeTurnIds.keys()) this.reportError(threadId, error.message)
     this.rejectPending(error)
     this.clearRuntimeState()
     if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end()

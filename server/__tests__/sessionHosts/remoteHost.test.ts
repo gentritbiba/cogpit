@@ -107,10 +107,14 @@ describe("remote session host", () => {
     ])
   })
 
-  it("stops waiting on a delivery an older device could not confirm", async () => {
-    const { device, seen } = await fakeDevice((_req, res) => send(res, 200, { receipt: { id: "follow-up", state: "unknown" } }), { sessionApi: 2 })
-    await expect(createRemoteHost(device.id).receipt!("follow-up", undefined, 60_000)).resolves.toMatchObject({ id: "follow-up", state: "completed" })
-    expect(seen).toHaveLength(1)
+  it("settles a delivery an older device could not confirm there, so neither its queue nor the caller waits on it", async () => {
+    const parked = { id: "follow-up", sessionId: "s1", state: "unknown" }
+    const { device, seen } = await fakeDevice((req, res) => send(res, 200, req.method === "POST" ? { commands: [] } : req.url.startsWith("/api/command-receipt") ? { receipt: parked } : { commands: [parked, { id: "next", sessionId: "s1", state: "queued" }] }), { sessionApi: 2 })
+    const host = createRemoteHost(device.id)
+    await expect(host.receipt!("follow-up", undefined, 60_000)).resolves.toMatchObject({ id: "follow-up", state: "completed" })
+    expect((await host.queue!("s1", null)).map((command) => command.state)).toEqual(["completed", "queued"])
+    const settled = { method: "POST", url: "/api/session-commands", body: { action: "resolve", commandId: "follow-up", disposition: "completed", sessionId: "s1" } }
+    expect(seen.filter((request) => request.method === "POST").map(({ method, url, body }) => ({ method, url, body }))).toEqual([settled, settled])
   })
 
   it("returns null for an absent durable receipt so a first answer can proceed", async () => {

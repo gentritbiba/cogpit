@@ -287,6 +287,25 @@ describe("durable orchestration", () => {
     expect(() => migrated.admitAnswer("alice", "legacy-answer-001", conversation.id, { message: "100" }, "default", binding.sessionId, "legacy-question")).toThrow("accepted answer")
   })
 
+  it("reopens a question whose answer an older version left mid-delivery, unless two accounts could own it", () => {
+    const root = mkdtempSync(join(tmpdir(), "cogpit-legacy-answers-")); roots.push(root)
+    const path = join(root, "state.sqlite")
+    const original = open(path); const conversation = original.ensureConversation(binding)
+    const answer = (requestId: string) => ({ message: "100", answerQuestion: { instanceId: "default", sessionId: binding.sessionId, requestId } })
+    for (const [requestId, commandId] of [["only-one", "legacy-answer-001"], ["shared-id", "legacy-answer-002"]] as const) {
+      original.putQuestion({ instanceId: "default", sessionId: binding.sessionId, requestId, data: { question: "Budget?" } })
+      original.admitAnswer("alice", commandId, conversation.id, answer(requestId), "default", binding.sessionId, requestId)
+    }
+    original.admit("bob", "legacy-answer-002", conversation.id, { message: "unrelated" })
+    original.close(); stores.splice(stores.indexOf(original), 1)
+    const old = new DatabaseSync(path)
+    old.exec("UPDATE questions SET answer_scope=NULL; UPDATE commands SET state='dispatching',receipt=json_set(receipt,'$.state','dispatching') WHERE scope='alice'")
+    old.close()
+    const migrated = open(path)
+    migrated.acquire("host")
+    expect(migrated.questions("default").map((question) => question.requestId)).toEqual(["only-one"])
+  })
+
   it("settles messages an older version left awaiting reconciliation as completed", () => {
     const root = mkdtempSync(join(tmpdir(), "cogpit-legacy-unknown-")); roots.push(root)
     const path = join(root, "state.sqlite")
@@ -481,13 +500,13 @@ describe("durable orchestration", () => {
     expect(["joined-steer", "idle-notice", "own-turn"].map((id) => b.command("owner", id)?.receipt.state)).toEqual(["completed", "completed", "completed"])
   })
 
-  it("fails and reports a message whose send throws, and completes one the agent took before an error", async () => {
+  it("fails a message whose send throws or whose turn is lost, and reports only the one the agent never took", async () => {
     const store = open(); const dispatcher = new CommandDispatcher(store); dispatcher.start()
     const undelivered = vi.fn()
     try {
       const outcomes = {
         "never-sent": async () => { throw new Error("Agent process exited") },
-        "taken-then-error": async () => ({ delivery: "started" as const, completion: Promise.reject(new Error("stream closed")) }),
+        "turn-lost": async () => ({ delivery: "started" as const, completion: Promise.reject(new Error("stream closed")) }),
       }
       for (const [id, deliver] of Object.entries(outcomes)) {
         const conversation = store.ensureConversation({ ...binding, sessionId: id })
@@ -496,7 +515,7 @@ describe("durable orchestration", () => {
       }
       await dispatcher.tick()
       expect(await dispatcher.wait("owner", "never-sent", 1000)).toMatchObject({ state: "failed", error: "Agent process exited" })
-      await vi.waitFor(() => expect(store.command("owner", "taken-then-error")?.receipt.state).toBe("completed"))
+      expect(await dispatcher.wait("owner", "turn-lost", 1000)).toMatchObject({ state: "failed", error: "stream closed", delivery: "started" })
       expect(undelivered.mock.calls.map(([command, reason]) => [command.receipt.id, reason])).toEqual([["never-sent", "Agent process exited"]])
     } finally { dispatcher.close() }
   })
@@ -515,7 +534,7 @@ describe("durable orchestration", () => {
       for (const id of Object.keys(outcomes)) store.admit("owner", `${id}-command`, conversation.id, { message: id })
       await dispatcher.tick()
       expect((await dispatcher.wait("owner", "last-command", 3000))?.state).toBe("completed")
-      expect(store.commands(conversation.id, "owner").map((command) => command.state)).toEqual(["failed", "failed", "completed", "completed"])
+      expect(store.commands(conversation.id, "owner").map((command) => command.state)).toEqual(["failed", "failed", "failed", "completed"])
       expect(store.openCommands(conversation.id, "owner")).toEqual([])
     } finally { dispatcher.close() }
   })

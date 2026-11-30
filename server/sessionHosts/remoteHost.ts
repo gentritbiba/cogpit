@@ -44,11 +44,6 @@ function unreachable(sessionId: string, error: unknown): SessionState {
   }
 }
 
-/** A device on an older Cogpit can also answer `unknown`, which nothing here can settle: what happened to the message is the session's own state. */
-function settledDelivery(receipt: CommandReceipt): CommandReceipt {
-  return (receipt.state as string) === "unknown" ? { ...receipt, state: "completed" } : receipt
-}
-
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -99,6 +94,13 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
   const encoded = (sessionId: string) => encodeURIComponent(sessionId)
 
+  /** An older Cogpit parks a message it lost track of as `unknown`, which blocks its queue until it is told the outcome. */
+  async function settleUnknown(receipt: CommandReceipt): Promise<CommandReceipt> {
+    if ((receipt.state as string) !== "unknown") return receipt
+    await call("POST", "/api/session-commands", { action: "resolve", commandId: receipt.id, disposition: "completed", sessionId: receipt.sessionId })
+    return { ...receipt, state: "completed" }
+  }
+
   return {
     id: deviceId,
     get name() {
@@ -143,7 +145,7 @@ export function createRemoteHost(deviceId: string): SessionHost {
       for (;;) {
         let receipt: CommandReceipt
         try {
-          receipt = settledDelivery((await call<{ receipt: CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`)).receipt)
+          receipt = await settleUnknown((await call<{ receipt: CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`)).receipt)
         } catch (error) {
           if (error instanceof DeviceRequestError && error.status === 404 && error.code !== "UNKNOWN_DEVICE") return null
           throw error
@@ -222,7 +224,7 @@ export function createRemoteHost(deviceId: string): SessionHost {
       const answer = action
         ? await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })
         : await call<{ commands: CommandReceipt[] }>("GET", `/api/session-commands?sessionId=${encoded(sessionId)}`)
-      return answer.commands
+      return Promise.all(answer.commands.map(settleUnknown))
     },
 
     async stop(sessionId) {
