@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type * as acp from "@agentclientprotocol/sdk"
@@ -13,7 +13,7 @@ const rows = (...values: string[]) => ["", ...values]
 
 let root: string
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "cogpit-acp-catalog-")) })
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); chmodSync(root, 0o700); rmSync(root, { recursive: true, force: true }) })
 
 function catalogOf(capabilities: acp.AgentCapabilities, answers: Record<string, Answer>) {
   let created = 0
@@ -33,7 +33,7 @@ function catalogOf(capabilities: acp.AgentCapabilities, answers: Record<string, 
   const read = async () => (await catalog.read())?.map((row) => row.value) ?? null
   return { catalog, read, asked, opened: () => asked.filter((line) => /session\/(new|load|resume)/.test(line)) }
 }
-const saved = () => existsSync(join(root, ".model-probe")) ? readFileSync(join(root, ".model-probe"), "utf8") : null
+const saved = () => { try { return readFileSync(join(root, ".model-probe"), "utf8") } catch { return null } }
 
 describe("an agent that cannot close a session", () => {
   it("keeps one open for the connection and asks it for its options again", async () => {
@@ -63,6 +63,16 @@ describe("an agent that cannot close a session", () => {
     const { read, opened } = catalogOf({}, { "session/new": () => ({ sessionId: "native-1" }) })
     expect(await read()).toBeNull()
     expect(await read()).toBeNull()
+    expect(opened()).toEqual(["session/new"])
+  })
+
+  it("learns of models the agent announces later for that session alone", async () => {
+    const { read, opened, catalog } = catalogOf({}, { "session/new": () => ({ sessionId: "native-1" }) })
+    expect(await read()).toBeNull()
+    catalog.update("someone-else", selector("x", "x") as acp.SessionConfigOption[])
+    expect(await read()).toBeNull()
+    catalog.update("native-1", selector("a", "a", "b") as acp.SessionConfigOption[])
+    expect(await read()).toEqual(rows("a", "b"))
     expect(opened()).toEqual(["session/new"])
   })
 
@@ -103,5 +113,40 @@ describe("an agent that stops answering", () => {
     expect(await read()).toEqual(rows("a", "b"))
     expect(opened()).toEqual(["session/new", "session/new"])
     expect(saved()).toBe("native-2")
+  })
+
+  it("closes a session that arrives after its read gave up, and keeps the one a later read saved", async () => {
+    const deadlines: AbortController[] = []
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => { const controller = new AbortController(); deadlines.push(controller); return controller.signal })
+    const created: Array<(value: unknown) => void> = []
+    const { read, asked } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, { "session/new": () => new Promise((resolve) => created.push(resolve)) })
+    const late = read()
+    await vi.waitFor(() => expect(created).toHaveLength(1))
+    deadlines[0]!.abort(new Error("timed out"))
+    expect(await late).toBeNull()
+    const retry = read()
+    await vi.waitFor(() => expect(created).toHaveLength(2))
+    created[1]!({ sessionId: "native-retry", configOptions: selector("a", "a", "b") })
+    expect(await retry).toEqual(rows("a", "b"))
+    created[0]!({ sessionId: "native-late", configOptions: selector("a", "a", "b") })
+    await vi.waitFor(() => expect(asked).toContain("session/close native-late"))
+    expect(saved()).toBe("native-retry")
+  })
+
+  it.skipIf(process.platform === "win32")("does not reopen a session it gave up on, even when its saved id cannot be removed", async () => {
+    vi.useFakeTimers()
+    const { read, opened } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, { "session/close": NEVER })
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const first = read()
+    await vi.advanceTimersByTimeAsync(0)
+    chmodSync(root, 0o500)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await first).toEqual(rows("a", "b"))
+    expect(warned).toHaveBeenCalled()
+    expect(saved()).toBe("native-1")
+    const second = read()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await second).toEqual(rows("a", "b"))
+    expect(opened()).toEqual(["session/new", "session/new"])
   })
 })

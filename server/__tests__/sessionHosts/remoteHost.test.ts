@@ -117,6 +117,7 @@ describe("remote session host", () => {
         const id = new URL(req.url, "http://device").searchParams.get("commandId")
         if (req.url === "/api/session-send") return send(res, 200, { delivery: "queued" })
         if (req.method === "POST") {
+          if ((req.body as { action?: string }).action === "cancel") return send(res, 200, { commands: [] })
           if ((req.body as { action?: string }).action === "resume") return send(res, state.lost === "unknown" ? 409 : 200, state.lost === "unknown" ? { error: "Resolve uncertain deliveries before resuming the queue" } : { commands: [] })
           if (refuses || state.lost !== "unknown") return send(res, 409, { error: "Command is not awaiting delivery reconciliation" })
           state.lost = "completed"; state.next = "completed"
@@ -141,6 +142,12 @@ describe("remote session host", () => {
       expect(sent.seen.filter((request) => request.method === "POST").map((request) => request.url)).toEqual(["/api/session-commands", "/api/session-send"])
       const resumed = await olderDevice()
       await expect(resumed.host.queue!("s1", { action: "resume" })).resolves.toEqual([])
+    })
+
+    it("cancels a message behind it without letting that message run first", async () => {
+      const { host, seen } = await olderDevice()
+      await host.queue!("s1", { action: "cancel", commandId: "next" })
+      expect(seen.map(({ method, body }) => ({ method, body }))).toEqual([{ method: "POST", body: { action: "cancel", commandId: "next", sessionId: "s1" } }])
     })
 
     it("gives readers that race to settle it the same answer", async () => {

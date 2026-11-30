@@ -242,8 +242,11 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
     async queue(sessionId, action) {
       await ensureDurableApi(deviceId)
-      const open = await openMessages(sessionId)
-      if (!action) return open
+      // Settling a lost message lets the ones behind it run, so a cancel goes first.
+      if (!action || action.action !== "cancel") {
+        const open = await openMessages(sessionId)
+        if (!action) return open
+      }
       return (await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })).commands
     },
 

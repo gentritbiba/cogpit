@@ -204,6 +204,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
       processChild.on("exit", () => { if (generation === currentGeneration) lose(error(502, stderr || `${profile.label} process disconnected`)) })
       const app = acp.client({ name: "cogpit" })
       app.onNotification("session/update", ({ params }) => {
+        if (generation === currentGeneration && params.update.sessionUpdate === "config_option_update") catalog.update(params.sessionId, params.update.configOptions)
         const entry = sessionFor(params.sessionId, currentGeneration)
         if (!entry || entry[1].loading) return
         onUpdate(entry[0], entry[1], params.update)

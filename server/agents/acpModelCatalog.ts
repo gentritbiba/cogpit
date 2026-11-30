@@ -1,5 +1,5 @@
 import * as acp from "@agentclientprotocol/sdk"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { AgentKind, ModelOption } from "../../shared/session/agent-descriptors"
@@ -42,6 +42,8 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
   /** The read in flight, which every caller shares. */
   let reading: Promise<ModelOption[] | null> | undefined
   let kept: Probe | undefined
+  /** A session not to reopen, should its id still be saved. */
+  let abandoned: string | null = null
 
   function probeFile(): string | null {
     const root = agent.sessionsRoot()
@@ -52,14 +54,20 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
   function abandon(): void {
     kept = undefined
     const file = probeFile()
-    if (file) rmSync(file, { force: true })
+    if (!file) return
+    abandoned = savedId(file)
+    try { rmSync(file, { force: true }) } catch (cause) { console.warn(`[${agent.kind}] could not forget the model catalog session:`, cause) }
   }
 
-  async function open(connection: acp.ClientConnection, reopen: "session/resume" | "session/load" | null, signal: AbortSignal): Promise<Probe> {
+  function savedId(file: string): string | null {
+    try { return readFileSync(file, "utf8").trim() || null } catch { return null }
+  }
+
+  async function open(connection: acp.ClientConnection, reopen: "session/resume" | "session/load" | null, closes: boolean, signal: AbortSignal): Promise<Probe> {
     const file = reopen ? probeFile() : null
     const params: acp.NewSessionRequest = { cwd: tmpdir(), mcpServers: [] }
-    const saved = file && existsSync(file) ? readFileSync(file, "utf8").trim() : ""
-    if (saved && reopen) {
+    const saved = file && savedId(file)
+    if (saved && saved !== abandoned && reopen) {
       const request = { ...params, sessionId: saved }
       const reopened = await (reopen === "session/resume"
         ? connection.agent.request(reopen, request, { cancellationSignal: signal })
@@ -67,6 +75,11 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
       if (reopened) return { sessionId: saved, configOptions: reopened.configOptions ?? [] }
     }
     const created = await connection.agent.request("session/new", params, { cancellationSignal: signal })
+    if (signal.aborted) {
+      // Too late for its read, and a later one may have saved a session of its own.
+      if (closes) void connection.agent.request("session/close", { sessionId: created.sessionId }).catch(() => {})
+      throw signal.reason
+    }
     if (file) {
       try {
         mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -83,7 +96,7 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
     const reopen = resume ? "session/resume" : capabilities?.loadSession ? "session/load" : null
     // Selecting in a kept session asks it for its options again; one that offered no models is reopened instead.
     const reused = kept && (selectConfig(kept.configOptions, "model") || !reopen) ? kept : undefined
-    const probe = reused ?? await open(connection, reopen, signal)
+    const probe = reused ?? await open(connection, reopen, Boolean(close), signal)
     signal.throwIfAborted()
     if (!close) kept = probe
     const select = async (option: acp.SessionConfigOption, value: string) => {
@@ -124,6 +137,10 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
         .finally(() => { if (reading === current) reading = undefined })
       reading = current
       return current
+    },
+    /** An agent's word on a session's options, which counts when the catalog is read from that session. */
+    update(sessionId: string, configOptions: acp.SessionConfigOption[]): void {
+      if (kept?.sessionId === sessionId) kept.configOptions = configOptions
     },
     /** The connection is gone, and with it any session kept open on it. */
     reset(): void {
