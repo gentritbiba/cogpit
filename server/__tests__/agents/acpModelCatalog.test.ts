@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type * as acp from "@agentclientprotocol/sdk"
@@ -154,6 +154,7 @@ describe("an agent that stops answering", () => {
   it("asks nothing for a read that gave up while the agent was still starting", async () => {
     const deadlines: AbortController[] = []
     vi.spyOn(AbortSignal, "timeout").mockImplementation(() => { const controller = new AbortController(); deadlines.push(controller); return controller.signal })
+    writeFileSync(join(root, ".model-probe"), "native-saved")
     let started!: () => void
     const starting = new Promise<void>((resolve) => { started = resolve })
     const { read, asked, opened } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, { "session/resume": () => ({ configOptions: selector("a", "a", "b") }) }, () => starting)
@@ -163,9 +164,9 @@ describe("an agent that stops answering", () => {
     const retry = read()
     started()
     expect(await retry).toEqual(rows("a", "b"))
-    expect(opened()).toEqual(["session/new"])
-    expect(asked.filter((line) => line.startsWith("session/close"))).toEqual(["session/close native-1"])
-    expect(saved()).toBe("native-1")
+    expect(opened()).toEqual(["session/resume native-saved"])
+    expect(asked.filter((line) => line.startsWith("session/close"))).toEqual(["session/close native-saved"])
+    expect(saved()).toBe("native-saved")
   })
 
   it("leaves a later read's session alone when an expired read's close gives up", async () => {
