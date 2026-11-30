@@ -42,62 +42,74 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
   /** The read in flight, which every caller shares. */
   let reading: Promise<ModelOption[] | null> | undefined
   let kept: Probe | undefined
-  /** A session not to reopen, should its id still be saved. */
-  let abandoned: string | null = null
+  /** Sessions nothing is known of any more: never read from again, and never mistaken for a later read's own. */
+  const abandoned = new Set<string>()
 
   function probeFile(): string | null {
     const root = agent.sessionsRoot()
     return root ? join(root, PROBE_FILE) : null
   }
 
-  /** The next read starts with a session of its own, when what became of this one is not known. */
-  function abandon(): void {
-    kept = undefined
-    const file = probeFile()
-    if (!file) return
-    abandoned = savedId(file)
-    try { rmSync(file, { force: true }) } catch (cause) { console.warn(`[${agent.kind}] could not forget the model catalog session:`, cause) }
-  }
-
   function savedId(file: string): string | null {
     try { return readFileSync(file, "utf8").trim() || null } catch { return null }
   }
 
-  async function open(connection: acp.ClientConnection, reopen: "session/resume" | "session/load" | null, closes: boolean, signal: AbortSignal): Promise<Probe> {
-    const file = reopen ? probeFile() : null
-    const params: acp.NewSessionRequest = { cwd: tmpdir(), mcpServers: [] }
-    const saved = file && savedId(file)
-    if (saved && saved !== abandoned && reopen) {
-      const request = { ...params, sessionId: saved }
-      const reopened = await (reopen === "session/resume"
-        ? connection.agent.request(reopen, request, { cancellationSignal: signal })
-        : connection.agent.request(reopen, request, { cancellationSignal: signal })).catch(() => undefined)
-      if (reopened) return { sessionId: saved, configOptions: reopened.configOptions ?? [] }
-    }
-    const created = await connection.agent.request("session/new", params, { cancellationSignal: signal })
-    if (signal.aborted) {
-      // Too late for its read, and a later one may have saved a session of its own.
-      if (closes) void connection.agent.request("session/close", { sessionId: created.sessionId }).catch(() => {})
-      throw signal.reason
-    }
-    if (file) {
-      try {
-        mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-        writeFileSync(file, created.sessionId, { mode: 0o600 })
-      } catch (cause) { console.warn(`[${agent.kind}] could not save the model catalog session:`, cause) }
-    }
-    return { sessionId: created.sessionId, configOptions: created.configOptions ?? [] }
+  function save(file: string, sessionId: string): void {
+    if (savedId(file) === sessionId) return
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      writeFileSync(file, sessionId, { mode: 0o600 })
+    } catch (cause) { console.warn(`[${agent.kind}] could not save the model catalog session:`, cause) }
+  }
+
+  function abandon(sessionId: string): void {
+    abandoned.add(sessionId)
+    if (kept?.sessionId === sessionId) kept = undefined
+    const file = probeFile()
+    if (!file || savedId(file) !== sessionId) return
+    try { rmSync(file, { force: true }) } catch (cause) { console.warn(`[${agent.kind}] could not forget the model catalog session:`, cause) }
   }
 
   /** Every model the agent offers, each with the thinking levels it reports once that model is selected. */
-  async function list(signal: AbortSignal): Promise<ModelOption[] | null> {
+  async function list(signal: AbortSignal, using: (sessionId: string) => void): Promise<ModelOption[] | null> {
     const { connection, capabilities } = await agent.connect()
     const { resume, close } = capabilities?.sessionCapabilities ?? {}
     const reopen = resume ? "session/resume" : capabilities?.loadSession ? "session/load" : null
+    const file = reopen ? probeFile() : null
+    const params: acp.NewSessionRequest = { cwd: tmpdir(), mcpServers: [] }
+
+    /** Closed where the agent can. Awaited: a close still on its way would end the session for the read that reopens it. */
+    const release = async (sessionId: string) => {
+      if (!close) return
+      const closed = connection.agent.request("session/close", { sessionId }).then(() => true, () => true)
+      if (!await withTimeout(closed, CLOSE_TIMEOUT_MS, "session/close").catch(() => false)) abandon(sessionId)
+    }
+    const reopened = async (): Promise<Probe | null> => {
+      const sessionId = file && savedId(file)
+      if (!sessionId || !reopen || abandoned.has(sessionId)) return null
+      using(sessionId)
+      const request = { ...params, sessionId }
+      const answer = await (reopen === "session/resume"
+        ? connection.agent.request(reopen, request, { cancellationSignal: signal })
+        : connection.agent.request(reopen, request, { cancellationSignal: signal })).catch(() => null)
+      return answer && { sessionId, configOptions: answer.configOptions ?? [] }
+    }
+    const created = async (): Promise<Probe> => {
+      signal.throwIfAborted()
+      const answer = await connection.agent.request("session/new", params, { cancellationSignal: signal })
+      return { sessionId: answer.sessionId, configOptions: answer.configOptions ?? [] }
+    }
+
     // Selecting in a kept session asks it for its options again; one that offered no models is reopened instead.
-    const reused = kept && (selectConfig(kept.configOptions, "model") || !reopen) ? kept : undefined
-    const probe = reused ?? await open(connection, reopen, Boolean(close), signal)
-    signal.throwIfAborted()
+    const reused = kept && (selectConfig(kept.configOptions, "model") || !reopen) ? kept : null
+    const probe = reused ?? await reopened() ?? await created()
+    using(probe.sessionId)
+    if (signal.aborted) {
+      abandon(probe.sessionId)
+      void release(probe.sessionId)
+      throw signal.reason
+    }
+    if (file) save(file, probe.sessionId)
     if (!close) kept = probe
     const select = async (option: acp.SessionConfigOption, value: string) => {
       probe.configOptions = (await connection.agent.request("session/set_config_option", { sessionId: probe.sessionId, configId: option.id, value }, { cancellationSignal: signal })).configOptions
@@ -117,11 +129,7 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
       if (kept === probe) kept = undefined
       throw cause
     } finally {
-      // Awaited: the next read reopens this session, and a close still on its way would end that one.
-      if (close) {
-        const closed = connection.agent.request("session/close", { sessionId: probe.sessionId }).then(() => true, () => true)
-        if (!await withTimeout(closed, CLOSE_TIMEOUT_MS, "session/close").catch(() => false)) abandon()
-      }
+      await release(probe.sessionId)
     }
   }
 
@@ -132,8 +140,9 @@ export function createAcpModelCatalog(agent: CatalogAgent) {
       // A cancelled ACP request may still never settle, so the deadline ends the read itself.
       const signal = AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS)
       const expired = new Promise<never>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
-      const current: Promise<ModelOption[] | null> = Promise.race([list(signal), expired])
-        .catch(() => { if (signal.aborted) abandon(); return null })
+      let using: string | undefined
+      const current: Promise<ModelOption[] | null> = Promise.race([list(signal, (sessionId) => { using = sessionId }), expired])
+        .catch(() => { if (signal.aborted && using) abandon(using); return null })
         .finally(() => { if (reading === current) reading = undefined })
       reading = current
       return current

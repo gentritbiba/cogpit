@@ -133,7 +133,44 @@ describe("an agent that stops answering", () => {
     expect(saved()).toBe("native-retry")
   })
 
-  it.skipIf(process.platform === "win32")("does not reopen a session it gave up on, even when its saved id cannot be removed", async () => {
+  it("closes a reopened session that arrives after its read gave up", async () => {
+    const deadlines: AbortController[] = []
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => { const controller = new AbortController(); deadlines.push(controller); return controller.signal })
+    const resumed: Array<(value: unknown) => void> = []
+    const { read, asked } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, { "session/resume": () => new Promise((resolve) => resumed.push(resolve)) })
+    expect(await read()).toEqual(rows("a", "b"))
+    const late = read()
+    await vi.waitFor(() => expect(resumed).toHaveLength(1))
+    deadlines[1]!.abort(new Error("timed out"))
+    expect(await late).toBeNull()
+    expect(await read()).toEqual(rows("a", "b"))
+    const closes = () => asked.filter((line) => line === "session/close native-1").length
+    expect(closes()).toBe(1)
+    resumed[0]!({ configOptions: selector("a", "a", "b") })
+    await vi.waitFor(() => expect(closes()).toBe(2))
+    expect(saved()).toBe("native-2")
+  })
+
+  it("leaves a later read's session alone when an expired read's close gives up", async () => {
+    vi.useFakeTimers()
+    const deadlines: AbortController[] = []
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => { const controller = new AbortController(); deadlines.push(controller); return controller.signal })
+    const { read, opened } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, {
+      "session/close": ({ sessionId }) => sessionId === "native-1" ? NEVER() : {},
+      "session/resume": () => ({ configOptions: selector("a", "a", "b") }),
+    })
+    const first = read()
+    await vi.advanceTimersByTimeAsync(0)
+    deadlines[0]!.abort(new Error("timed out"))
+    expect(await first).toBeNull()
+    expect(await read()).toEqual(rows("a", "b"))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(saved()).toBe("native-2")
+    await read()
+    expect(opened()).toEqual(["session/new", "session/new", "session/resume native-2"])
+  })
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("does not reopen a session it gave up on, even when its saved id cannot be removed", async () => {
     vi.useFakeTimers()
     const { read, opened } = catalogOf({ sessionCapabilities: { resume: {}, close: {} } }, { "session/close": NEVER })
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {})
