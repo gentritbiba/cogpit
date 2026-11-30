@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeEach } from "vitest"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 
 // ---------------------------------------------------------------------------
 // Mutable Maps must be hoisted so vi.mock factory can reference them
@@ -11,6 +11,7 @@ const { mockCodexAppServer, mockSDKControls, mockCopilotRuntime, mockFindJsonlPa
     listActiveTurns: vi.fn(),
     listApprovalThreadIds: vi.fn(() => []),
     interruptTurn: vi.fn(),
+    hasActiveDescendantTurn: vi.fn(() => false),
   }
   const mockSDKControls = {
     stopSDKSession: vi.fn(() => false),
@@ -23,6 +24,7 @@ const { mockCodexAppServer, mockSDKControls, mockCopilotRuntime, mockFindJsonlPa
   const mockCopilotRuntime = {
     isSessionActive: vi.fn(),
     isTurnActive: vi.fn(),
+    hasRunningSubagents: vi.fn(() => false),
     getActiveSessionIds: vi.fn(),
     getPendingPermissions: vi.fn(() => []),
     getPendingUserInputs: vi.fn(() => []),
@@ -111,6 +113,8 @@ import { forgetSessions } from "../../lib/sessionArchive"
 import type { Middleware } from "../../helpers"
 import { collectRoutes } from "../http-fixtures"
 import { registerSessionManageRoutes } from "../../routes/session-manage"
+import { __resetEditionForTest, PERSONAL_EDITION } from "../../edition"
+import { installFakeEdition } from "../edition/fakeEdition"
 
 // ---------------------------------------------------------------------------
 // Helper to create mock req/res objects
@@ -741,7 +745,11 @@ describe("session lifecycle routes", () => {
         `/tmp/copilot/session-state/${copilotSessionId}/events.jsonl`,
       )
       mockCopilotRuntime.isSessionActive.mockReturnValue(true)
+      // Running until the stop aborts its turn.
       mockCopilotRuntime.isTurnActive.mockReturnValue(true)
+      mockCopilotRuntime.abort.mockImplementation(async () => {
+        mockCopilotRuntime.isTurnActive.mockReturnValue(false)
+      })
       const handler = handlers.get("/api/delete-session")!
       const { req, res, next, sendBody } = createMockReqRes(
         "POST",
@@ -786,6 +794,121 @@ describe("session lifecycle routes", () => {
       expect(mockPersistentSessions.has(threadId)).toBe(false)
       expect(vi.mocked(forgetSessions)).toHaveBeenCalledWith([threadId])
       expect(vi.mocked(unlink)).toHaveBeenCalledWith(filePath)
+    })
+
+    describe("with an edition that keeps deleted transcripts", () => {
+      const threadId = "77777777-7777-4777-8777-777777777777"
+      const fileName = `2026/09/22/rollout-2026-09-22T10-00-00-${threadId}.jsonl`
+      const filePath = `/tmp/codex/sessions/${fileName}`
+      const dirName = descriptorFor("codex").dirName.encode("/tmp/workspace")
+
+      async function deleteRollout() {
+        vi.mocked(resolveSessionFilePath).mockResolvedValue(filePath)
+        const handler = handlers.get("/api/delete-session")!
+        const { req, res, next, sendBody } = createMockReqRes("POST", "/", JSON.stringify({ dirName, fileName }))
+        handler(req as never, res as never, next)
+        sendBody()
+        await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+        return res
+      }
+
+      afterEach(() => __resetEditionForTest())
+
+      it("hands the transcript over before it is removed, and reports what was kept", async () => {
+        const order: string[] = []
+        const reportSessionEvent = vi.fn()
+        const keep = vi.fn(async () => {
+          // The session was stopped before its copy was taken.
+          if (mockCodexAppServer.getActiveTurnId.mock.calls.some(([id]) => id === threadId)) order.push("stop")
+          order.push("keep")
+          return { event: { keptAs: "copy-1" }, discard: async () => {} }
+        })
+        vi.mocked(unlink).mockImplementationOnce(async () => { order.push("unlink") })
+        installFakeEdition({ deletions: { keep }, activity: { ...PERSONAL_EDITION.activity, reportSessionEvent } })
+
+        const res = await deleteRollout()
+
+        expect(res._getData()).toEqual({ success: true })
+        expect(keep).toHaveBeenCalledWith(expect.anything(), {
+          sessionId: threadId, agent: "codex", dirName, fileName, filePath, isRootTranscript: true, sidecars: [],
+        })
+        expect(order).toEqual(["stop", "keep", "unlink"])
+        expect(reportSessionEvent).toHaveBeenCalledWith(
+          expect.anything(), "session.delete", { sessionId: threadId, agent: "codex", dirName }, { fileName, keptAs: "copy-1" },
+        )
+      })
+
+      it("drops the kept copy when the transcript cannot be removed, reporting no delete", async () => {
+        const discard = vi.fn(async () => {})
+        const reportSessionEvent = vi.fn()
+        installFakeEdition({
+          deletions: { keep: async () => ({ event: { keptAs: "copy-1" }, discard }) },
+          activity: { ...PERSONAL_EDITION.activity, reportSessionEvent },
+        })
+        vi.mocked(unlink).mockRejectedValueOnce(new Error("EACCES"))
+
+        const res = await deleteRollout()
+
+        expect(res.statusCode).toBe(400)
+        expect(discard).toHaveBeenCalledOnce()
+        expect(reportSessionEvent).not.toHaveBeenCalled()
+      })
+
+      it("counts a delete whose runtime failed after removing the transcript, keeping the copy", async () => {
+        const discard = vi.fn(async () => {})
+        const reportSessionEvent = vi.fn()
+        installFakeEdition({
+          deletions: { keep: async () => ({ event: { keptAs: "copy-1" }, discard }) },
+          activity: { ...PERSONAL_EDITION.activity, reportSessionEvent },
+        })
+        vi.mocked(unlink).mockRejectedValueOnce(new Error("response lost"))
+        vi.mocked(resolveSessionFilePath).mockResolvedValueOnce(filePath).mockResolvedValueOnce(null)
+        const handler = handlers.get("/api/delete-session")!
+        const { req, res, next, sendBody } = createMockReqRes("POST", "/", JSON.stringify({ dirName, fileName }))
+        handler(req as never, res as never, next)
+        sendBody()
+        await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+
+        expect(res._getData()).toEqual({ success: true })
+        expect(discard).not.toHaveBeenCalled()
+        expect(vi.mocked(forgetSessions)).toHaveBeenCalledWith([threadId])
+        expect(reportSessionEvent).toHaveBeenCalledWith(
+          expect.anything(), "session.delete", expect.anything(), { fileName, keptAs: "copy-1" },
+        )
+      })
+
+      it("refuses to delete a session that does not stop, keeping nothing", async () => {
+        vi.useFakeTimers()
+        try {
+          const keep = vi.fn(async () => null)
+          installFakeEdition({ deletions: { keep } })
+          mockCodexAppServer.getActiveTurnId.mockReturnValue("turn-1")
+          vi.mocked(resolveSessionFilePath).mockResolvedValue(filePath)
+          const handler = handlers.get("/api/delete-session")!
+          const { req, res, next, sendBody } = createMockReqRes("POST", "/", JSON.stringify({ dirName, fileName }))
+          handler(req as never, res as never, next)
+          sendBody()
+          await vi.advanceTimersByTimeAsync(10_500)
+
+          expect(res.end).toHaveBeenCalled()
+          expect(res._getData()).toMatchObject({ error: "The session is still running. Stop it, then delete it." })
+          expect(keep).not.toHaveBeenCalled()
+          expect(vi.mocked(unlink)).not.toHaveBeenCalled()
+        } finally {
+          mockCodexAppServer.getActiveTurnId.mockReset()
+          vi.useRealTimers()
+        }
+      })
+
+      it("deletes nothing when the edition cannot keep it", async () => {
+        installFakeEdition({ deletions: { keep: async () => { throw new Error("Could not keep a copy") } } })
+
+        const res = await deleteRollout()
+
+        expect(res.statusCode).toBe(400)
+        expect(vi.mocked(unlink)).not.toHaveBeenCalled()
+        expect(vi.mocked(forgetSessions)).not.toHaveBeenCalled()
+      })
     })
 
     it("answers a transcript that is already gone as not found, never as a refusal", async () => {

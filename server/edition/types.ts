@@ -205,6 +205,40 @@ export interface EditionActivity {
   reportShareLogin(req: IncomingMessage, login: ShareLogin): void
 }
 
+// ── Deletions ────────────────────────────────────────────────────────
+
+/** A transcript a delete is about to remove, as the route resolved and checked it. */
+export interface DeletedTranscript {
+  /** The top-level session the transcript belongs to. */
+  sessionId: string
+  agent: AgentKind
+  dirName: string
+  fileName: string
+  filePath: string
+  /** False for a sub-agent's or a workflow's transcript filed under the session. */
+  isRootTranscript: boolean
+  /** Files beside the transcript that place it, such as the project it ran in; any may be missing. */
+  sidecars: string[]
+}
+
+/** A copy an edition kept of a transcript before it was deleted. */
+export interface KeptTranscript {
+  /** What the `session.delete` event adds about the copy. */
+  event: ActivityData
+  /** The delete failed after all: drop the copy. Never rejects. */
+  discard(): Promise<void>
+}
+
+/** What happens to a transcript a user deletes. */
+export interface EditionDeletions {
+  /**
+   * Runs once the session is stopped, before the agent's runtime removes the
+   * transcript. An edition may keep a copy here, and throws to refuse the
+   * delete when it cannot. Null when it keeps nothing.
+   */
+  keep(req: IncomingMessage, transcript: DeletedTranscript): Promise<KeptTranscript | null>
+}
+
 // ── Turns ────────────────────────────────────────────────────────────
 
 /** A send as its route took it: when the request's body arrived, which route sent it, and the session access was checked on. */
@@ -432,6 +466,7 @@ export interface EditionModule {
   readonly activity: EditionActivity
   readonly browsers: EditionBrowsers
   readonly turns: EditionTurns
+  readonly deletions: EditionDeletions
   readonly sessionSettings: EditionSessionSettings
   readonly notificationRetention: NotificationRetention
   /**

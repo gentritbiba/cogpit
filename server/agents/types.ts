@@ -218,4 +218,9 @@ export interface AgentStore {
    * CLI refuses it.
    */
   setArchiveMark?(filePath: string, archived: boolean): Promise<void>
+  /**
+   * Files beside the transcript that the store reads to place it, such as the
+   * project it ran in, for an agent that keeps them apart from the transcript.
+   */
+  transcriptSidecars?(filePath: string): string[]
 }

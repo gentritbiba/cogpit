@@ -476,6 +476,8 @@ describe("review fixes (perf/session-list @ cf7f7f18)", () => {
     writeFileSync(join(sessionDir, "workspace.yaml"), "cwd: /work/second\nbranch: main\n")
     expect((await change)?.kind).toBe("visible")
     expect((await store.listTopLevelSessions())[0]?.projectPath).toBe("/work/second")
+    // A delete that keeps the transcript keeps the sidecar that places it too.
+    expect(store.transcriptSidecars?.(join(sessionDir, "events.jsonl"))).toEqual([join(sessionDir, "workspace.yaml")])
   })
 
   it("ignores a walk that started before the root changed", async () => {
