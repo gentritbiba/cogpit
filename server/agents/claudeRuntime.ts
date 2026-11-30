@@ -318,8 +318,12 @@ export const claudeRuntime: AgentRuntime = {
     })
     watchSubagentsFor(state, req.filePath ?? null)
 
-    // A resume reports its outcome on this request and nowhere else, so the
-    // caller holds the HTTP response open until the turn finishes.
+    // A queued message's request is answered already, so the chat hears of a
+    // failure while its sender follows the turn.
+    if (req.commandId) return { delivery: "started", completion: observeSDKResult(state, 1).completion.then(turnResultFrom) }
+
+    // Any other resume reports its outcome on this request and nowhere else, so
+    // the caller holds the HTTP response open until the turn finishes.
     const completion = new Promise<TurnResult>((resolve) => {
       state.onResult = (result) => {
         state.onResult = null

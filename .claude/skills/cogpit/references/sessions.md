@@ -74,12 +74,10 @@ it waits behind. A plain `send` runs after the current turn ends. Use `--steer`
 for anything time-critical; its receipt reads `delivery: steered` once it joined
 the running turn. `--interrupt` restarts the turn instead.
 
-`held` and `unknown` messages block everything queued after them; a Cogpit
-restart holds every queued message. `status` lists the queue, and
-`cogpit-session queue ID` shows what is stuck and how to free it: `--resume`
-releases held messages, and `--resolve COMMAND_ID --delivered|--not-delivered`
-settles an `unknown` one after you check the child's history with
-`cogpit-memory` ([memory.md](memory.md)). Do not resend blindly.
+`held` messages block everything queued after them; a Cogpit restart holds
+every queued message. `status` lists the queue, and `cogpit-session queue ID`
+shows what is stuck and how to free it: `--resume` releases held messages and
+`--cancel COMMAND_ID` drops one.
 
 Timeout leaves the child running. Continue with `wait`; do not spawn a duplicate.
 Completion is saved and notifies the parent, for the first turn and for each

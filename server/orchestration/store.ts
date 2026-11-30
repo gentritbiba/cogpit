@@ -79,10 +79,6 @@ function decode<T>(value: unknown): T { return JSON.parse(String(value)) as T }
 function receipt(row: Row): CommandReceipt {
   return { ...decode<CommandReceipt>(row.receipt), state: row.state as CommandState, position: Number(row.position), updatedAt: Number(row.updated_at) }
 }
-/** A message that joined a turn already running, or only informs, is done once the agent accepts it: the turn's outcome is not its own. */
-export function settlesOnDelivery(delivery: string | undefined, payload: Record<string, unknown>): boolean {
-  return delivery !== undefined && (delivery !== "started" || payload.notification === true)
-}
 
 export class OrchestrationStore {
   private readonly db: SqliteDatabase
@@ -147,6 +143,7 @@ export class OrchestrationStore {
           this.db.exec("ALTER TABLE transitions ADD COLUMN scope TEXT")
           this.db.exec("UPDATE transitions SET scope=(SELECT scope FROM operations WHERE id=transitions.operation_id) WHERE (SELECT COUNT(*) FROM operations WHERE id=transitions.operation_id)=1")
         }
+        this.db.exec("UPDATE commands SET state='completed',receipt=json_remove(json_set(receipt,'$.state','completed'),'$.error') WHERE state='unknown'")
         this.db.exec("PRAGMA user_version=5")
       })
       this.protectFiles()
@@ -301,7 +298,7 @@ export class OrchestrationStore {
       const current = this.conversation(id)
       if (!current) throw new OrchestrationError(404, "Conversation not found")
       if (current.revision !== expectedRevision) throw new OrchestrationError(409, "Conversation changed; refresh before switching")
-      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('dispatching','delivered','unknown')").get(id)) throw new OrchestrationError(409, "Resolve the active or uncertain delivery before switching")
+      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('dispatching','delivered')").get(id)) throw new OrchestrationError(409, "Wait for the active delivery before switching")
       const key = this.nativeKey(binding)
       const existing = this.findConversation(binding)
       if (existing && existing.id !== id) throw new OrchestrationError(409, "Native session already belongs to another conversation")
@@ -318,7 +315,7 @@ export class OrchestrationStore {
     this.transaction(() => {
       const current = this.conversation(id)
       if (!current || current.revision !== revision) throw new OrchestrationError(409, "Conversation changed; refresh before switching")
-      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('dispatching','delivered','unknown')").get(id)) throw new OrchestrationError(409, "Resolve active deliveries before switching")
+      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('dispatching','delivered')").get(id)) throw new OrchestrationError(409, "Wait for active deliveries before switching")
       const reserved = this.db.prepare("SELECT operation_id,scope FROM transitions WHERE conversation_id=?").get(id) as Row | undefined
       if (reserved && (reserved.operation_id !== operationId || reserved.scope !== scope)) throw new OrchestrationError(409, "Another handoff is in progress")
       this.db.prepare("INSERT OR IGNORE INTO transitions(conversation_id,operation_id,scope) VALUES(?,?,?)").run(id, operationId, scope)
@@ -386,12 +383,12 @@ export class OrchestrationStore {
     return row ? { receipt: receipt(row), scope, payload: decode(row.payload), fingerprint: String(row.fingerprint), attempt: Number(row.attempt), epoch: Number(row.epoch) } : null
   }
   commands(conversationId: string, scope: string): CommandReceipt[] { return (this.db.prepare("SELECT * FROM commands WHERE conversation_id=? AND scope=? ORDER BY position").all(conversationId, scope) as Row[]).map(receipt) }
-  /** The conversation's commands that are not completed or cancelled, plus `include` whatever their state. */
+  /** The conversation's commands that have not settled, plus `include` whatever their state. */
   openCommands(conversationId: string, scope: string, include: readonly string[] = []): CommandReceipt[] {
-    return (this.db.prepare("SELECT * FROM commands WHERE conversation_id=? AND scope=? AND (state NOT IN ('completed','cancelled') OR id IN (SELECT value FROM json_each(?))) ORDER BY position").all(conversationId, scope, JSON.stringify(include)) as Row[]).map(receipt)
+    return (this.db.prepare("SELECT * FROM commands WHERE conversation_id=? AND scope=? AND (state NOT IN ('completed','failed','cancelled') OR id IN (SELECT value FROM json_each(?))) ORDER BY position").all(conversationId, scope, JSON.stringify(include)) as Row[]).map(receipt)
   }
   pending(scope?: string): StoredCommand[] {
-    const rows = (scope === undefined ? this.db.prepare("SELECT scope,id FROM commands WHERE state IN ('queued','held','dispatching','delivered','unknown') ORDER BY position").all() : this.db.prepare("SELECT scope,id FROM commands WHERE scope=? AND state IN ('queued','held','dispatching','delivered','unknown') ORDER BY position").all(scope)) as Row[]
+    const rows = (scope === undefined ? this.db.prepare("SELECT scope,id FROM commands WHERE state IN ('queued','held','dispatching','delivered') ORDER BY position").all() : this.db.prepare("SELECT scope,id FROM commands WHERE scope=? AND state IN ('queued','held','dispatching','delivered') ORDER BY position").all(scope)) as Row[]
     return rows.map((r) => this.command(String(r.scope), String(r.id))!)
   }
   queued(): StoredCommand[] {
@@ -415,8 +412,8 @@ export class OrchestrationStore {
       const epoch = Number(old?.epoch ?? 0) + 1
       this.db.prepare("INSERT INTO dispatcher VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,epoch=excluded.epoch,expires_at=excluded.expires_at").run(owner, epoch, this.now() + ttl)
       for (const command of this.pending()) {
-        if (["delivered", "unknown"].includes(command.receipt.state) && settlesOnDelivery(command.receipt.delivery, command.payload)) this.update(command, "completed", { error: undefined })
-        else if (command.receipt.state === "dispatching" || command.receipt.state === "delivered") this.update(command, "unknown", { error: "Host stopped during delivery. Inspect native history before resolving or resending." })
+        if (command.receipt.state === "delivered") this.update(command, "completed", { error: undefined })
+        else if (command.receipt.state === "dispatching") this.update(command, "failed", { error: "Cogpit restarted while sending this message. If it is missing from the conversation, send it again." })
         // A grant outlives the host, so work admitted under one stays queued and is re-authorized when it is claimed.
         else if (command.receipt.state === "queued" && !command.payload.executionGrant) this.update(command, "held", { error: "Host restarted; resume this queue after reviewing it." })
       }
@@ -441,9 +438,9 @@ export class OrchestrationStore {
       const conversation = this.conversation(command.receipt.conversationId)!
       if (this.db.prepare("SELECT 1 FROM transitions WHERE conversation_id=?").get(conversation.id)) return null
       if (conversation.revision !== command.receipt.bindingRevision) { this.update(command, "held", { error: "Provider binding changed; cancel or replace this message." }); return null }
-      const blocking = this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND (scope<>? OR id<>?) AND (state IN ('dispatching','unknown') OR (position<? AND state IN ('queued','held','delivered'))) LIMIT 1").get(conversation.id, scope, id, command.receipt.position)
+      const blocking = this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND (scope<>? OR id<>?) AND (state='dispatching' OR (position<? AND state IN ('queued','held','delivered'))) LIMIT 1").get(conversation.id, scope, id, command.receipt.position)
       if (blocking && command.receipt.intent === "queue") return null
-      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('dispatching','unknown') LIMIT 1").get(conversation.id)) return null
+      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state='dispatching' LIMIT 1").get(conversation.id)) return null
       this.db.prepare("UPDATE commands SET attempt=attempt+1,epoch=? WHERE scope=? AND id=?").run(lease.epoch, scope, id)
       this.update(command, "dispatching")
       return this.command(scope, id)
@@ -463,9 +460,10 @@ export class OrchestrationStore {
     this.event(updated.conversationId, "command", updated, command.scope)
     if ((state === "cancelled" || state === "failed") && !command.receipt.delivery) this.releaseAnswer(command)
   }
-  private releaseAnswer(command: StoredCommand, reconcileLegacy = false): void {
+  /** A link from before answers kept their scope is released too, when only one command can own it. */
+  private releaseAnswer(command: StoredCommand): void {
     const question = command.payload.answerQuestion as { instanceId: string; sessionId: string; requestId: string } | undefined
-    if (question) this.db.prepare("UPDATE questions SET answer_command_id=NULL,answer_scope=NULL WHERE instance_id=? AND session_id=? AND request_id=? AND answer_command_id=? AND (answer_scope=? OR (? AND answer_scope IS NULL AND (SELECT COUNT(*) FROM commands WHERE id=?)=1))").run(question.instanceId, question.sessionId, question.requestId, command.receipt.id, command.scope, reconcileLegacy ? 1 : 0, command.receipt.id)
+    if (question) this.db.prepare("UPDATE questions SET answer_command_id=NULL,answer_scope=NULL WHERE instance_id=? AND session_id=? AND request_id=? AND answer_command_id=? AND (answer_scope=? OR (answer_scope IS NULL AND (SELECT COUNT(*) FROM commands WHERE id=?)=1))").run(question.instanceId, question.sessionId, question.requestId, command.receipt.id, command.scope, command.receipt.id)
   }
   cancel(scope: string, id: string): CommandReceipt {
     return this.transaction(() => {
@@ -490,14 +488,14 @@ export class OrchestrationStore {
       return { ...updated, position: command.receipt.position }
     })
   }
-  /** Whether a message that starts a turn is about to be handed over, with nothing held or uncertain blocking it. */
+  /** Whether a message that starts a turn is about to be handed over, with nothing held blocking it. */
   startsNext(conversationId: string): boolean {
-    if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('held','unknown') LIMIT 1").get(conversationId)) return false
+    if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state='held' LIMIT 1").get(conversationId)) return false
     return Boolean(this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state IN ('queued','dispatching') AND json_extract(payload,'$.onlyWhileRunning') IS NOT 1 LIMIT 1").get(conversationId))
   }
   /** Every conversation `startsNext` holds for, in one read. */
   conversationsStartingNext(): Set<string> {
-    return new Set((this.db.prepare("SELECT DISTINCT c.conversation_id id FROM commands c WHERE c.state IN ('queued','dispatching') AND json_extract(c.payload,'$.onlyWhileRunning') IS NOT 1 AND NOT EXISTS (SELECT 1 FROM commands h WHERE h.conversation_id=c.conversation_id AND h.state IN ('held','unknown'))").all() as Row[]).map((row) => String(row.id)))
+    return new Set((this.db.prepare("SELECT DISTINCT c.conversation_id id FROM commands c WHERE c.state IN ('queued','dispatching') AND json_extract(c.payload,'$.onlyWhileRunning') IS NOT 1 AND NOT EXISTS (SELECT 1 FROM commands h WHERE h.conversation_id=c.conversation_id AND h.state='held')").all() as Row[]).map((row) => String(row.id)))
   }
   /** Cancels every message still waiting for a conversation, from any account, so a stop is final. */
   cancelWaiting(conversationId: string): number {
@@ -525,7 +523,6 @@ export class OrchestrationStore {
   }
   resume(scope: string, conversationId: string): void {
     this.transaction(() => {
-      if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state='unknown'").get(conversationId)) throw new OrchestrationError(409, "Resolve uncertain deliveries before resuming the queue")
       const conversation = this.conversation(conversationId)
       for (const command of this.pending(scope)) if (command.receipt.conversationId === conversationId && command.receipt.state === "held" && command.receipt.bindingRevision === conversation?.revision) this.update(command, "queued", { error: undefined })
     })
@@ -538,24 +535,6 @@ export class OrchestrationStore {
       const receipt = this.admit(scope, newId, command.receipt.conversationId, command.payload, intent, id)
       this.linkAnswer(scope, command.payload, newId)
       return receipt
-    })
-  }
-  resendUnknown(scope: string, id: string, newId: string): CommandReceipt {
-    return this.transaction(() => {
-      const command = this.command(scope, id)
-      if (!command) throw new OrchestrationError(404, "Command not found")
-      if (!this.command(scope, newId)) this.resolveUnknown(scope, id, "failed")
-      const receipt = this.admit(scope, newId, command.receipt.conversationId, command.payload, command.receipt.intent, id)
-      this.linkAnswer(scope, command.payload, newId)
-      return receipt
-    })
-  }
-  resolveUnknown(scope: string, id: string, disposition: "completed" | "failed"): void {
-    this.transaction(() => {
-      const command = this.command(scope, id)
-      if (!command || command.receipt.state !== "unknown") throw new OrchestrationError(409, "Command is not awaiting delivery reconciliation")
-      this.update(command, disposition, { error: disposition === "failed" ? "User confirmed this delivery did not succeed" : undefined })
-      if (disposition === "failed") this.releaseAnswer(command, true)
     })
   }
   reorder(scope: string, conversationId: string, ids: string[]): void {
@@ -1010,8 +989,7 @@ export class OrchestrationStore {
   }
   /**
    * Mirrors admitted occurrences' commands: a settled command settles its
-   * occurrence, a held or uncertain one holds it or marks it unknown with the
-   * command's reason, and one resumed from the queue makes it admitted again.
+   * occurrence, a held one holds it with the command's reason, and one resumed from the queue makes it admitted again.
    */
   settleAdmittedOccurrences(): number {
     return this.transaction(() => {
@@ -1025,7 +1003,7 @@ export class OrchestrationStore {
           changed++
           continue
         }
-        const next: OccurrenceState = command.state === "completed" || command.state === "failed" || command.state === "cancelled" || command.state === "unknown" ? command.state
+        const next: OccurrenceState = command.state === "completed" || command.state === "failed" || command.state === "cancelled" ? command.state
           : command.state === "held" ? "held" : "admitted"
         if (next === occurrence.state) continue
         const hold: OccurrenceHold = command.errorCode === "REAUTHORIZE" ? "reauthorize" : "review"
@@ -1065,7 +1043,7 @@ export class OrchestrationStore {
       if (occurrence.state === "unknown") throw new OrchestrationError(409, "Resolve this run's unknown outcome instead")
       // Whatever the occurrence shows, a message it admitted that has not reached the agent goes with it.
       const command = occurrence.command
-      if (command && ["dispatching", "delivered", "unknown"].includes(command.state)) throw new OrchestrationError(409, "Delivery has begun; stop the session's turn instead")
+      if (command && ["dispatching", "delivered"].includes(command.state)) throw new OrchestrationError(409, "Delivery has begun; stop the session's turn instead")
       if (command && ["queued", "held"].includes(command.state)) this.cancel(scope, command.id)
       this.writeOccurrence(occurrence, { hold: undefined, reason }, "cancelled")
       return this.occurrence(scope, id)!

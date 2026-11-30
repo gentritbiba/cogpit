@@ -46,14 +46,6 @@ export function applyQueueAction(ctx: QueueContext, sessionId: string, body: Rec
       if (!Array.isArray(body.commandIds) || !body.commandIds.every((value) => typeof value === "string")) throw new OrchestrationError(400, "commandIds must list the queued commands")
       dispatcher.store.reorder(scope, conversation.id, body.commandIds); break
     }
-    case "resolve": {
-      if (body.disposition !== "completed" && body.disposition !== "failed") throw new OrchestrationError(400, "Choose completed or failed after inspecting native history")
-      dispatcher.store.resolveUnknown(scope, id, body.disposition); break
-    }
-    case "resend": {
-      if (!command || typeof body.newCommandId !== "string" || body.confirmDuplicateRisk !== true) throw new OrchestrationError(409, "Explicitly confirm a possible duplicate and supply a newCommandId")
-      dispatcher.store.resendUnknown(scope, id, body.newCommandId); break
-    }
     case "steer":
     case "restart": {
       if (!command || typeof body.newCommandId !== "string") throw new OrchestrationError(400, "A newCommandId is required")

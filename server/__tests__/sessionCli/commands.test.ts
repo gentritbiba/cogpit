@@ -510,25 +510,19 @@ describe("send", () => {
 
 describe("queue", () => {
   it("lists messages still on their way, oldest first, with what unblocks them", async () => {
-    mocks.local.queue.mockResolvedValue([receipt("later", "queued", 7), receipt("done", "completed", 2), receipt("steered", "delivered", 3), receipt("lost", "unknown", 4, "Host stopped during delivery"), receipt("paused", "held", 5)])
+    mocks.local.queue.mockResolvedValue([receipt("later", "queued", 7), receipt("done", "completed", 2), receipt("steered", "delivered", 3), receipt("paused", "held", 5, "Agent is busy; review and resume the queue.")])
     const listed = out(await run(["queue", "s1"]))
-    expect(listed.messages.map((message: { commandId: string }) => message.commandId)).toEqual(["lost", "paused", "later"])
-    expect(listed.messages[0]).toMatchObject({ state: "unknown", error: "Host stopped during delivery" })
-    expect(listed.next).toEqual([
-      expect.stringContaining("cogpit-session queue s1 --resolve lost --delivered"),
-      "cogpit-session queue s1 --resume",
-    ])
+    expect(listed.messages.map((message: { commandId: string }) => message.commandId)).toEqual(["paused", "later"])
+    expect(listed.messages[0]).toMatchObject({ state: "held", error: "Agent is busy; review and resume the queue." })
+    expect(listed.next).toEqual(["cogpit-session queue s1 --resume"])
     expect(mocks.local.queue).toHaveBeenCalledWith("s1", null, undefined)
   })
 
-  it("resumes, cancels and resolves through the session's host", async () => {
+  it("resumes and cancels through the session's host", async () => {
     await run(["queue", "s1", "--resume"])
     expect(mocks.local.queue).toHaveBeenCalledWith("s1", { action: "resume" }, undefined)
     await run(["queue", "r1", "--cancel", "c-1"])
     expect(mocks.remote.queue).toHaveBeenCalledWith("r1", { action: "cancel", commandId: "c-1" }, undefined)
-    await run(["queue", "s1", "--resolve", "c-2", "--not-delivered"])
-    expect(mocks.local.queue).toHaveBeenCalledWith("s1", { action: "resolve", commandId: "c-2", disposition: "failed" }, undefined)
-    expect((await run(["queue", "s1", "--resolve", "c-2"])).exitCode).toBe(EXIT.error)
     expect((await run(["queue", "s1", "--resume", "--cancel", "c-1"])).exitCode).toBe(EXIT.error)
   })
 

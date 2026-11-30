@@ -117,6 +117,8 @@ export interface CodexTurnResult {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 const DEFAULT_VERSION_CHECK_INTERVAL_MS = 60_000
+/** What a turn learns of a lost connection. */
+const TURN_LOST = "Codex disconnected before completing this turn."
 const MAX_STDERR_LENGTH = 16_000
 const SHUTDOWN_GRACE_MS = 3_000
 const FORCE_KILL_GRACE_MS = 1_000
@@ -591,7 +593,7 @@ export class CodexAppServer {
     const key = JSON.stringify([threadId, turnId])
     const completed = this.completedTurns.get(key)
     if (completed) return Promise.resolve(completed)
-    if (!this.child) return Promise.reject(new CodexAppServerError("Codex disconnected before completion"))
+    if (!this.child) return Promise.reject(new CodexAppServerError(TURN_LOST))
     return new Promise((resolve, reject) => {
       const waiting = this.completionWaiters.get(key) ?? []
       waiting.push({ resolve, reject })
@@ -696,10 +698,12 @@ export class CodexAppServer {
         ? `signal ${signal}`
         : `code ${code === null ? "unknown" : code}`
       const stderr = this.stderr.trim()
+      const exited = `Codex app-server exited with ${detail}`
+      // Once it runs, the process serves every thread: its output is for the host, not for whichever thread was waiting.
+      const serving = this.initializeResult !== null
+      if (serving && stderr) console.warn(`[codex] ${exited}: ${stderr}`)
       this.disconnect(
-        new CodexAppServerError(
-          `Codex app-server exited with ${detail}${stderr ? `: ${stderr}` : ""}`,
-        ),
+        new CodexAppServerError(stderr && !serving ? `${exited}: ${stderr}` : exited),
         child,
         false,
       )
@@ -1062,6 +1066,7 @@ export class CodexAppServer {
     this.startPromise = null
     this.reader?.close()
     this.reader = null
+    for (const threadId of this.activeTurnIds.keys()) this.reportError(threadId, TURN_LOST)
     this.rejectPending(error)
     this.clearRuntimeState()
     if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end()
@@ -1119,7 +1124,8 @@ export class CodexAppServer {
   }
 
   private rejectPending(error: Error): void {
-    for (const waiting of this.completionWaiters.values()) for (const waiter of waiting) waiter.reject(error)
+    const lost = new CodexAppServerError(TURN_LOST, { cause: error })
+    for (const waiting of this.completionWaiters.values()) for (const waiter of waiting) waiter.reject(lost)
     this.completionWaiters.clear()
     const pending = [...this.pendingRequests.values()]
     this.pendingRequests.clear()

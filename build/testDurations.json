@@ -473,7 +473,6 @@
   "src/components/__tests__/ConversationActions.test.tsx": 4.2,
   "src/components/__tests__/ConversationComposer.test.tsx": 0.7,
   "src/components/__tests__/ConversationHandoffMenu.test.tsx": 3,
-  "src/components/__tests__/ConversationQueue.test.tsx": 1,
   "src/components/__tests__/CrewParentPill.test.tsx": 0.3,
   "src/components/__tests__/DelegatedRequests.test.tsx": 0.8,
   "src/components/__tests__/DelegatedSessions.test.tsx": 0.2,

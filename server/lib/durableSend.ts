@@ -1,6 +1,6 @@
 import { nativeBinding } from "../agents/nativeBindings"
 import { IncomingMessage } from "node:http"
-import { Socket } from "node:net"
+import { syntheticRequest } from "./syntheticRequest"
 import type { CommandIntent, CommandReceipt, NativeBinding } from "../../shared/contracts/orchestration"
 import { accessAtLeast } from "../../shared/contracts/sessionAccess"
 import { resolveSessionAgent, runtimeFor } from "../agents/runtimes"
@@ -17,6 +17,7 @@ import type { DispatchRefusal } from "../orchestration/dispatcher"
 import { OrchestrationError, type ClaimedOccurrence, type DispatcherLease, type OrchestrationStore, type StoredCommand } from "../orchestration/store"
 import { isTerminalOccurrence, type GrantRef } from "../../shared/contracts/triggers"
 import { setSessionsArchived } from "./sessionArchive"
+import { publishError } from "./streamBus"
 import { liveAuthority, resolveExecution } from "./triggers/authority"
 
 let active: { store: ReturnType<typeof orchestrationStore>; dispatcher: CommandDispatcher } | undefined
@@ -39,9 +40,7 @@ export function commandScope(req?: IncomingMessage): string {
 }
 
 function executionRequest(authentication: RequestAuthentication | null, originalScope: string): IncomingMessage | null {
-  const request = new IncomingMessage(new Socket())
-  request.method = "POST"
-  request.url = "/api/send-message"
+  const request = syntheticRequest("POST", "/api/send-message")
   const auth = editionModule().auth
   if (!auth) {
     if (authentication?.kind === "session" && !isSessionTokenActive(authentication.token)) return null
@@ -157,6 +156,7 @@ export function attachCommandAuthority(scope: string, conversationId: string, ru
       return outcome
     },
     activity: (command) => runtime.activity(command.receipt.sessionId),
+    undelivered: (command, reason) => { if (!command.payload.notification) publishError(command.receipt.sessionId, reason) },
   })
 }
 

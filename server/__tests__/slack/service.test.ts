@@ -42,7 +42,7 @@ function harness(overrides: Partial<SlackServiceDeps> = {}): Harness {
   const connections: SlackConnection[] = []
   let ends: Array<(value: TurnEnd) => void> = []
   let posted = 0
-  const deliver = vi.fn(async (sessionId: string, text: string, commandId: string): Promise<{ commandId: string; uncertain?: boolean }> => {
+  const deliver = vi.fn(async (sessionId: string, text: string, commandId: string): Promise<{ commandId: string }> => {
     delivered.push({ sessionId, text, commandId })
     return { commandId }
   })
@@ -235,16 +235,6 @@ describe("SlackService", () => {
     expect(second.turnEnded).toHaveBeenCalledWith("s1", `${original}-rheld1`, expect.any(String), expect.any(AbortSignal))
   })
 
-  it("shows a delivery a restart left uncertain instead of watching it", async () => {
-    const h = harness()
-    h.deliver.mockImplementation(async (_sessionId: string, _text: string, commandId: string) => ({ commandId, uncertain: true }))
-    await linked(h)
-    await h.service.receive("odyssey", dmEvent("100.1"))
-    await settle(h)
-    expect(h.turnEnded).not.toHaveBeenCalled()
-    expect((await h.service.status("s1")).links[0].uncertain).toMatchObject([{ lastError: expect.stringContaining("may or may not have arrived") }])
-  })
-
   it("puts a message the queue held back into the inbox to be released", async () => {
     const h = harness()
     await linked(h)
@@ -291,15 +281,6 @@ describe("SlackService", () => {
     const long = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} ${"x".repeat(300)}`).join("\n\n")
     await expect(h.service.reply("s1", { text: long })).rejects.toThrow("ratelimited")
     expect((await h.store.read()).sent.map((record) => record.ts)).toEqual(["900.1"])
-  })
-
-  it("records a delivery that turned uncertain while its turn was watched", async () => {
-    const h = harness()
-    await linked(h)
-    await h.service.receive("odyssey", dmEvent("100.1"))
-    await settle(h)
-    h.endTurn({ uncertain: true })
-    await vi.waitFor(async () => expect((await h.service.status("s1")).links[0]).toMatchObject({ awaitingTurn: 0, uncertain: [{ lastError: expect.stringContaining("may or may not have arrived") }] }))
   })
 
   it("does not deliver what an unlink dropped while a delivery was under way", async () => {

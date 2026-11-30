@@ -25,10 +25,9 @@ export interface SlackServiceDeps {
   /**
    * Queue `text` for the session as a steering message, once: a command the
    * queue already holds is not admitted again, and one a restart held is
-   * released under a new id. Resolves with the id that now carries it, and
-   * whether a restart left its delivery uncertain.
+   * released under a new id. Resolves with the id that now carries it.
    */
-  deliver: (sessionId: string, text: string, commandId: string) => Promise<{ commandId: string; uncertain?: boolean }>
+  deliver: (sessionId: string, text: string, commandId: string) => Promise<{ commandId: string }>
   sessionExists: (sessionId: string) => Promise<boolean>
   /** Wait for the turn a command joined to end; the reply to the message headed `header`, or null when it never settled. */
   turnEnded: (sessionId: string, commandId: string, header: string, signal: AbortSignal) => Promise<TurnEnd | null>
@@ -37,8 +36,8 @@ export interface SlackServiceDeps {
   retryMs?: number
 }
 
-/** How a watched turn ended: answered, held back by the queue, or with its delivery uncertain. */
-export type TurnEnd = { reply: string | null } | { held: true } | { uncertain: true }
+/** How a watched turn ended: answered or held back by the queue. */
+export type TurnEnd = { reply: string | null } | { held: true }
 
 export interface LinkOptions {
   sessionId: string
@@ -72,7 +71,6 @@ export function successorOf(commandId: string): string {
 }
 const linkFor = (state: SlackState, bot: string) => Object.values(state.links).find((link) => link.bot === bot)
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const UNCERTAIN = "Cogpit stopped while delivering this message, so it may or may not have arrived; check cogpit-session queue"
 
 function learnDm(state: SlackState, sessionId: string, dm: string | undefined): void {
   const link = state.links[sessionId]
@@ -242,7 +240,6 @@ export class SlackService {
           connection: connection ? { state: connection.state, ...(connection.lastError && { lastError: connection.lastError }), ...(connection.connectedAt && { connectedAt: new Date(connection.connectedAt).toISOString() }) } : { state: "stopped" as const },
           pending: inbox.filter((message) => message.status === "pending").map(({ key, attempts, lastError }) => ({ key, attempts, lastError })),
           awaitingTurn: inbox.filter((message) => message.awaitingTurn).length,
-          uncertain: inbox.filter((message) => message.status === "admitted" && message.lastError).map(({ key, commandId, lastError }) => ({ key, commandId, lastError })),
           postedToday: state.sent.filter((record) => record.bot === link.bot && utcDay(record.at) === today).length,
           recentlyIgnored: this.ignored.filter((entry) => entry.bot === link.bot).slice(-5).map((entry) => ({ ...entry, at: new Date(entry.at).toISOString() })),
         }
@@ -423,18 +420,14 @@ export class SlackService {
         if (!stored) return undefined
         stored.status = "admitted"
         stored.commandId = outcome.commandId
-        if (outcome.uncertain) { stored.lastError = UNCERTAIN; delete stored.awaitingTurn } else { stored.awaitingTurn = true; delete stored.lastError }
+        stored.awaitingTurn = true
+        delete stored.lastError
         return stored
       })
       const bot = await this.deps.store.bot(link.bot)
       if (!bot || !admitted) continue
-      if (outcome.uncertain) {
-        this.log(`${message.key}: ${UNCERTAIN}`)
-        await this.setStatus(bot, admitted, "")
-      } else {
-        await this.setStatus(bot, admitted, "is thinking…")
-        this.watch(admitted)
-      }
+      await this.setStatus(bot, admitted, "is thinking…")
+      this.watch(admitted)
     }
     if (nextRetry < Infinity) this.retryIn(nextRetry)
   }
@@ -478,19 +471,12 @@ export class SlackService {
       this.retryIn(this.backoff(attempts))
       return
     }
-    if (ended && "uncertain" in ended) {
-      this.log(`${message.key}: ${UNCERTAIN}`)
-      await this.deps.store.update((next) => {
-        const stored = next.inbox.find((entry) => entry.key === message.key)
-        if (stored) { stored.lastError = UNCERTAIN; delete stored.awaitingTurn }
-      })
-    }
     const state = await this.deps.store.read()
     const link = state.links[message.sessionId]
     const bot = link && await this.deps.store.bot(link.bot)
     if (link && bot) {
       const answered = state.sent.some((record) => record.bot === link.bot && record.channel === message.channel && record.threadTs === message.threadTs && record.at >= message.receivedAt)
-      if (link.autoPost && ended && "reply" in ended && ended.reply && !answered) {
+      if (link.autoPost && ended?.reply && !answered) {
         await this.post(link, { channel: message.channel, threadTs: message.threadTs, text: ended.reply }).catch((error: unknown) => {
           this.log(`Automatic post to ${message.channel} failed: ${errorText(error)}`)
         })

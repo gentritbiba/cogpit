@@ -37,7 +37,6 @@ function problems(link: LinkRow): string[] {
     const last = link.pending.find((message) => message.lastError)?.lastError
     lines.push(`${plural(link.pending.length, "message")} waiting to reach the session${last ? `: ${last}` : ""}`)
   }
-  if (link.uncertain.length) lines.push(`${plural(link.uncertain.length, "message")} may not have arrived; check the session's queue`)
   return lines
 }
 

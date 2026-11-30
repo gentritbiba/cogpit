@@ -139,6 +139,18 @@ describe("provider instances and ACP", () => {
     expect(await readFile(started.filePath, "utf8")).toContain('"selectedAction":"autopilot"')
   }, 20000)
 
+  it("reads the model catalog from one native session, whatever the provider can close or reopen", async () => {
+    const account = await instance("Catalog")
+    const counter = join(account.configuration.homeDir, "user", ".fixture-session-counter")
+    for (let read = 0; read < 3; read++) expect((await account.runtime.listModels())?.map((option) => option.value)).toEqual(["", "fixture-default", "fixture-alt"])
+    expect(await readFile(counter, "utf8")).toBe("1")
+    await account.runtime.shutdown?.()
+    const reopened = createInstanceRuntime(account.configuration, process.env.COGPIT_ORCHESTRATION_ROOT!)
+    runtimes.push(reopened)
+    expect(await reopened.listModels()).toHaveLength(3)
+    expect(await readFile(counter, "utf8")).toBe("1")
+  }, 20000)
+
   it("waits for initialization for concurrent creates, forwards scoped live events and honors offered models", async () => {
     const account = await instance("Concurrent")
     const cwd = process.env.COGPIT_ORCHESTRATION_ROOT!

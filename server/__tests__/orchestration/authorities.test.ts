@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
+import * as streamBus from "../../lib/streamBus"
 import { localHost } from "../../sessionHosts/localHost"
 import { admitSessionCommand, closeCommandDispatcher, commandDispatcher } from "../../lib/durableSend"
 import { __resetEditionForTest, PERSONAL_EDITION } from "../../edition"
@@ -57,6 +58,26 @@ describe("a queued crew chat message", () => {
       })
       expect(send).not.toHaveBeenCalled()
     } finally { closeCommandDispatcher() }
+  })
+})
+
+describe("a message the agent never takes", () => {
+  it("is reported in its chat once, unless it only notified the session", async () => {
+    const events: streamBus.StreamBusEvent[] = []
+    const unsubscribe = streamBus.subscribe("refusing-session", (event) => { events.push(event) })
+    const send = vi.fn(async () => { throw new Error("The folder /gone does not exist") })
+    const runtime = { kind: "claude", instanceId: "default", descriptor: descriptorFor("claude"), activity: () => ({ live: false, running: false }), send } as unknown as AgentRuntime
+    const binding = { hostId: "local", agent: "claude" as const, instanceId: "default", sessionId: "refusing-session" }
+    const deliver = async (commandId: string, request: { message: string; notification?: boolean }) => {
+      await admitSessionCommand({ sessionId: "refusing-session", commandId, request, runtime, binding, intent: "queue" })
+      expect((await commandDispatcher().wait("local", commandId, 2000))?.state).toBe("failed")
+    }
+    try {
+      await deliver("refused-notice", { message: "crew update", notification: true })
+      await deliver("refused-message", { message: "continue" })
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(events.filter((event) => event.type === "turn_error")).toEqual([{ type: "turn_error", message: "The folder /gone does not exist" }])
+    } finally { unsubscribe(); closeCommandDispatcher() }
   })
 })
 

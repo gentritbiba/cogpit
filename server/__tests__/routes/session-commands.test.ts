@@ -53,8 +53,8 @@ describe("GET /api/session-commands", () => {
     store.finish(store.claim("local", "rejected", lease)!, lease, "failed", { error: "boom" })
     store.admit("local", "waiting-1", conversationId, { message: "next" })
 
-    expect((await get("")).body.commands.map((command: { id: string }) => command.id)).toEqual(["rejected", "waiting-1"])
-    const asked = await get("&commandId=finished-2&commandId=withdrawn&commandId=elsewhere")
+    expect((await get("")).body.commands.map((command: { id: string }) => command.id)).toEqual(["waiting-1"])
+    const asked = await get("&commandId=finished-2&commandId=withdrawn&commandId=rejected&commandId=elsewhere")
     expect(asked.body.commands.map((command: { id: string; state: string }) => [command.id, command.state])).toEqual([["finished-2", "completed"], ["withdrawn", "cancelled"], ["rejected", "failed"], ["waiting-1", "queued"]])
   })
 

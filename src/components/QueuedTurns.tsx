@@ -24,6 +24,7 @@ function isStartedAs(turn: Turn, command: CommandReceipt): boolean {
  * Commands that have not yet appeared as turns. A delivered command stays
  * until the transcript shows its turn, which can arrive before the queue's
  * next poll; a delivered steer joins the running turn instead of starting one.
+ * A held command always stays: it blocks the queue until someone resumes it.
  */
 export function waitingCommands(commands: CommandReceipt[], turns: Turn[]): CommandReceipt[] {
   const shown = new Set<number>()
@@ -31,6 +32,7 @@ export function waitingCommands(commands: CommandReceipt[], turns: Turn[]): Comm
     .filter((command) => NOT_STARTED.has(command.state) && (command.intent !== "steer" || command.state === "queued" || command.state === "held"))
     .sort((a, b) => a.position - b.position)
     .filter((command) => {
+      if (command.state === "held") return true
       for (let i = turns.length - 1; i >= 0; i--) {
         if (Date.parse(turns[i]!.timestamp) < command.createdAt - CLOCK_SKEW_MS) break
         if (!shown.has(i) && isStartedAs(turns[i]!, command)) { shown.add(i); return false }
