@@ -17,6 +17,8 @@ export interface DispatchAuthority {
   authorize(command: StoredCommand): Promise<boolean | DispatchRefusal>
   deliver(command: StoredCommand, currentAttempt: () => boolean): Promise<DispatchDelivery>
   activity(command: StoredCommand): { live: boolean; running: boolean }
+  /** Told of a command that failed before the agent took it, which no transcript records. */
+  undelivered?(command: StoredCommand, reason: string): void
 }
 
 export class CommandDispatcher {
@@ -59,11 +61,7 @@ export class CommandDispatcher {
         const authority = this.authorities.get(JSON.stringify([command.scope, command.receipt.conversationId]))
         if (!authority) continue
         const activity = authority.activity(command)
-        if (!activity.live) {
-          if (settlesOnDelivery(command.receipt.delivery, command.payload)) this.store.finish(command, lease, "completed")
-          else this.store.finish(command, lease, "unknown", { error: "Agent disconnected before reporting completion. Inspect native history." })
-          this.active.delete(key)
-        } else if (!activity.running) {
+        if (!activity.live || !activity.running) {
           this.store.finish(command, lease, "completed")
           this.active.delete(key)
         }
@@ -87,6 +85,7 @@ export class CommandDispatcher {
     } catch (error) { if (!this.closed) console.error("[orchestration] dispatcher tick failed", error) } finally { this.ticking = false }
   }
   private async dispatch(command: StoredCommand, lease: DispatcherLease, authority: DispatchAuthority): Promise<void> {
+    let delivered = false
     try {
       const verdict = await authority.authorize(command).catch(() => false)
       if (verdict !== true) { this.store.finish(command, lease, verdict ? verdict.disposition : "held", verdict ? { error: verdict.reason, errorCode: verdict.code } : { error: "Access changed before delivery" }); return }
@@ -107,6 +106,7 @@ export class CommandDispatcher {
         return
       }
       if (!this.store.finish(command, lease, "delivered", { delivery: outcome.delivery, turnId: outcome.turnId })) return
+      delivered = true
       const settled = settlesOnDelivery(outcome.delivery, command.payload)
       if (outcome.completion) {
         const result = await (settled ? outcome.completion.then(() => SETTLED, () => SETTLED) : outcome.completion)
@@ -119,13 +119,16 @@ export class CommandDispatcher {
         void this.tick()
         return
       }
-      const status = typeof error === "object" && error && "status" in error ? Number(error.status) : 0
-      this.store.finish(command, lease, [400, 403, 404].includes(status) ? "failed" : "unknown", { error: error instanceof Error ? error.message : "Agent delivery failed" })
+      if (delivered) this.store.finish(command, lease, "completed")
+      else {
+        const reason = error instanceof Error ? error.message : "Agent delivery failed"
+        if (this.store.finish(command, lease, "failed", { error: reason })) authority.undelivered?.(command, reason)
+      }
     }
     void this.tick()
   }
   async wait(scope: string, id: string, timeoutMs = 90000): Promise<CommandReceipt | null> {
-    const settled = new Set(["completed", "failed", "cancelled", "unknown", "held"])
+    const settled = new Set(["completed", "failed", "cancelled", "held"])
     const current = this.store.command(scope, id)?.receipt
     if (!current || settled.has(current.state)) return current ?? null
     return new Promise((resolve) => {

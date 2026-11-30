@@ -870,6 +870,34 @@ describe("sdk-session silent turn failures", () => {
     expect(String(message)).toContain("CLI exited with code 1")
   })
 
+  it("says nothing in the chat about a turn that was stopped, then or when the CLI exits", async () => {
+    const streamBus = await import("../lib/streamBus")
+    const { createSDKSession, observeSDKResult, describeErrorResult } = await loadModule()
+    const stopped = { type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"] }
+    scriptedMessages = [stopped]
+    scriptedError = new Error(`Claude Code returned an error result: ${stopped.errors[0]}`)
+
+    const state = createSDKSession({ sessionId: "stopped-turn", cwd: "/tmp", message: "hi" })
+    const followed = observeSDKResult(state, 1)
+
+    expect(describeErrorResult(await followed.completion)).toBe("The agent stopped before completing this turn. You can continue the conversation.")
+    await waitUntil(() => state.activeQuery === null)
+    expect(streamBus.publishError).not.toHaveBeenCalled()
+  })
+
+  it("reports a resumed query's first failure both to the chat and to whoever follows that send", async () => {
+    const streamBus = await import("../lib/streamBus")
+    const { resumeSDKSession, observeSDKResult } = await loadModule()
+    scriptedError = new Error("Claude Code process exited with code 1")
+
+    const state = resumeSDKSession({ sessionId: "resume-crash", cwd: "/tmp", message: "continue" })
+    const followed = observeSDKResult(state, 1)
+
+    expect(await followed.completion).toMatchObject({ is_error: true, result: expect.stringContaining("exited with code 1") })
+    await waitUntil(() => vi.mocked(streamBus.publishError).mock.calls.length > 0)
+    expect(vi.mocked(streamBus.publishError).mock.calls).toEqual([["resume-crash", expect.stringContaining("exited with code 1")]])
+  })
+
   it("reports the listed causes of an error result that carries no result text", async () => {
     const streamBus = await import("../lib/streamBus")
     const { createSDKSession, describeErrorResult } = await loadModule()

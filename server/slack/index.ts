@@ -52,7 +52,7 @@ export function slackService(): SlackService {
     async deliver(sessionId, text, commandId) {
       const existing = await currentReceipt(commandId)
       if (existing?.state === "held") return { commandId: await releaseHeld(sessionId, existing.id, existing.intent) }
-      if (existing) return { commandId: existing.id, uncertain: existing.state === "unknown" }
+      if (existing) return { commandId: existing.id }
       const { kind } = await resolveSessionAgent(sessionId)
       // Steering joins a running turn and starts one when idle; a provider that cannot steer queues instead.
       const intent = descriptorFor(kind).capabilities.midTurnSteering ? "steer" : "queue"
@@ -67,7 +67,6 @@ export function slackService(): SlackService {
         if (!receipt || signal.aborted || Date.now() > deadline) return null
         if (receipt.state === "completed") break
         if (receipt.state === "held") return { held: true }
-        if (receipt.state === "unknown") return { uncertain: true }
         if (SETTLED.has(receipt.state)) return null
       }
       const { timedOut } = await waitForSessions([sessionId], { mode: "all", timeoutMs: Math.max(0, deadline - Date.now()), signal, pollMs: 3000 })

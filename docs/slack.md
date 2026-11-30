@@ -29,9 +29,9 @@ Linking again changes only the options given.
 
 **Settings → Slack links** lists each link with its session, bot, connection
 state, who it listens to, where it may post and today's posts, plus messages
-still waiting or left uncertain by a restart. From there you can switch
-auto-post or unlink a session. Adding bots and linking stay in the CLI, so
-tokens are read from files on the host and never pass through the browser.
+still waiting. From there you can switch auto-post or unlink a session. Adding
+bots and linking stay in the CLI, so tokens are read from files on the host and
+never pass through the browser.
 `GET`/`POST /api/slack` serve it, for host administrators only.
 
 Inside the linked session:
@@ -71,8 +71,7 @@ Inbound, for each event:
    against its receipt. Cogpit holds queued work when it restarts. A held
    Slack message is released on its own, under a new command id, while the
    rest of the session's queue stays held. One that was mid-delivery when
-   Cogpit stopped is listed as `uncertain` in `status` rather than sent
-   twice.
+   Cogpit stopped is not sent twice.
 5. In a DM or Assistant thread, the thread status shows "is thinking…" until
    the turn ends. With auto-post on, the answer is then posted into the
    thread, unless the session already answered there itself. The answer is

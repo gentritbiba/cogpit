@@ -19,7 +19,6 @@ interface Props {
 }
 
 function runText(run: NonNullable<RecoveryStatus["run"]>): string {
-  if (run.state === "unknown" || run.command?.state === "unknown") return "Delivery is uncertain. Inspect native history, then resolve this message in the session queue. It will not be resent automatically."
   if (run.state === "held" || run.command?.state === "held") return run.reason ?? run.command?.error ?? "Recovery is held. Review the session and reauthorize to continue."
   if (run.state === "scheduled") return `Resume is scheduled for ${new Date(run.dueAt).toLocaleString()}.`
   if (run.state === "admitting") return "Preparing the authorized continuation…"
@@ -121,7 +120,6 @@ export function AllowanceRecovery({ sessionId, block, canResume, className, ...b
   if (!visibleBlock) return null
   const held = run?.state === "held" || run?.command?.state === "held"
   const cancellable = !run?.command || ["queued", "held"].includes(run.command.state)
-  const unknown = run?.state === "unknown" || run?.command?.state === "unknown"
   return (
     <div className={className}>
       <RateLimitBanner block={visibleBlock} {...banner}>
@@ -134,7 +132,7 @@ export function AllowanceRecovery({ sessionId, block, canResume, className, ...b
             </>
           )}
           {run && <span>{runText(run)}</span>}
-          {active && canResume && !unknown && cancellable && (
+          {active && canResume && cancellable && (
             <div className="flex flex-wrap gap-2">
               {held && <Button size="sm" variant="outline" disabled={busy} onClick={() => { void action("reauthorize") }}>Reauthorize continuation</Button>}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => { void action("cancel") }}>Cancel scheduled resume</Button>

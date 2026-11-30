@@ -100,7 +100,7 @@ function conversationReason(data: BlockIdentity, allowedCommandId?: string): str
     const receipt = event.data as CommandReceipt
     return receipt.id !== allowedCommandId && !data.blockedCommands?.some((command) => command.id === receipt.id && command.nativeMessageId && command.nativeMessageId === receipt.nativeMessageId)
   })) return "New conversation activity replaced the blocked turn"
-  if (store.pending().some((command) => command.receipt.conversationId === data.conversationId && command.receipt.id !== allowedCommandId && ["held", "unknown"].includes(command.receipt.state))) return "Review held or uncertain delivery in the session queue"
+  if (store.pending().some((command) => command.receipt.conversationId === data.conversationId && command.receipt.id !== allowedCommandId && command.receipt.state === "held")) return "Review held delivery in the session queue"
   return null
 }
 

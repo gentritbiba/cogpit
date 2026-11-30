@@ -21,7 +21,6 @@ import type {
 import type { MessageParam } from "@anthropic-ai/sdk/resources"
 import type { PermissionRequest } from "../shared/contracts/permissions"
 import type { QuestionUnanswered } from "../shared/contracts/pendingInput"
-import { presentTurnError } from "../shared/session/agent-errors"
 import { watchSubagents, type SubagentTask, type SubagentWatcher } from "./subagentWatcher"
 import { claudeLaunchOptions } from "./agents/claudeExecutable"
 import { appendToSystemPrompt, withControlQuery } from "./agents/sdk"
@@ -187,9 +186,9 @@ const BACKGROUND_AGENT_TASK_TYPES = new Set(["local_agent", "local_workflow", "r
 interface InputTurns { sent: string[]; completed: number; taken: Set<string> | null }
 const inputTurns = new WeakMap<SDKSessionState, InputTurns>()
 const resultObservers = new WeakMap<SDKSessionState, Set<{ turn: number; resolve: (result: Record<string, unknown>) => void }>>()
-export function observeSDKResult(state: SDKSessionState) {
+/** Follows the result of one of the query's sends: by default the next one it is given. */
+export function observeSDKResult(state: SDKSessionState, turn = (inputTurns.get(state)?.sent.length ?? Number(state.running)) + 1) {
   let observer!: { turn: number; resolve: (result: Record<string, unknown>) => void }
-  const turn = (inputTurns.get(state)?.sent.length ?? Number(state.running)) + 1
   const completion = new Promise<Record<string, unknown>>((resolve) => { observer = { turn, resolve } })
   const observers = resultObservers.get(state) ?? new Set()
   observers.add(observer); resultObservers.set(state, observers)
@@ -518,20 +517,31 @@ function buildQueryOptions(state: SDKSessionState, opts: {
 
 // ── Process SDK events ───────────────────────────────────────────────
 
-/** Human-readable text for an errored `result` message. */
-export function describeErrorResult(result: Record<string, unknown>): string {
-  if (result.result != null) return presentTurnError(String(result.result))
+function withoutDiagnostics(text: string): string {
+  return text.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("[ede_diagnostic]")).join("\n").trim()
+}
+
+/** Why an errored `result` message failed, in the agent's words; null for a turn that was stopped, which gives none. */
+function failureReason(result: Record<string, unknown>): string | null {
+  if (result.result != null) return withoutDiagnostics(String(result.result)) || null
   // Error results carry no `result` text; the cause, a startup failure's
   // stderr included, is listed in `errors`.
   const errors = Array.isArray(result.errors)
     ? result.errors.filter((error): error is string => typeof error === "string" && error.trim() !== "")
     : []
   if (errors.length > 0) {
-    const detail = presentTurnError(errors.join("\n"))
-    return describeStartupFailure(result, detail) ?? detail
+    const detail = withoutDiagnostics(errors.join("\n"))
+    return describeStartupFailure(result, detail) ?? (detail || null)
   }
   const subtype = result.subtype
   return `Claude returned an error${subtype ? ` (${String(subtype)})` : ""}`
+}
+
+const STOPPED_TURN = "The agent stopped before completing this turn. You can continue the conversation."
+
+/** Human-readable text for an errored `result` message. */
+export function describeErrorResult(result: Record<string, unknown>): string {
+  return failureReason(result) ?? STOPPED_TURN
 }
 
 /**
@@ -608,10 +618,11 @@ function processSDKEvent(state: SDKSessionState, msg: SDKMessage): void {
       state.onResult(result)
       state.onResult = null
     } else if (result.is_error) {
-      // Nobody is holding an HTTP response for this turn (the enqueue path
-      // answers 200 immediately), so push the failure to the client instead of
+      // Nobody is holding an HTTP response for this turn (a queued message is
+      // answered immediately), so push the failure to the client instead of
       // letting the turn stop with no explanation.
-      streamBus.publishError(state.sessionId, describeErrorResult(result))
+      const reason = failureReason(result)
+      if (reason) streamBus.publishError(state.sessionId, reason)
     }
   }
 
@@ -863,18 +874,19 @@ function runQuery(state: SDKSessionState, prompt: string, opts: {
         processSDKEvent(state, msg)
       }
     } catch (err) {
-      const base = lastErrorResult ? describeErrorResult(lastErrorResult) : String(err)
+      const base = lastErrorResult ? failureReason(lastErrorResult) : String(err)
       const detail = state.stderr?.trim()
       // Append captured stderr so the surfaced error is verbose enough to
       // diagnose (the SDK's own message is just "exited with code 1").
-      const result = detail && !base.includes(detail) ? `${base}\n\n${detail}` : base
+      const reason = [base, detail && !base?.includes(detail) ? detail : null].filter(Boolean).join("\n\n")
+      const result = reason || STOPPED_TURN
       if (hasUnfinishedWork(state)) { logTurnFailure(state, { is_error: true, result }); failureLogged = true }
       notifyResultObservers(state, { is_error: true, result }, true)
       if (state.onResult) {
         state.onResult({ type: "result", is_error: true, result })
         state.onResult = null
-      } else {
-        streamBus.publishError(state.sessionId, result)
+      } else if (reason) {
+        streamBus.publishError(state.sessionId, reason)
       }
     } finally {
       // A newer query can already be running for this session — either a resume

@@ -44,6 +44,11 @@ function unreachable(sessionId: string, error: unknown): SessionState {
   }
 }
 
+/** A device on an older Cogpit can also answer `unknown`, which nothing here can settle: what happened to the message is the session's own state. */
+function settledDelivery(receipt: CommandReceipt): CommandReceipt {
+  return (receipt.state as string) === "unknown" ? { ...receipt, state: "completed" } : receipt
+}
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -136,14 +141,14 @@ export function createRemoteHost(deviceId: string): SessionHost {
       await ensureDurableApi(deviceId)
       const deadline = Date.now() + (waitMs ?? 0)
       for (;;) {
-        let receipt: import("../../shared/contracts/orchestration").CommandReceipt
+        let receipt: CommandReceipt
         try {
-          ({ receipt } = await call<{ receipt: import("../../shared/contracts/orchestration").CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`))
+          receipt = settledDelivery((await call<{ receipt: CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`)).receipt)
         } catch (error) {
           if (error instanceof DeviceRequestError && error.status === 404 && error.code !== "UNKNOWN_DEVICE") return null
           throw error
         }
-        if (waitMs === undefined || ["completed", "failed", "unknown", "held", "cancelled"].includes(receipt.state) || Date.now() >= deadline) return receipt
+        if (waitMs === undefined || ["completed", "failed", "held", "cancelled"].includes(receipt.state) || Date.now() >= deadline) return receipt
         await sleep(Math.min(500, deadline - Date.now()))
       }
     },

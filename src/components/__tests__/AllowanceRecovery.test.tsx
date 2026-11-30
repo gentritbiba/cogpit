@@ -56,13 +56,6 @@ it("shows held authorization and can explicitly reauthorize", async () => {
   expect(JSON.parse(mocks.fetch.mock.calls[1]![1].body).action).toBe("reauthorize")
 })
 
-it("surfaces uncertain native delivery without an automatic retry control", async () => {
-  mocks.fetch.mockResolvedValue(reply({ ...scheduled, run: { ...scheduled.run!, state: "unknown" } }))
-  mount({ block: null })
-  expect(await screen.findByText(/Delivery is uncertain/)).toHaveTextContent(/native history/)
-  expect(screen.queryByRole("button", { name: /resume|reauthorize|cancel/i })).toBeNull()
-})
-
 it("requires server validation rather than deriving consent from the banner date", async () => {
   mocks.fetch.mockResolvedValue(reply({ ...offered, offer: null }))
   mount()

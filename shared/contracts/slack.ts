@@ -31,7 +31,6 @@ export interface SlackLinkStatus extends SlackLink {
   connection: { state: SlackConnectionState; lastError?: string; connectedAt?: string }
   pending: Array<{ key: string; attempts: number; lastError?: string }>
   awaitingTurn: number
-  uncertain: Array<{ key: string; commandId: string; lastError?: string }>
   postedToday: number
   recentlyIgnored: Array<{ bot: string; at: string; reason: string; channel?: string; user?: string; ts?: string }>
 }

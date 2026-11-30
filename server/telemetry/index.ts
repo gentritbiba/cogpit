@@ -205,23 +205,32 @@ function turnProperties(req: IncomingMessage | undefined, runtime: AgentRuntime,
   }
 }
 
+/** Usage counting runs after the agent took the turn, so it must never turn a delivered message into a failed one. */
+function safely(record: () => void): void {
+  try { record() } catch (error) { console.error("[telemetry] could not record a turn", error) }
+}
+
 export function recordSessionStarted(req: IncomingMessage | undefined, runtime: AgentRuntime, request: StartSessionRequest, started: StartedSession): void {
   const run = running
   if (!run) return
-  noteSession(run, started.sessionId)
-  const properties = turnProperties(req, runtime, { ...request, permissions: { mode: started.permissionMode ?? request.permissions?.mode } })
-  enqueue(run, "session.started", { ...properties, worktree: Boolean(request.worktreeName) } satisfies TelemetryEvents["session.started"])
+  safely(() => {
+    noteSession(run, started.sessionId)
+    const properties = turnProperties(req, runtime, { ...request, permissions: { mode: started.permissionMode ?? request.permissions?.mode } })
+    enqueue(run, "session.started", { ...properties, worktree: Boolean(request.worktreeName) } satisfies TelemetryEvents["session.started"])
+  })
 }
 
 export function recordMessageSent(req: IncomingMessage | undefined, runtime: AgentRuntime, sessionId: string, request: SendRequest, outcome: SendOutcome, route: string): void {
   const run = running
   if (!run || outcome.delivery === "busy") return
-  noteSession(run, sessionId)
-  enqueue(run, "message.sent", {
-    ...turnProperties(req, runtime, request),
-    delivery: outcome.delivery,
-    route,
-  } satisfies TelemetryEvents["message.sent"])
+  safely(() => {
+    noteSession(run, sessionId)
+    enqueue(run, "message.sent", {
+      ...turnProperties(req, runtime, request),
+      delivery: outcome.delivery,
+      route,
+    } satisfies TelemetryEvents["message.sent"])
+  })
 }
 
 /** For tests: run the usage check now and wait for every pending save. */

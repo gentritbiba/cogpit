@@ -1,5 +1,5 @@
-import { IncomingMessage } from "node:http"
-import { Socket } from "node:net"
+import type { IncomingMessage } from "node:http"
+import { syntheticRequest } from "./syntheticRequest"
 import { accessLevelOf, editionModule } from "../edition"
 import { orchestrationStore } from "../orchestration/storage"
 import { accessAtLeast } from "../../shared/contracts/sessionAccess"
@@ -23,7 +23,7 @@ export function resumeLocalDelegations(): void {
   if (editionModule().auth) return
   try {
     const parents = new Set(orchestrationStore().tasks("local").filter((task) => !task.acknowledgedAt && task.state !== "cancelled").map((task) => task.parentSessionId))
-    for (const parent of parents) resumeDelegations(new IncomingMessage(new Socket()), parent)
+    for (const parent of parents) resumeDelegations(syntheticRequest(), parent)
   } catch (error) {
     console.error("[orchestration] could not resume delegated results", error)
   }

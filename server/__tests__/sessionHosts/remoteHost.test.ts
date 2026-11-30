@@ -107,6 +107,12 @@ describe("remote session host", () => {
     ])
   })
 
+  it("stops waiting on a delivery an older device could not confirm", async () => {
+    const { device, seen } = await fakeDevice((_req, res) => send(res, 200, { receipt: { id: "follow-up", state: "unknown" } }), { sessionApi: 2 })
+    await expect(createRemoteHost(device.id).receipt!("follow-up", undefined, 60_000)).resolves.toMatchObject({ id: "follow-up", state: "completed" })
+    expect(seen).toHaveLength(1)
+  })
+
   it("returns null for an absent durable receipt so a first answer can proceed", async () => {
     const { device } = await fakeDevice((_req, res) => send(res, 404, { error: "Command not found" }), { sessionApi: 2 })
     await expect(createRemoteHost(device.id).receipt!("first-answer")).resolves.toBeNull()

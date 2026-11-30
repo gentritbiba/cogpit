@@ -143,6 +143,13 @@ describe("events", () => {
     expect(JSON.stringify(events)).not.toMatch(/secret/)
   })
 
+  it("never throws into the send that already reached the agent", async () => {
+    await start()
+    const headerless = {} as IncomingMessage
+    expect(() => recordMessageSent(headerless, runtime, "s1", {}, { delivery: "started" }, "send-message")).not.toThrow()
+    expect(() => recordSessionStarted(headerless, runtime, { dirName: "d", cwd: "/c" }, { sessionId: "s1", dirName: "d", fileName: "f", filePath: "/p" })).not.toThrow()
+  })
+
   it("drops property values that are not short tokens", async () => {
     await start()
     recordTelemetry("feature.used", { feature: "/home/someone/private path", client: "desktop" })

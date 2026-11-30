@@ -57,7 +57,7 @@ async function progressOf(task: MonitoredTask, host: TaskHost, told: () => Reado
   if (receipt) {
     if (receipt.state === "cancelled") return { kind: "cancelled" }
     if (receipt.state === "failed") return { kind: "finish", state: "error", result: { receipt } }
-    if (receipt.state === "held" || receipt.state === "unknown") {
+    if (receipt.state === "held") {
       const key = `${receipt.state}:${receipt.id}`
       return told().has(key) ? WAIT : {
         kind: "attention",

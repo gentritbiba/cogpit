@@ -21,7 +21,6 @@ const LINK: SlackLinksReport["links"][number] = {
   connection: { state: "connected", connectedAt: "2026-10-28T13:46:16.787Z" },
   pending: [],
   awaitingTurn: 0,
-  uncertain: [],
   postedToday: 3,
   recentlyIgnored: [],
 }
@@ -73,14 +72,13 @@ describe("SlackSection", () => {
     expect(await screen.findByText("Not linked: odyssey (Honest Digital)")).toBeInTheDocument()
   })
 
-  it("shows queued and uncertain messages and connection errors", async () => {
-    serve([report({ links: [{ ...LINK, connection: { state: "failed", lastError: "Slack apps.connections.open failed: invalid_auth" }, pending: [{ key: "k", attempts: 2, lastError: "session restarting" }], uncertain: [{ key: "u", commandId: "c" }] }] })])
+  it("shows queued messages and connection errors", async () => {
+    serve([report({ links: [{ ...LINK, connection: { state: "failed", lastError: "Slack apps.connections.open failed: invalid_auth" }, pending: [{ key: "k", attempts: 2, lastError: "session restarting" }] }] })])
     render(<SlackSection disabled={false} />)
     expect(await screen.findByText("1 link · Failed")).toBeInTheDocument()
     await openSection()
     expect(screen.getByText("Slack apps.connections.open failed: invalid_auth")).toBeInTheDocument()
     expect(screen.getByText("1 message waiting to reach the session: session restarting")).toBeInTheDocument()
-    expect(screen.getByText("1 message may not have arrived; check the session's queue")).toBeInTheDocument()
   })
 
   it("is read-only without config access, and absent where links are unavailable", async () => {

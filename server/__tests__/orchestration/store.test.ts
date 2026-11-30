@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { OrchestrationStore } from "../../orchestration/store"
-import { CommandDispatcher } from "../../orchestration/dispatcher"
+import { CommandDispatcher, type DispatchDelivery } from "../../orchestration/dispatcher"
 
 const stores: OrchestrationStore[] = []
 const roots: string[] = []
@@ -19,18 +19,14 @@ describe("durable orchestration", () => {
     const lease = store.acquire("host")!
     const conversation = store.ensureConversation(binding)
     const heldConversation = store.ensureConversation({ ...binding, sessionId: "native-held" })
-    const unknownConversation = store.ensureConversation({ ...binding, sessionId: "native-unknown" })
     store.admit("owner", "held-command", heldConversation.id, { message: "held" })
-    store.admit("owner", "unknown-command", unknownConversation.id, { message: "unknown" })
     for (const id of ["z-first-queued", "a-second-queued"]) store.admit("owner", id, conversation.id, { message: id })
     const held = store.claim("owner", "held-command", lease)!
     store.finish(held, lease, "held")
-    const unknown = store.claim("owner", "unknown-command", lease)!
-    store.finish(unknown, lease, "unknown")
     const read = vi.spyOn(store, "command")
     expect(store.queued().map((command) => command.receipt.id)).toEqual(["z-first-queued", "a-second-queued"])
     expect(read.mock.calls.map(([, id]) => id)).toEqual(["z-first-queued", "a-second-queued"])
-    expect(store.pending().map((command) => command.receipt.state).sort()).toEqual(["held", "queued", "queued", "unknown"])
+    expect(store.pending().map((command) => command.receipt.state).sort()).toEqual(["held", "queued", "queued"])
   })
 
   it("keeps provider instances between reads until this or another connection changes them", () => {
@@ -289,12 +285,24 @@ describe("durable orchestration", () => {
     migrated.abandonTransition("alice", "transition-legacy-one", conversation.id)
     expect(migrated.questions("default")).toEqual([])
     expect(() => migrated.admitAnswer("alice", "legacy-answer-001", conversation.id, { message: "100" }, "default", binding.sessionId, "legacy-question")).toThrow("accepted answer")
-    const answerQuestion = { instanceId: "default", sessionId: binding.sessionId, requestId: "legacy-question" }
+  })
+
+  it("settles messages an older version left awaiting reconciliation as completed", () => {
+    const root = mkdtempSync(join(tmpdir(), "cogpit-legacy-unknown-")); roots.push(root)
+    const path = join(root, "state.sqlite")
+    const original = open(path); const conversation = original.ensureConversation(binding)
+    original.admit("owner", "legacy-unknown", conversation.id, { message: "sent before the upgrade" })
+    original.admit("owner", "queued-after", conversation.id, { message: "next" })
+    original.close(); stores.splice(stores.indexOf(original), 1)
+    const old = new DatabaseSync(path)
+    old.prepare("UPDATE commands SET state='unknown',receipt=json_set(receipt,'$.state','unknown','$.error','Inspect native history') WHERE id=?").run("legacy-unknown")
+    old.close()
+    const migrated = open(path)
+    expect(migrated.command("owner", "legacy-unknown")?.receipt).toMatchObject({ state: "completed" })
+    expect(migrated.command("owner", "legacy-unknown")?.receipt.error).toBeUndefined()
     const lease = migrated.acquire("host")!
-    migrated.admit("alice", "legacy-answer-001", conversation.id, { message: "100", answerQuestion })
-    migrated.finish(migrated.claim("alice", "legacy-answer-001", lease)!, lease, "unknown")
-    migrated.resolveUnknown("alice", "legacy-answer-001", "failed")
-    expect(migrated.questions("default")).toHaveLength(1)
+    migrated.resume("owner", conversation.id)
+    expect(migrated.claim("owner", "queued-after", lease)).not.toBeNull()
   })
 
   it("keeps ambiguous legacy handoff ownership blocked after migration", () => {
@@ -334,10 +342,10 @@ describe("durable orchestration", () => {
     release(true)
     await new Promise((resolve) => setTimeout(resolve, 5))
     expect(deliver).not.toHaveBeenCalled()
-    expect(store.command("owner", "lease-revoked-command")?.receipt.state).toBe("unknown")
+    expect(store.command("owner", "lease-revoked-command")?.receipt.state).toBe("failed")
     dispatcher.close()
   })
-  it("reopens rejected answers, preserves the edited answer link and deduplicates an explicit resend", () => {
+  it("reopens rejected answers and preserves the edited answer link", () => {
     const store = open(); const lease = store.acquire("host")!
     const conversation = store.ensureConversation(binding)
     const answerQuestion = { instanceId: "default", sessionId: binding.sessionId, requestId: "question-1" }
@@ -348,13 +356,6 @@ describe("durable orchestration", () => {
     const claimed = store.claim("owner", "answer-command-2", lease)!
     store.finish(claimed, lease, "failed", { error: "Invalid settings" })
     expect(store.questions("default")).toHaveLength(1)
-    store.admitAnswer("owner", "answer-command-3", conversation.id, { message: "300", answerQuestion }, "default", binding.sessionId, "question-1")
-    const uncertain = store.claim("owner", "answer-command-3", lease)!
-    store.finish(uncertain, lease, "unknown")
-    const resend = store.resendUnknown("owner", "answer-command-3", "answer-command-4")
-    expect(store.resendUnknown("owner", "answer-command-3", "answer-command-4")).toEqual(resend)
-    expect(store.questions("default")).toEqual([])
-    expect(store.command("owner", "answer-command-3")?.receipt.state).toBe("failed")
   })
 
   it("keeps a delivered answer resolved when its subsequent turn fails", () => {
@@ -389,19 +390,19 @@ describe("durable orchestration", () => {
     expect(store.conversation(conversation.id)?.binding.sessionId).toBe(binding.sessionId)
   })
 
-  it("prunes old content while retaining command fingerprints and never prunes uncertain effects", () => {
+  it("prunes old content while retaining command fingerprints and never prunes work still on its way", () => {
     let time = 1000
     const store = open(":memory:", () => time); const lease = store.acquire("host")!
     const conversation = store.ensureConversation(binding)
     store.admit("owner", "completed-one", conversation.id, { message: "private text" })
     store.finish(store.claim("owner", "completed-one", lease)!, lease, "completed")
-    store.admit("owner", "uncertain-one", conversation.id, { message: "inspect this" })
-    store.finish(store.claim("owner", "uncertain-one", lease)!, lease, "unknown")
+    store.admit("owner", "held-one", conversation.id, { message: "inspect this" })
+    store.finish(store.claim("owner", "held-one", lease)!, lease, "held")
     time += 31 * 86400000; store.prunePayloads()
     expect(store.command("owner", "completed-one")?.payload).toEqual({})
     expect(store.admit("owner", "completed-one", conversation.id, { message: "private text" }).state).toBe("completed")
     expect(() => store.admit("owner", "completed-one", conversation.id, { message: "different" })).toThrow("different content")
-    expect(store.command("owner", "uncertain-one")?.payload.message).toBe("inspect this")
+    expect(store.command("owner", "held-one")?.payload.message).toBe("inspect this")
     expect(store.events(conversation.id, 0).events).toEqual([])
   })
   it("retains questions and scoped immutable receipts across reopen", () => {
@@ -440,10 +441,8 @@ describe("durable orchestration", () => {
     const leaseB = b.acquire("b", 100)!
     expect(leaseB.epoch).toBeGreaterThan(leaseA.epoch)
     expect(a.finish(claim, leaseA, "completed")).toBe(false)
-    expect(b.command("owner", "command-001")?.receipt.state).toBe("unknown")
+    expect(b.command("owner", "command-001")?.receipt).toMatchObject({ state: "failed", error: expect.stringContaining("send it again") })
     expect(b.command("owner", "command-002")?.receipt.state).toBe("held")
-    expect(() => b.resume("owner", conversation.id)).toThrow("uncertain")
-    b.resolveUnknown("owner", "command-001", "completed")
     b.resume("owner", conversation.id)
     expect(b.claim("owner", "command-002", leaseB)).not.toBeNull()
   })
@@ -463,24 +462,62 @@ describe("durable orchestration", () => {
     expect(store.finish(claimed, lease, "completed")).toBe(true)
   })
 
-  it("completes accepted steers and notifications when another host recovers, but not a turn of its own", () => {
+  it("completes every delivery the agent accepted when another host recovers", () => {
     let time = 1000
     const root = mkdtempSync(join(tmpdir(), "cogpit-recovery-")); roots.push(root)
     const a = open(join(root, "state.sqlite"), () => time)
     const b = open(join(root, "state.sqlite"), () => time)
     const lease = a.acquire("a", 100)!
-    const deliver = (id: string, payload: Record<string, unknown>, intent: "queue" | "steer", delivery: "started" | "enqueued", state: "delivered" | "unknown" = "delivered") => {
+    const deliver = (id: string, payload: Record<string, unknown>, intent: "queue" | "steer", delivery: "started" | "enqueued") => {
       const conversation = a.ensureConversation({ ...binding, sessionId: id })
       a.admit("owner", id, conversation.id, payload, intent)
-      a.finish(a.claim("owner", id, lease)!, lease, state, { delivery })
+      a.finish(a.claim("owner", id, lease)!, lease, "delivered", { delivery })
     }
     deliver("joined-steer", { message: "also check logs" }, "steer", "enqueued")
     deliver("idle-notice", { message: "crew message", notification: true }, "steer", "started")
-    deliver("stale-notice", { message: "crew message", notification: true }, "steer", "enqueued", "unknown")
     deliver("own-turn", { message: "build it" }, "queue", "started")
     time += 101
     b.acquire("b", 100)
-    expect(["joined-steer", "idle-notice", "stale-notice", "own-turn"].map((id) => b.command("owner", id)?.receipt.state)).toEqual(["completed", "completed", "completed", "unknown"])
+    expect(["joined-steer", "idle-notice", "own-turn"].map((id) => b.command("owner", id)?.receipt.state)).toEqual(["completed", "completed", "completed"])
+  })
+
+  it("fails and reports a message whose send throws, and completes one the agent took before an error", async () => {
+    const store = open(); const dispatcher = new CommandDispatcher(store); dispatcher.start()
+    const undelivered = vi.fn()
+    try {
+      const outcomes = {
+        "never-sent": async () => { throw new Error("Agent process exited") },
+        "taken-then-error": async () => ({ delivery: "started" as const, completion: Promise.reject(new Error("stream closed")) }),
+      }
+      for (const [id, deliver] of Object.entries(outcomes)) {
+        const conversation = store.ensureConversation({ ...binding, sessionId: id })
+        dispatcher.attach("owner", conversation.id, { authorize: async () => true, activity: () => ({ live: true, running: false }), deliver, undelivered })
+        store.admit("owner", id, conversation.id, { message: id })
+      }
+      await dispatcher.tick()
+      expect(await dispatcher.wait("owner", "never-sent", 1000)).toMatchObject({ state: "failed", error: "Agent process exited" })
+      await vi.waitFor(() => expect(store.command("owner", "taken-then-error")?.receipt.state).toBe("completed"))
+      expect(undelivered.mock.calls.map(([command, reason]) => [command.receipt.id, reason])).toEqual([["never-sent", "Agent process exited"]])
+    } finally { dispatcher.close() }
+  })
+
+  it("starts the next queued message after one that failed, without waiting for anyone", async () => {
+    const store = open(); const dispatcher = new CommandDispatcher(store); dispatcher.start()
+    const outcomes: Record<string, () => Promise<DispatchDelivery>> = {
+      "never-sent": async () => { throw new Error("Agent process exited") },
+      "stopped-turn": async () => ({ delivery: "started", completion: Promise.resolve({ isError: true, message: "Turn interrupted" }) }),
+      "lost-turn": async () => ({ delivery: "started", completion: Promise.reject(new Error("stream closed")) }),
+      "last": async () => ({ delivery: "started", completion: Promise.resolve({ isError: false }) }),
+    }
+    try {
+      const conversation = store.ensureConversation(binding)
+      dispatcher.attach("owner", conversation.id, { authorize: async () => true, activity: () => ({ live: true, running: false }), deliver: (command) => outcomes[command.receipt.message!]!() })
+      for (const id of Object.keys(outcomes)) store.admit("owner", `${id}-command`, conversation.id, { message: id })
+      await dispatcher.tick()
+      expect((await dispatcher.wait("owner", "last-command", 3000))?.state).toBe("completed")
+      expect(store.commands(conversation.id, "owner").map((command) => command.state)).toEqual(["failed", "failed", "completed", "completed"])
+      expect(store.openCommands(conversation.id, "owner")).toEqual([])
+    } finally { dispatcher.close() }
   })
 
   it("does not fail a message for the failure of the turn it joined", async () => {

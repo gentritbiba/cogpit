@@ -90,7 +90,7 @@ Start and drive other agent sessions through Cogpit. Output is JSON unless noted
         a supported running turn; --interrupt restarts it. Sent to your own
         child, its result notifies you like the first turn's does.
   receipt COMMAND_ID --session ID [--wait] [--timeout SECS]
-        Inspect one delivery. Unknown means inspect native history before retrying.
+        Inspect one delivery.
   tasks [PARENT_ID] [--ack TASK_ID|--cancel TASK_ID]
         Read durable delegated results. Timeout leaves the child running and
         reports its eventual result; successful blocking waits acknowledge it.
@@ -104,9 +104,9 @@ Start and drive other agent sessions through Cogpit. Output is JSON unless noted
         Prints the final reply and changed files when a session is done.
   status ID                 Current outcome, anything it is blocked on, and
                             messages still on their way to it.
-  queue ID [--resume | --cancel COMMAND_ID | --resolve COMMAND_ID --delivered|--not-delivered]
+  queue ID [--resume | --cancel COMMAND_ID]
         List messages still on their way to a session. --resume releases held
-        ones; --resolve settles an unknown delivery after you checked its history.
+        ones.
   result ID [--turn N] [--text]
         Final reply, changed files and tokens; --text prints only the reply.
   fetch ID                  Bring a handed-over session's work back as a local
@@ -453,7 +453,7 @@ async function sendCommand(inv: CliInvocation, rest: string[]): Promise<CliOutpu
   if (args.switches.has("wait")) {
     if (!host.receipt) throw new UsageError("This host cannot wait for durable command receipts; update it first")
     const settled = await host.receipt(commandId, inv.req, timeoutMs)
-    return json({ sessionId, ...deviceField(host), receipt: settled }, settled?.state === "completed" ? EXIT.ok : settled && ["failed", "unknown", "held", "cancelled"].includes(settled.state) ? EXIT.error : EXIT.timedOut)
+    return json({ sessionId, ...deviceField(host), receipt: settled }, settled?.state === "completed" ? EXIT.ok : settled && ["failed", "held", "cancelled"].includes(settled.state) ? EXIT.error : EXIT.timedOut)
   }
   const ahead = receipt?.state === "queued" ? (await unsettledMessages(host, sessionId, inv.req).catch(() => null))?.filter((command) => command.position < receipt.position).length : undefined
   return json({ sessionId, ...deviceField(host), delivery, receipt, ...(ahead !== undefined && { ahead }), next: `${CLI_NAME} receipt ${commandId} --session ${sessionId}` })
@@ -609,7 +609,7 @@ async function receiptCommand(inv: CliInvocation, rest: string[]): Promise<CliOu
 }
 
 /** Delivered messages are already the agent's; a long turn can hold a hundred steered notices. */
-const ON_THE_WAY = new Set<CommandReceipt["state"]>(["queued", "held", "dispatching", "unknown"])
+const ON_THE_WAY = new Set<CommandReceipt["state"]>(["queued", "held", "dispatching"])
 
 /** Messages still on their way to a session, oldest first; null when its host cannot list them. */
 async function unsettledMessages(host: SessionHost, sessionId: string, req?: IncomingMessage): Promise<CommandReceipt[] | null> {
@@ -625,23 +625,17 @@ const queueEntry = (command: CommandReceipt) => ({
   ...(command.message && { message: command.message.slice(0, 160) }),
 })
 
-/** What unblocks a queue: held messages wait for a resume, and an unknown delivery blocks everything after it. */
+/** What unblocks a queue: held messages wait for a resume. */
 function queueHints(sessionId: string, commands: readonly CommandReceipt[]): string[] {
-  const hints = commands.filter((command) => command.state === "unknown").map((command) =>
-    `Check whether ${command.id} reached the session (cogpit-memory), then: ${CLI_NAME} queue ${sessionId} --resolve ${command.id} --delivered  |  --not-delivered`)
-  if (commands.some((command) => command.state === "held")) hints.push(`${CLI_NAME} queue ${sessionId} --resume`)
-  return hints
+  return commands.some((command) => command.state === "held") ? [`${CLI_NAME} queue ${sessionId} --resume`] : []
 }
 
 async function queueCommand(inv: CliInvocation, rest: string[]): Promise<CliOutput> {
-  const args = parseArgs(rest, ["cancel", "resolve"], ["resume", "delivered", "not-delivered"])
+  const args = parseArgs(rest, ["cancel"], ["resume"])
   const sessionId = sessionIdArg(args, "queue")
-  const chosen = [args.switches.has("resume"), args.values.has("cancel"), args.values.has("resolve")].filter(Boolean).length
-  if (chosen > 1) throw new UsageError("Choose one of --resume, --cancel or --resolve")
-  if (args.values.has("resolve") && args.switches.has("delivered") === args.switches.has("not-delivered")) throw new UsageError("--resolve needs --delivered or --not-delivered")
+  if (args.switches.has("resume") && args.values.has("cancel")) throw new UsageError("Choose one of --resume or --cancel")
   const action = args.switches.has("resume") ? { action: "resume" }
     : args.values.has("cancel") ? { action: "cancel", commandId: args.values.get("cancel") }
-    : args.values.has("resolve") ? { action: "resolve", commandId: args.values.get("resolve"), disposition: args.switches.has("delivered") ? "completed" : "failed" }
     : null
   await requireSessionAccess(inv, sessionId, action !== null)
   const host = await hostForSession(sessionId)

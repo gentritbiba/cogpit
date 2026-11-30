@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { IncomingMessage } from "node:http"
-import { Socket } from "node:net"
+import type { IncomingMessage } from "node:http"
+import { syntheticRequest } from "../syntheticRequest"
 import { isTerminalOccurrence, type ExecutionGrant, type ExecutionTarget, type GrantRef, type UnattendedAction } from "../../../shared/contracts/triggers"
 import { accessAtLeast } from "../../../shared/contracts/sessionAccess"
 import { accessLevelOf, editionModule, getRequestPrincipal, type UnattendedGrantRequest } from "../../edition"
@@ -81,7 +81,7 @@ export async function resolveExecution(ref: GrantRef, action: UnattendedAction, 
   const source = grantSource()
   if (grant.source !== source) return { hold: "This server's sign-in changed since the task was authorized; reauthorize it" }
   if (source === "none") return { hold: "This server cannot run work while you are away; reauthorize this run" }
-  if (source === "personal") return { req: new IncomingMessage(new Socket()) }
+  if (source === "personal") return { req: syntheticRequest() }
   const req = await editionModule().unattended!.resolve({ ...ref, action, target }).catch(() => null)
   if (!req) return { hold: "Your account can no longer run this task; reauthorize it" }
   if (getRequestPrincipal(req)?.userId !== grant.scope) return { hold: "The edition answered for another account" }

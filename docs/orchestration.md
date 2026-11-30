@@ -19,16 +19,17 @@ same ID and content returns the original receipt; changing its content is refuse
 A database lease and attempt epoch fence competing hosts. Only another host takes
 the lease over, so a host that slept past its expiry keeps its epoch and its work.
 Permissions are checked again before native delivery. On restart, unsent work is
-held and in-flight work becomes `unknown`, except messages the agent had already
-accepted into a running turn and notifications: those have nothing left to
-confirm and complete. They never take a failure from the turn they joined.
-Inspect native history before confirming completion, failure, or an explicit
-resend. Unknown deliveries are never replayed automatically.
+held, a message the agent already accepted completes, and one still being handed
+over fails with a note to send it again if it is missing; nothing is replayed
+automatically. A send that throws before the agent takes the message fails; an
+error after it took the message does not. Messages never take a failure from the
+turn they joined.
 Definitive model rejection before a Codex turn is accepted can trigger one default
 model retry while the conversation is open; timeouts and partial turns cannot.
-Failed-turn notices can be dismissed from the composer. Dismissals persist in
-the browser per conversation, account and device; the command history remains
-available. Uncertain deliveries still require reconciliation before the queue resumes.
+A failed message never blocks the ones after it and asks nothing of the user. A
+turn's own error shows in the chat as it would for any turn, a stopped turn shows
+none, and a message the agent never took shows its error under the composer.
+Only a held message pauses a queue, with Resume in the timeline.
 
 Async questions survive turn completion and app restart. Each answer has its own
 receipt. An answer rejected before native delivery reopens its question. A later
@@ -108,8 +109,8 @@ and 512 MB of retained command payloads globally. Replay keeps 10,000 events.
 
 Terminal command bodies, resolved answers, old replay events and acknowledged
 results are pruned after thirty days on startup and daily. Command and operation
-fingerprints remain as deduplication tombstones. Unresolved questions, unknown
-deliveries and uncertain creations remain available for recovery. Those retained
+fingerprints remain as deduplication tombstones. Unresolved questions and
+uncertain creations remain available for recovery. Those retained
 records and native history are not subject to the terminal-payload cap.
 
 The npm launcher requires Node 22.16 or newer and checks it before importing the

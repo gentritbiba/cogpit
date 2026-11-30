@@ -48,6 +48,11 @@ describe("waitingCommands", () => {
     expect(waitingCommands(commands, [makeTurn({ userMessage: "test" })]).map((c) => c.id)).toEqual(["b"])
   })
 
+  it("keeps a held command whose words match a later turn, so the queue can always be resumed", () => {
+    const held = command({ state: "held", createdAt: turnStartedAt - 500 })
+    expect(waitingCommands([held], [makeTurn({ userMessage: "test" })])).toEqual([held])
+  })
+
   it("drops a delivered steer, which joins the running turn", () => {
     expect(waitingCommands([command({ intent: "steer", state: "delivered" })], [])).toEqual([])
     expect(waitingCommands([command({ intent: "steer", state: "queued" })], [])).toHaveLength(1)
