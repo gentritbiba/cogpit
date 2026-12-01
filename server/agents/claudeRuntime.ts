@@ -326,8 +326,11 @@ export const claudeRuntime: AgentRuntime = {
 
     requireInstalledCli()
     const cwd = await resolveSessionCwd(req.cwd ?? outdated?.cwd, req.filePath)
+    const current = sdkSessions.get(sessionId)
+    // Stopped meanwhile: a message that was to replace its process does not bring it back.
+    if (outdated && !current) throw new AgentRuntimeError(409, "CONFLICT", "The session was stopped before the message reached it")
     // Another send may have opened a process meanwhile, or the one to replace gone to work: look again.
-    if (sdkSessions.get(sessionId) !== live || (outdated && !hasOutdatedConnections(outdated))) return claudeRuntime.send(sessionId, req)
+    if (current !== live || (outdated && !hasOutdatedConnections(outdated))) return claudeRuntime.send(sessionId, req)
     const state = resumeSDKSession({
       sessionId,
       cwd,

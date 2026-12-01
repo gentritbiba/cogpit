@@ -398,6 +398,16 @@ describe("a follow-up to a live Claude query", () => {
     expect(resumeSDKSession).not.toHaveBeenCalled()
   })
 
+  it("does not bring back a session stopped while its message was on the way", async () => {
+    edition.connectionsForAgent.mockReturnValue({ servers: [], bearer: "b", hostAccounts: true, hostServers: true, revision: "new", bind: () => {} })
+    sdk.sdkSessions.set("session-1", { sessionId: "session-1", cwd: process.cwd(), running: false, backgroundTasks: 0, connections: null, allowedTools: [], disallowedTools: ["Write"] })
+    sdk.isSDKQueryLive.mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(true)
+    const sent = runtimeFor("claude").send("session-1", { message: "next", filePath: "/t.jsonl" })
+    sdk.sdkSessions.delete("session-1")
+    await expect(sent).rejects.toThrow("stopped before the message reached it")
+    expect(resumeSDKSession).not.toHaveBeenCalled()
+  })
+
   it("opens one process for two messages that find it outdated at once", async () => {
     edition.connectionsForAgent.mockReturnValue({ servers: [], bearer: "b", hostAccounts: true, hostServers: true, revision: "new", bind: () => {} })
     sdk.sdkSessions.set("session-1", { sessionId: "session-1", cwd: process.cwd(), running: false, backgroundTasks: 0, connections: null, allowedTools: [], disallowedTools: [] })
