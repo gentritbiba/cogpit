@@ -24,7 +24,7 @@ function TimeSince({ iso }: { iso: string }) {
     return () => clearInterval(interval)
   }, [])
   return (
-    <span data-relative-time className="shrink-0 text-xs tabular-nums text-muted-foreground">
+    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
       {formatRelativeTime(iso)}
     </span>
   )
@@ -109,7 +109,6 @@ function StripRow({
           render={
             <button
               type="button"
-              data-attention-session
               onClick={onSelect}
               onMouseEnter={onHoverStart}
               onMouseLeave={onHoverEnd}
@@ -202,7 +201,7 @@ export function AttentionStrip({
   const permissionsOf = useListedPermissions()
 
   return (
-    <div className="flex flex-col gap-1" data-attention-strip>
+    <div className="flex flex-col gap-1">
       <div className="flex items-center gap-1.5 px-0.5">
         <span className={cn("size-1.5 rounded-full", STATUS_DOT.attention)} aria-hidden="true" />
         <span className="text-xs font-medium text-warning">Needs you</span>
