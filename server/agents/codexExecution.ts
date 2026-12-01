@@ -153,6 +153,8 @@ export function buildCodexUserInput(
 // A loaded thread keeps the MCP servers it was loaded with, so the revision of
 // each thread's connections is remembered to reload it once they change.
 const loadedConnections = new Map<string, string | null>()
+/** Whether any thread was ever given some, which its child threads are loaded with. */
+let anyGiven = false
 
 async function threadSettings(client: CodexExecutionClient, options: CodexExecutionOptions, connections: AgentConnections | null, sessionId?: string): Promise<JsonObject> {
   const settings: JsonObject = { cwd: options.cwd }
@@ -163,6 +165,7 @@ async function threadSettings(client: CodexExecutionClient, options: CodexExecut
   if (model) settings.model = model
   const tier = serviceTier(options.fastMode)
   if (tier !== undefined) settings.serviceTier = tier
+  if (connections) anyGiven = true
   const config: JsonObject = { ...await codexSessionConfig(client, options.cwd, sessionId, connections) }
   const instructions = await pluginSkillContext(options.cwd)
   if (instructions) config.developer_instructions = [config.developer_instructions, instructions].filter(Boolean).join("\n\n")
@@ -281,7 +284,7 @@ export async function continueCodexExecution(
   const connections = connectionsForAgent("codex", threadId)
   const revision = connections?.revision ?? null
   // A thread of unknown revision may be loaded by its parent; one that is not loaded takes no harm.
-  const connectionsChanged = loadedConnections.has(threadId) ? loadedConnections.get(threadId) !== revision : revision !== null
+  const connectionsChanged = loadedConnections.has(threadId) ? loadedConnections.get(threadId) !== revision : revision !== null || anyGiven
   if (options.reloadContextWindow || connectionsChanged) {
     await client.call("thread/unsubscribe", { threadId })
   }

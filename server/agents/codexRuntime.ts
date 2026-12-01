@@ -397,7 +397,8 @@ async function startLegacy(
       if (id === announcedId) return
       announcedId = id
       connections.bind(id)
-      reportSessionId(req, id)
+      // The start is over once its transcript was found: its gate does not open again.
+      if (!settled) reportSessionId(req, id)
     }
     const discovery = waitForRollout(
       () => announcedId,
@@ -452,10 +453,9 @@ async function startLegacy(
         const event = JSON.parse(line)
         if (event.type === "thread.started" && typeof event.thread_id === "string") announce(event.thread_id)
       } catch { /* ignore non-JSON diagnostics */ }
-      if (settled) return
       const identity = identityFromMetaLine(line)
-      if (!identity) return
-      announce(identity.sessionId)
+      if (identity) announce(identity.sessionId)
+      if (!identity || settled) return
       void succeed(identity, stdoutLines.join("\n"))
     })
 

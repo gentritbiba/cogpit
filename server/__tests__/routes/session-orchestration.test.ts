@@ -47,8 +47,6 @@ vi.mock("../../sessionHosts/delegatedRequests", () => ({
 }))
 
 import { AgentRuntimeError } from "../../agents/runtimeTypes"
-import { __resetEditionForTest, PERSONAL_EDITION } from "../../edition"
-import { installFakeEdition } from "../edition/fakeEdition"
 import { DeviceRequestError } from "../../hub/deviceRequest"
 import { DeviceUnreachableError } from "../../hub/device-client"
 import { pendingInputResponseFrom, registerSessionOrchestrationRoutes } from "../../routes/session-orchestration"
@@ -129,26 +127,6 @@ describe("/api/session-respond", () => {
 
     mocks.host.respond.mockRejectedValue(new AgentRuntimeError(404, "NOT_FOUND", "gone"))
     expect((await call("/api/session-respond", "POST", "/", { sessionId: "s1", requestId: "r1", decision: "deny" })).status).toBe(404)
-  })
-
-  it("reports who answered what, for a session of this machine", async () => {
-    const reportSessionEvent = vi.fn()
-    installFakeEdition({ activity: { ...PERSONAL_EDITION.activity, reportSessionEvent } })
-    try {
-      mocks.host.respond.mockResolvedValueOnce({ kind: "question", requestId: "r1" })
-      await call("/api/session-respond", "POST", "/", { sessionId: "s1", requestId: "r1", answers: ["Yes"] })
-      mocks.host.respond.mockResolvedValueOnce({ kind: "permission", requestId: "r2" })
-      await call("/api/session-respond", "POST", "/", { sessionId: "s1", requestId: "r2", decision: "allow" })
-      expect(reportSessionEvent.mock.calls.map(([, action, session, data]) => [action, session.sessionId, data])).toEqual([
-        ["session.answer", "s1", { requestId: "r1", answers: ["Yes"] }],
-        ["session.permission", "s1", { requestId: "r2", decision: "allow" }],
-      ])
-      mocks.hostForSession.mockResolvedValueOnce({ ...mocks.remote, respond: async () => ({ kind: "question", requestId: "r3" }) })
-      await call("/api/session-respond", "POST", "/", { sessionId: "s1", requestId: "r3", answers: ["Yes"] })
-      expect(reportSessionEvent).toHaveBeenCalledTimes(2)
-    } finally {
-      __resetEditionForTest()
-    }
   })
 
   it("passes a device's refusal through and reports a silent device as 502", async () => {

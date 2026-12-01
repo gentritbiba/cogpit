@@ -5,7 +5,6 @@ import { isAbsolute } from "node:path"
 import type { PendingInputResponse } from "../agents/pendingInput"
 import type { UserQuestionAnswers } from "../agents/runtimes"
 import { isQuestionUnanswered } from "../agents/runtimeTypes"
-import { resolveSessionAgent } from "../agents/runtimes"
 import { sessionChildren } from "../lib/sessionOrigins"
 import { sessionBoard } from "../lib/sessionBoards"
 import { parseWaitSeconds } from "../lib/sessionWait"
@@ -19,7 +18,7 @@ import {
   markDelegatedRequestAnswered,
   watchDelegatedRequestsOf,
 } from "../sessionHosts/delegatedRequests"
-import { accessLevelOf, authorizeSession, getRequestPrincipal, mayActHostWide, reportSessionEvent, visibilityFor } from "../edition"
+import { accessLevelOf, authorizeSession, getRequestPrincipal, mayActHostWide, visibilityFor } from "../edition"
 import { accessAtLeast } from "../../shared/contracts/sessionAccess"
 import { sendHostError } from "./agentErrors"
 
@@ -132,16 +131,11 @@ export function registerSessionOrchestrationRoutes(use: UseFn) {
         })
       }
       try {
-        const session = await authorizeSession(req, res, { sessionId }, "interact")
-        if (session === null) return
+        if (await authorizeSession(req, res, { sessionId }, "interact") === null) return
         const host = await hostForSession(sessionId, scopeOf(req))
         if (body.commandId !== undefined && typeof body.commandId !== "string") return sendJson(res, 400, { error: "commandId must be a string" })
         const answered = await host.respond(sessionId, requestId, response, { req, commandId: body.commandId as string | undefined })
         markDelegatedRequestAnswered(sessionId, requestId)
-        if (!host.remote) {
-          const { kind } = await resolveSessionAgent(sessionId)
-          reportSessionEvent(req, answered.kind === "permission" ? "session.permission" : "session.answer", { sessionId: session.sessionId, agent: kind }, { requestId, ...response })
-        }
         sendJson(res, 200, { success: true, answered })
       } catch (error) {
         sendHostError(res, error, "Failed to answer the request")
