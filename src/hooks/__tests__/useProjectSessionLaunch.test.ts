@@ -282,6 +282,20 @@ describe("useProjectSessionLaunch", () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
+  it("asks again before a message goes out, so one signed out since is not sent to", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+      vi.setSystemTime(Date.now() + 60_000)
+      mocks.fetchProviderUpdates.mockResolvedValue(agents({ claude: false, codex: true }))
+
+      await act(async () => { await result.current.handleStartNewSession("-repo", "/repo", true) })
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("starts nothing for a message no agent could take", async () => {
     await machine({ claude: false, codex: false })
     const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))

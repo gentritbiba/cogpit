@@ -106,14 +106,14 @@ export function useProjectSessionLaunch({
   ), [fetchProjects])
 
   /** What a new session in `dirName` starts with: an agent that is set up, in the real folder; `ready` unless none is. */
-  const resolveStart = useCallback(async (dirName: string, cwd?: string): Promise<{ dirName: string; folder?: string; ready: boolean }> => {
+  const resolveStart = useCallback(async (dirName: string, cwd: string | undefined, sends: boolean): Promise<{ dirName: string; folder?: string; ready: boolean }> => {
     const folder = cwd ?? await projectPathOf(dirName)
     if (splitInstanceDirName(dirName).instanceId !== "default") return { dirName, folder: folder ?? undefined, ready: true }
     const startsIn = agentKindForDirName(dirName)
-    // The folder's own agent starts at once; only choosing another is worth waiting for a fresh answer.
+    // An empty session starts at once with the folder's own agent; a message on its way, or choosing another, is worth a fresh answer.
     const known = readAgentAvailability()
     const fresh = loadAgentAvailability()
-    const availability = known && isAgentSetUp(known, startsIn) ? known : await fresh
+    const availability = known && !sends && isAgentSetUp(known, startsIn) ? known : await fresh
     const ready = !noAgentSetUp(availability)
     if (!folder) return { dirName, ready }
     const agentKind = chooseAgent(availability, [startsIn, defaultAgentKind])
@@ -139,7 +139,7 @@ export function useProjectSessionLaunch({
    */
   const handleStartNewSession = useCallback(async (dirName: string, cwd?: string, needsAgent = false): Promise<boolean> => {
     const isCurrent = claimStart()
-    const resolved = await resolveStart(dirName, cwd)
+    const resolved = await resolveStart(dirName, cwd, needsAgent)
     if (!isCurrent() || (needsAgent && !resolved.ready)) return false
     setBegunIn(resolved)
     beginNewSession(resolved.dirName, resolved.folder)
