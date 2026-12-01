@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { ArrowRight, Check, Copy, ExternalLink, LogIn, PackageX, X, XCircle } from "lucide-react"
 
+import { openAgentCheck } from "@/components/AgentCheck/AgentCheckHost"
 import { Button } from "@/components/ui/button"
 import { useCapability } from "@/hooks/useCapability"
 import { useCopyWithFeedback } from "@/hooks/useCopyWithFeedback"
@@ -67,6 +68,23 @@ export function AgentInstallHelp({ kind, className }: { kind: AgentKind; classNa
         )}
         {command && <CopyableCommand command={command} />}
       </div>
+    </div>
+  )
+}
+
+/** No agent on this machine can take a task: how to change that, for whoever can. */
+export function NoAgentReady({ className }: { className?: string }) {
+  const ownsMachine = useCapability("configWrite")
+  return (
+    <div role="status" className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2.5 text-sm", className)}>
+      <PackageX className="size-4 shrink-0 text-warning" />
+      <span className="min-w-0 flex-1">
+        <span className="font-medium">No AI is ready here yet.</span>{" "}
+        <span className="text-muted-foreground">
+          {ownsMachine ? "Install one, or sign in to one you have." : "Ask the person who runs Cogpit to sign one in."}
+        </span>
+      </span>
+      {ownsMachine && <Button size="sm" onClick={openAgentCheck}>Set up</Button>}
     </div>
   )
 }

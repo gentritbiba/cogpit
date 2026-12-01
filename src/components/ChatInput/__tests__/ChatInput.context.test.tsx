@@ -179,14 +179,13 @@ describe("a draft before its session starts", () => {
     expect(message()).toHaveValue("plan the week")
   })
 
-  it("belongs to that folder and account alone", () => {
+  it("belongs to that folder alone, under whichever account", () => {
     showSession(null)
     const view = mount({ projectCwd: "/repo", composerIdentity: "-repo", agentKind: "claude" })
     fireEvent.change(message(), { target: { value: "plan the week" } })
 
     view.rerender(<ChatInput ref={view.ref} projectCwd="/repo" composerIdentity={instanceDirName("work", "-repo")} agentKind="claude" />)
-    expect(message()).toHaveValue("")
-    fireEvent.change(message(), { target: { value: "for the work account" } })
+    expect(message()).toHaveValue("plan the week")
 
     view.rerender(<ChatInput ref={view.ref} projectCwd="/elsewhere" composerIdentity="-elsewhere" agentKind="claude" />)
     expect(message()).toHaveValue("")

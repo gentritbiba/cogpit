@@ -63,13 +63,11 @@ describe("provider availability in the picker", () => {
     await waitFor(() => expect(providers(panel)).toEqual(["Claude", "Codex"]))
   })
 
-  it("offers the agents a person could install while none is set up", async () => {
+  it("offers nothing else once the server says none is set up", async () => {
     mocks.fetchProviderUpdates.mockResolvedValue([signedOut("claude"), missing("codex"), missing("copilot"), missing("acp")])
     const panel = openPicker("claude")
 
-    await waitFor(() => expect(mocks.fetchProviderUpdates).toHaveBeenCalled())
-    expect(providers(panel)).toEqual(expect.arrayContaining(["Claude", "Codex", "Copilot"]))
-    expect(providers(panel)).not.toContain("ACP")
+    await waitFor(() => expect(providers(panel)).toEqual(["Claude"]))
   })
 
   it("takes whoever may set agents up to the agent check", async () => {

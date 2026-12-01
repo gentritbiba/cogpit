@@ -1,8 +1,10 @@
+import { useEffect } from "react"
 import { RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/Spinner"
 import type { AgentCheckState } from "@/hooks/useAgentCheck"
+import { refreshAgentAvailability } from "@/lib/agents/availability"
 import { startAgentSignIn, useCanRunSignIn } from "@/lib/agents/signIn"
 import { AgentCheckList, type SignInHandler } from "./AgentCheckList"
 
@@ -13,6 +15,8 @@ import { AgentCheckList, type SignInHandler } from "./AgentCheckList"
  */
 export function AgentCheckView({ check, onSignInStarted }: { check: AgentCheckState; onSignInStarted?: () => void }) {
   const canRunSignIn = useCanRunSignIn()
+  // What the pickers offer follows what this check finds.
+  useEffect(() => { if (check.agents) void refreshAgentAvailability() }, [check.agents])
   const onSignIn: SignInHandler | undefined = canRunSignIn
     ? (agent) => { if (startAgentSignIn({ kind: agent.kind, instanceId: null })) onSignInStarted?.() }
     : undefined

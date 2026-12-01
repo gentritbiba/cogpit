@@ -70,9 +70,9 @@ interface LiveSessionsProps {
 
 const ALL_PROJECTS: OlderSessionsTarget = { key: "all" }
 
-/** The project the user is in: the open session's, else the one worked in last. */
+/** The project the user is in: the open session's, else the one they worked in last; never one only shared with them. */
 function projectAtHand(sessions: readonly ActiveSessionInfo[], activeSessionKey: string | null): NewSessionProject | null {
-  const placed = sessions.filter((candidate) => candidate.cwd)
+  const placed = sessions.filter((candidate) => candidate.cwd && candidate.access?.mine !== false)
   const session = placed.find((candidate) => `${candidate.dirName}/${candidate.fileName}` === activeSessionKey)
     ?? placed.find((candidate) => !candidate.archived)
   if (!session?.cwd) return null
@@ -448,6 +448,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
             project={focusedProject
               ? { dirName: focusedProject.dirName, cwd: focusedProject.cwd, label: focusedProjectLabel ?? focusedProject.key }
               : projectAtHand(sessions, activeSessionKey)}
+            place={activeSessionKey}
             creatingSession={creatingSession}
             pickerOpen={newSessionPickerOpen}
             onPickerOpenChange={setNewSessionPickerOpen}

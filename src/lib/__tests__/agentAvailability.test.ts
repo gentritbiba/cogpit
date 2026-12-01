@@ -149,6 +149,22 @@ describe("loadAgentAvailability", () => {
     expect(mocks.fetchProviderUpdates).toHaveBeenCalledOnce()
   })
 
+  it("asks again once the answer is old, and makes do with it when the server is slow", async () => {
+    vi.useFakeTimers()
+    mocks.fetchProviderUpdates.mockResolvedValueOnce(onMachine("/old/claude"))
+    await loadAgentAvailability()
+
+    vi.advanceTimersByTime(60_000)
+    mocks.fetchProviderUpdates.mockResolvedValueOnce(onMachine("/new/claude"))
+    expect((await loadAgentAvailability())?.[0].binaryPath).toBe("/new/claude")
+
+    vi.advanceTimersByTime(60_000)
+    mocks.fetchProviderUpdates.mockReturnValueOnce(new Promise(() => {}))
+    const late = loadAgentAvailability()
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect((await late)?.[0].binaryPath).toBe("/new/claude")
+  })
+
   it("has nothing to give when the check fails, or is slow to answer", async () => {
     mocks.fetchProviderUpdates.mockRejectedValueOnce(new Error("offline"))
     await expect(loadAgentAvailability()).resolves.toBeNull()

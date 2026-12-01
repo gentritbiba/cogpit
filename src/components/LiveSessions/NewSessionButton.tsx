@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ChevronDown, Loader2, Plus } from "lucide-react"
 
 import { ProjectSwitcherList, useProjectList } from "@/components/ProjectSwitcherList"
@@ -18,6 +18,8 @@ export interface NewSessionProject {
 interface NewSessionButtonProps {
   /** Null while no project is known: the server's starting folder is used, or the picker asks. */
   project: NewSessionProject | null
+  /** What is open now: opening anything else meanwhile drops a start still looking for its folder. */
+  place?: string | null
   onNewSession: (dirName: string, cwd?: string) => void
   onNewFolder: (cwd: string) => void
   defaultAgentKind: AgentKind
@@ -34,6 +36,7 @@ interface NewSessionButtonProps {
  */
 export function NewSessionButton({
   project,
+  place = null,
   onNewSession,
   onNewFolder,
   defaultAgentKind,
@@ -42,6 +45,8 @@ export function NewSessionButton({
   onPickerOpenChange,
 }: NewSessionButtonProps) {
   const projects = useProjectList(pickerOpen)
+  const placeNow = useRef(place)
+  useEffect(() => { placeNow.current = place }, [place])
   const [finding, setFinding] = useState(false)
   const busy = creatingSession || finding
 
@@ -52,6 +57,7 @@ export function NewSessionButton({
     }
     setFinding(true)
     const folder = await fetchStartFolder().catch(() => null).finally(() => setFinding(false))
+    if (placeNow.current !== place) return
     if (folder) onNewFolder(folder)
     else onPickerOpenChange(true)
   }

@@ -17,6 +17,7 @@ vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
 import { useProjectSessionLaunch } from "@/hooks/useProjectSessionLaunch"
 import { _resetAgentAvailabilityForTests, refreshAgentAvailability } from "@/lib/agents/availability"
 import { authFetch } from "@/lib/auth"
+import { onFolderBrowserRequest } from "@/lib/folders"
 import { __resetProjectsStoreForTest } from "@/lib/projectsStore"
 
 const encodeCodexDirName = (cwd: string) => descriptorFor("codex").dirName.encode(cwd)
@@ -27,7 +28,7 @@ const onModelRejected = vi.fn<(model: string) => void>()
 const baseOptions = {
   permissionsConfig: defaultPermissions(false),
   dispatch,
-  sessions: { openSession: vi.fn(), prefetchSession: vi.fn(), reloadCurrent: vi.fn(), leave: vi.fn(), suspend: vi.fn(), resume: vi.fn(), showing: vi.fn(() => null) },
+  sessions: { openSession: vi.fn(), prefetchSession: vi.fn(), reloadCurrent: vi.fn(), leave: vi.fn(), suspend: vi.fn(), resume: vi.fn(), showing: vi.fn(() => null), navigation: vi.fn(() => 0) },
   isMobile: false,
   defaultAgentKind: "claude" as AgentKind,
   pendingDirName: null as string | null,
@@ -218,9 +219,45 @@ describe("useProjectSessionLaunch", () => {
       await act(async () => known.current.pendingAgentKindChange("codex"))
       expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/re.po"), "/re.po"))
 
-      const unlisted = switching("-elsewhere", null)
+      const decoded = switching(encodeCodexDirName("/elsewhere"), null)
+      await act(async () => decoded.current.pendingAgentKindChange("copilot"))
+      expect(dispatch).toHaveBeenLastCalledWith(pending(descriptorFor("copilot").dirName.encode("/elsewhere"), "/elsewhere"))
+    })
+
+    it("asks for the folder rather than guess it from a name several share", async () => {
+      const asked = vi.fn()
+      const stop = onFolderBrowserRequest(asked)
+      const unlisted = switching("-my-app", null)
       await act(async () => unlisted.current.pendingAgentKindChange("codex"))
-      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/elsewhere"), "/elsewhere"))
+      stop()
+
+      expect(asked).toHaveBeenCalledOnce()
+      expect(dispatch).not.toHaveBeenCalled()
+    })
+
+    it("returns to the account the session was begun in when its provider is switched back", async () => {
+      const { result, rerender } = renderHook((props) => useProjectSessionLaunch(props), { initialProps: baseOptions })
+      await act(async () => result.current.handleStartNewSession("instance__work__-repo", "/repo"))
+
+      rerender({ ...baseOptions, pendingDirName: "instance__work__-repo", pendingCwd: "/repo" })
+      await act(async () => result.current.pendingAgentKindChange("codex"))
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+
+      rerender({ ...baseOptions, pendingDirName: encodeCodexDirName("/repo"), pendingCwd: "/repo" })
+      await act(async () => result.current.pendingAgentKindChange("claude"))
+      expect(dispatch).toHaveBeenLastCalledWith(pending("instance__work__-repo", "/repo"))
+    })
+
+    it("drops a switch still being worked out once a message is on its way", async () => {
+      let answer = (_response: Response) => {}
+      mockAuthFetch.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+      const { result } = renderHook(() => useProjectSessionLaunch({ ...baseOptions, pendingDirName: encodeCodexDirName("/repo"), pendingCwd: "/repo" }))
+
+      const switched = result.current.pendingAgentKindChange("claude")
+      await act(async () => { await result.current.createAndSend("hello") })
+      await act(async () => { answer(new Response("[]", { status: 200 })); await switched })
+
+      expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "INIT_PENDING_SESSION" }))
     })
 
     it("does nothing without a pending session", async () => {
@@ -236,11 +273,11 @@ describe("useProjectSessionLaunch", () => {
     _resetAgentAvailabilityForTests()
     let answer = (_agents: ReturnType<typeof agents>) => {}
     mocks.fetchProviderUpdates.mockReturnValue(new Promise((resolve) => { answer = resolve }))
-    const showing = vi.fn<() => { dirName: string; fileName: string } | null>(() => null)
-    const { result } = renderHook(() => useProjectSessionLaunch({ ...baseOptions, sessions: { ...baseOptions.sessions, showing } }))
+    const navigation = vi.fn(() => 1)
+    const { result } = renderHook(() => useProjectSessionLaunch({ ...baseOptions, sessions: { ...baseOptions.sessions, navigation } }))
 
     const first = result.current.handleStartNewSession("-repo", "/repo")
-    showing.mockReturnValue({ dirName: "-other", fileName: "a.jsonl" })
+    navigation.mockReturnValue(2)
     await act(async () => { answer(agents({ claude: true })); await first })
 
     expect(await first).toBe(false)

@@ -113,7 +113,8 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
       ...entry.crew.map(({ member }) => nameOf(member.sessionId)),
     ])
     : homeSessions(rows)
-  const recent = recentHomeProjects(rows, (session) => suggestedProject(session, projectNames))
+  // Where the user works, never a project only shared with them.
+  const recent = recentHomeProjects(rows.filter((entry) => entry.session.access?.mine !== false), (session) => suggestedProject(session, projectNames))
   const open = (sessionId: string) => {
     const session = byId.get(sessionId)
     if (session) onOpenSession(session.dirName, session.fileName)

@@ -42,6 +42,7 @@ const sessions: SessionController = {
   suspend: vi.fn(),
   resume: vi.fn(),
   showing: vi.fn(() => null),
+  navigation: vi.fn(() => 0),
 }
 
 function handlerDeps(dispatch: (action: SessionAction) => void): Parameters<typeof useAppHandlers>[0] {

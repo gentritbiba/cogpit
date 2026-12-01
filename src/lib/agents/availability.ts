@@ -14,6 +14,8 @@ import { fetchProviderUpdates, type ProviderUpdateInfo } from "@/lib/providerUpd
  */
 
 const snapshots = new Map<string, readonly ProviderUpdateInfo[]>()
+/** When each scope's agents were last asked about. */
+const askedAt = new Map<string, number>()
 const inFlight = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
 
@@ -35,6 +37,7 @@ export function refreshAgentAvailability(): Promise<void> {
     .then((next) => {
       if (agentAvailabilityScope() !== scope) return
       snapshots.set(scope, next)
+      askedAt.set(scope, Date.now())
       notify()
     }, () => undefined)
     .finally(() => { inFlight.delete(scope) })
@@ -98,6 +101,11 @@ export function setUpAgents(snapshot: readonly ProviderUpdateInfo[] | null): Age
   return AGENT_DISPLAY_ORDER.filter((kind) => agentAvailability(snapshot, kind) && isAgentSetUp(snapshot, kind))
 }
 
+/** The server has answered, and no agent could take a task. */
+export function noAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null): boolean {
+  return snapshot !== null && snapshot.length > 0 && setUpAgents(snapshot).length === 0
+}
+
 /** The first of `preferred` that is set up, else any agent that is, else the first of `preferred`. */
 export function chooseAgent(
   snapshot: readonly ProviderUpdateInfo[] | null,
@@ -107,21 +115,29 @@ export function chooseAgent(
 }
 
 const FIRST_ANSWER_TIMEOUT_MS = 4_000
+const FRESH_ANSWER_TIMEOUT_MS = 1_500
+/** Someone signs an agent in or out rarely, but then expects the next session to know. */
+const MAX_AGE_MS = 60_000
 
-/** What the active machine can run, waiting a moment for its first answer; null when it has none to give. */
+/**
+ * What the active machine can run, asked again when the last answer is old:
+ * waits a moment for it, then makes do with the one it had; null for none.
+ */
 export async function loadAgentAvailability(): Promise<readonly ProviderUpdateInfo[] | null> {
-  if (!readAgentAvailability()) {
-    await Promise.race([
-      refreshAgentAvailability(),
-      new Promise((resolve) => setTimeout(resolve, FIRST_ANSWER_TIMEOUT_MS)),
-    ])
-  }
+  const known = readAgentAvailability()
+  const age = Date.now() - (askedAt.get(agentAvailabilityScope()) ?? 0)
+  if (known && age < MAX_AGE_MS) return known
+  await Promise.race([
+    refreshAgentAvailability(),
+    new Promise((resolve) => setTimeout(resolve, known ? FRESH_ANSWER_TIMEOUT_MS : FIRST_ANSWER_TIMEOUT_MS)),
+  ])
   return readAgentAvailability()
 }
 
 /** @internal test-only */
 export function _resetAgentAvailabilityForTests(): void {
   snapshots.clear()
+  askedAt.clear()
   inFlight.clear()
   listeners.clear()
 }

@@ -14,6 +14,7 @@ import {
 } from "../../shared/session/agent-descriptors"
 import { probeCliVersion, runCli } from "../lib/cliProcess"
 import { findLaunchableExecutable } from "./executables"
+import { usesOwnProvider } from "./ownProvider"
 import { agentSignInTerminalCommand } from "./signIn"
 
 const STATUS_TIMEOUT_MS = 5_000
@@ -36,7 +37,9 @@ export async function signInState(
   if (!signIn) return "unknown"
   if (signIn.envVars.some((name) => env[name]?.trim())) return true
   if (!signIn.statusArgs) return "unknown"
-  return signIn.readStatus(await runCli(binaryPath, signIn.statusArgs, STATUS_TIMEOUT_MS))
+  const signedIn = signIn.readStatus(await runCli(binaryPath, signIn.statusArgs, STATUS_TIMEOUT_MS))
+  // Signed out of its vendor is not signed out when it talks to another provider.
+  return signedIn === false && await usesOwnProvider(descriptor.kind, env) ? "unknown" : signedIn
 }
 
 async function checkAgent(

@@ -1,7 +1,8 @@
 import { splitInstanceDirName } from "../../shared/session/instances"
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react"
 import { useNewSession } from "@/hooks/useNewSession"
-import { chooseAgent, loadAgentAvailability, readAgentAvailability } from "@/lib/agents/availability"
+import { chooseAgent, isAgentSetUp, loadAgentAvailability, readAgentAvailability } from "@/lib/agents/availability"
+import { openFolderBrowser } from "@/lib/folders"
 import { dirNameToPath } from "@/lib/format"
 import { loadProjects } from "@/lib/projectsStore"
 import type { SessionView } from "../../shared/session/sessionDigest"
@@ -11,6 +12,7 @@ import type { SessionController } from "@/lib/sessionLoader"
 import {
   DISCOVERED_DIRNAME_KIND,
   agentKindForDirName,
+  descriptorForDirName,
   findProjectDirNameForCwd,
   projectDirNameFor,
   type AgentKind,
@@ -108,7 +110,10 @@ export function useProjectSessionLaunch({
     if (!folder) return { dirName }
     if (splitInstanceDirName(dirName).instanceId !== "default") return { dirName, folder }
     const startsIn = agentKindForDirName(dirName)
-    const availability = readAgentAvailability() ?? await loadAgentAvailability()
+    // The folder's own agent starts at once; only choosing another is worth waiting for a fresh answer.
+    const known = readAgentAvailability()
+    const fresh = loadAgentAvailability()
+    const availability = known && isAgentSetUp(known, startsIn) ? known : await fresh
     const agentKind = chooseAgent(availability, [startsIn, defaultAgentKind])
     if (agentKind !== startsIn) return { dirName: await dirNameFor(agentKind, folder), folder }
     // The lossy agent's own project re-derives its dirName from the folder, which normalises a stale one.
@@ -116,29 +121,56 @@ export function useProjectSessionLaunch({
   }, [defaultAgentKind, dirNameFor, projectPathOf])
 
   const latestStart = useRef(0)
-  /** Resolves whether it started: not when the user went elsewhere while it was worked out. */
-  const handleStartNewSession = useCallback(async (dirName: string, cwd?: string): Promise<boolean> => {
+  /** Whether what was begun with `claimStart` is still what the user wants: nothing begun, opened or sent since. */
+  const claimStart = useCallback(() => {
     const start = ++latestStart.current
-    const shown = sessions.showing()
+    const navigation = sessions.navigation()
+    return () => start === latestStart.current && navigation === sessions.navigation()
+  }, [sessions])
+
+  /** The account and folder the pending session was begun in, to return to when its provider is switched back. */
+  const begunIn = useRef<{ dirName: string; folder?: string } | null>(null)
+
+  /** Resolves whether it started: not when the user moved on while it was worked out. */
+  const handleStartNewSession = useCallback(async (dirName: string, cwd?: string): Promise<boolean> => {
+    const isCurrent = claimStart()
     const resolved = await resolveStart(dirName, cwd)
-    const now = sessions.showing()
-    if (start !== latestStart.current || now?.dirName !== shown?.dirName || now?.fileName !== shown?.fileName) return false
+    if (!isCurrent()) return false
+    begunIn.current = resolved
     beginNewSession(resolved.dirName, resolved.folder)
     return true
-  }, [beginNewSession, resolveStart, sessions])
+  }, [beginNewSession, claimStart, resolveStart])
 
   const handleStartNewFolder = useCallback((cwd: string) => {
     const dirName = projectDirNameFor(defaultAgentKind, cwd)
     void handleStartNewSession(dirName, cwd)
   }, [defaultAgentKind, handleStartNewSession])
 
+  const { creatingSession } = newSession
   const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind) => {
-    if (!pendingDirName) return
-    const start = ++latestStart.current
-    const folder = pendingCwd ?? await projectPathOf(pendingDirName) ?? dirNameToPath(pendingDirName)
-    const dirName = await dirNameFor(agentKind, folder)
-    if (start === latestStart.current && sessions.showing() === null) beginNewSession(dirName, folder)
-  }, [pendingDirName, pendingCwd, projectPathOf, dirNameFor, beginNewSession, sessions])
+    if (!pendingDirName || creatingSession) return
+    const isCurrent = claimStart()
+    const folder = pendingCwd
+      ?? await projectPathOf(pendingDirName)
+      ?? (descriptorForDirName(pendingDirName).dirName.lossy ? null : dirNameToPath(pendingDirName))
+    if (!folder) {
+      // Several folders share this agent's name for it, so only the user can say which.
+      openFolderBrowser()
+      return
+    }
+    const origin = begunIn.current
+    const dirName = origin?.folder === folder && agentKindForDirName(origin.dirName) === agentKind
+      ? origin.dirName
+      : await dirNameFor(agentKind, folder)
+    if (isCurrent()) beginNewSession(dirName, folder)
+  }, [pendingDirName, pendingCwd, creatingSession, claimStart, projectPathOf, dirNameFor, beginNewSession])
+
+  /** A message on its way settles the provider: a switch still being worked out is dropped. */
+  const createSession = newSession.createAndSend
+  const createAndSend = useCallback<typeof createSession>((...args) => {
+    latestStart.current += 1
+    return createSession(...args)
+  }, [createSession])
 
   const pendingSessionInfo = useMemo(() => {
     if (!newSession.creatingSession || !pendingDirName) return null
@@ -159,7 +191,7 @@ export function useProjectSessionLaunch({
     creatingSession: newSession.creatingSession,
     createError: newSession.createError,
     clearCreateError: newSession.clearCreateError,
-    createAndSend: newSession.createAndSend,
+    createAndSend,
     cancelCreation: newSession.cancelCreation,
     worktreeEnabled: newSession.worktreeEnabled,
     setWorktreeEnabled: newSession.setWorktreeEnabled,

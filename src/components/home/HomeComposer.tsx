@@ -10,8 +10,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Textarea } from "@/components/ui/textarea"
 import { useModelCapabilities } from "@/hooks/useModelCapabilities"
 import { agentKindForDirName, projectDirNameFor, type AgentKind } from "@/lib/agents"
-import { chooseAgent, isAgentInstalled, useAgentAvailability } from "@/lib/agents/availability"
-import { AgentInstallHelp } from "@/components/AgentSetupHelp"
+import { chooseAgent, noAgentSetUp, useAgentAvailability } from "@/lib/agents/availability"
+import { NoAgentReady } from "@/components/AgentSetupHelp"
 import { projectName } from "@/lib/format"
 import type { PermissionMode } from "@/lib/permissions"
 import { splitInstanceDirName } from "../../../shared/session/instances"
@@ -86,10 +86,10 @@ export function HomeComposer({
   const agentKind = instanceId === "default"
     ? chooseAgent(availability, [pickedKind ?? projectKind, projectKind, start.defaultAgentKind])
     : projectKind
-  const agentInstalled = isAgentInstalled(availability, agentKind)
+  const noAgent = instanceId === "default" && noAgentSetUp(availability)
   const { imageInput, options: modelOptions } = useModelCapabilities(agentKind, start.model.selectedModel, instanceId)
   const { images, uploading, isDragOver, imageError, hasUnsupportedAttachments, dismissImageError, removeImage, clearImages, handleDragOver, handleDragLeave, handleDrop, handlePaste } = useImageUpload(imageInput)
-  const canStart = Boolean(project && (message || images.length > 0)) && !uploading && !hasUnsupportedAttachments
+  const canStart = Boolean(project && (message || images.length > 0)) && !noAgent && !uploading && !hasUnsupportedAttachments
 
   // A model chosen for another agent is not one this agent has.
   const selectedModel = modelOptions.some((option) => option.value === start.model.selectedModel) ? start.model.selectedModel : ""
@@ -140,7 +140,7 @@ export function HomeComposer({
   return (
     <section aria-label="Start a session" className="flex min-w-0 flex-col gap-3">
       {guide?.({ project, folderButton: picker(true) })}
-      {project && !agentInstalled && <AgentInstallHelp kind={agentKind} />}
+      {noAgent && <NoAgentReady />}
       <form
         onSubmit={submit}
         onDragOver={handleDragOver}

@@ -2,6 +2,8 @@ import { ContextWindowControl } from "./ContextWindowControl"
 import { EditionComposerControls } from "./EditionComposerControls"
 import type { ReactNode } from "react"
 import { GitBranch, RefreshCw, Settings2, X, Zap } from "lucide-react"
+import { refreshAgentAvailability } from "@/lib/agents/availability"
+import { Switch } from "@/components/ui/switch"
 import { useSimpleView } from "@/lib/simpleView"
 import { cn, type ModelOption } from "@/lib/utils"
 import type { PermissionMode } from "@/lib/permissions"
@@ -382,7 +384,7 @@ export function MobileChatInputSettings({
   mobileExtra,
   changeAndApply,
 }: MobileChatInputSettingsProps) {
-  const [simple] = useSimpleView()
+  const [simple, setSimple] = useSimpleView()
   const permissionOptions = getPermissionModeOptions(agentKind, autoModeAvailable)
   const permissionLabel = permissionOptions.find((option) => option.value === permissionMode)?.label
   const summary = [
@@ -399,7 +401,7 @@ export function MobileChatInputSettings({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
+      <Sheet open={open} onOpenChange={(next) => { if (next) void refreshAgentAvailability(); onOpenChange(next) }}>
         <SheetTrigger
           render={(
             <Button
@@ -490,6 +492,11 @@ export function MobileChatInputSettings({
                 <div className="[&>*]:mx-0 [&>*]:mb-0 [&_button]:min-h-10">{mobileExtra}</div>
               </section>
             )}
+
+            <label className="flex min-h-10 items-center justify-between gap-3 text-sm">
+              Simple view
+              <Switch checked={simple} onCheckedChange={setSimple} />
+            </label>
 
             {!isNewSession && (
               <p className="text-xs text-muted-foreground">

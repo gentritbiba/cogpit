@@ -89,6 +89,8 @@ export interface SessionController {
   resume(): void
   /** The session on screen, or null. */
   showing(): SessionAddress | null
+  /** Changes each time the user opens or leaves a session, even before the open lands. */
+  navigation(): number
 }
 
 /** The waits before each retry of a failed reload; after the last one it gives up. */
@@ -388,6 +390,10 @@ export function createSessionController({
 
     showing() {
       return shown
+    },
+
+    navigation() {
+      return token
     },
   }
 }

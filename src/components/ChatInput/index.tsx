@@ -23,11 +23,10 @@ import { CodeModeComposer } from "./CodeModeComposer"
 import { codeModeAvailable, resumeInCodeMode, useCanRunCodeMode, useIsCodeModeSession } from "@/lib/agents/codeMode"
 import { useOptionalPty } from "@/contexts/PtyContext"
 import { isAgentCodeModeOnly } from "../../../shared/session/agentFailures"
-import { splitInstanceDirName } from "../../../shared/session/instances"
 import { capabilitiesFor, DEFAULT_AGENT_KIND, descriptorFor, type AgentKind } from "@/lib/agents"
-import { isAgentInstalled, useAgentAvailability } from "@/lib/agents/availability"
+import { isAgentInstalled, noAgentSetUp, useAgentAvailability } from "@/lib/agents/availability"
 import { signInTargetFor, startAgentSignIn } from "@/lib/agents/signIn"
-import { AgentInstallHelp, AgentSignInCard, AgentSignInEndingNotice } from "@/components/AgentSetupHelp"
+import { AgentInstallHelp, AgentSignInCard, AgentSignInEndingNotice, NoAgentReady } from "@/components/AgentSetupHelp"
 import { findFileMention, replaceFileMention } from "@/lib/fileMentions"
 import { useProjectFileSuggestions } from "@/hooks/useProjectFileSuggestions"
 import { submitUserQuestionAnswers } from "@/lib/askUserApi"
@@ -146,8 +145,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, ChatInputProps>(functi
   const sessionId = useOpenSession((open) => open?.sessionId ?? null)
   const sessionCwd = useOpenSession((open) => open?.cwd)
   const dirName = sessionSource?.dirName ?? props.composerIdentity ?? props.agentKind ?? ""
-  // Until a session starts, its draft belongs to the folder and account alone: switching provider keeps the text.
-  const owner = sessionId === null && props.projectCwd ? splitInstanceDirName(dirName).instanceId : dirName
+  // Until a session starts, its draft belongs to the folder alone: switching provider or account keeps the text.
+  const owner = sessionId === null && props.projectCwd ? "" : dirName
   const identity = JSON.stringify([owner, sessionId ?? "pending"])
   const composerKey = useDeviceScopedKey("composer-v1")
   const scope = JSON.stringify([composerKey, props.projectCwd ?? sessionCwd ?? "", identity])
@@ -225,7 +224,9 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
   // A pending session has no source yet; its dirName names the account instance too.
   const signInDirName = sessionSource?.dirName ?? composerIdentity
   const signInTarget = useMemo(() => signInTargetFor(agentKind ?? DEFAULT_AGENT_KIND, signInDirName), [agentKind, signInDirName])
-  const agentInstalled = isAgentInstalled(useAgentAvailability(), agentKind ?? DEFAULT_AGENT_KIND)
+  const availability = useAgentAvailability()
+  const agentInstalled = isAgentInstalled(availability, agentKind ?? DEFAULT_AGENT_KIND)
+  const noAgent = sessionId === null && signInTarget.instanceId === null && noAgentSetUp(availability)
   const openQuoteSource = useSessionControls().actions.handleOpenQuoteSource
 
   const draftNow = useCallback((): ComposerDraft => ({ v: 1, text: textRef.current, context: contextRef.current, attachments: imagesRef.current }), [])
@@ -455,7 +456,7 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
       setSignInHelp(!startAgentSignIn(signInTarget))
       return
     }
-    if ((!allowImages && images.length > 0) || uploading) return
+    if (noAgent || (!allowImages && images.length > 0) || uploading) return
     const refusal = validateContext(context)
     if (refusal) { setContextError(refusal); return }
 
@@ -490,7 +491,7 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
     } catch { settle(false) }
     updateMultiline(false)
     if (textareaRef.current) textareaRef.current.style.height = "auto"
-  }, [images, context, allowImages, onSend, updateMultiline, pendingInteraction, submitUserQuestion, submitPlanResponse, sessionId, uploading, recovery, draftNow, applyDraft, composer, agentKind, signInTarget])
+  }, [images, context, allowImages, onSend, updateMultiline, pendingInteraction, submitUserQuestion, submitPlanResponse, sessionId, uploading, recovery, draftNow, applyDraft, composer, agentKind, signInTarget, noAgent])
   const handleSubmit = useCallback(() => submitText(text), [submitText, text])
 
   // Spoken text continues the draft; sending it sends the whole draft.
@@ -639,7 +640,9 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
           <Button type="button" variant="outline" size="xs" disabled={!isDraftEmpty(draftNow())} onClick={() => { const restored = recovery.restore(message.id); if (restored) applyDraft(restored) }}>Restore unsent message</Button>
           <Button type="button" variant="ghost" size="xs" onClick={() => downloadUnsentBackup(message.draft)}>Download unsent backup</Button>
         </div>)}
-        {!agentInstalled && <AgentInstallHelp kind={agentKind ?? DEFAULT_AGENT_KIND} className="mb-2" />}
+        {noAgent
+          ? <NoAgentReady className="mb-2" />
+          : !agentInstalled && <AgentInstallHelp kind={agentKind ?? DEFAULT_AGENT_KIND} className="mb-2" />}
         {signInHelp && <AgentSignInCard target={signInTarget} className="mb-2" onDismiss={() => setSignInHelp(false)} />}
         {signInEndsAt && signInEndsAt !== dismissedSignInEnd && !signInHelp && (
           <AgentSignInEndingNotice target={signInTarget} endsAt={signInEndsAt} className="mb-2" onDismiss={() => setDismissedSignInEnd(signInEndsAt)} />

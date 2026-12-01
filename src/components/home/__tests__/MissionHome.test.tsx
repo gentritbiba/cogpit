@@ -204,10 +204,12 @@ describe("MissionHome", () => {
     await waitFor(() => expect(field).toHaveValue(""))
   })
 
-  it("says before sending that the project's agent is not installed", async () => {
+  it("says before sending that nothing can take the task", async () => {
     state.fetchProviderUpdates.mockResolvedValue([makeProviderUpdateInfo({ installed: false })])
     render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
-    expect(await screen.findByText("Claude Code isn't installed on this computer.")).toBeInTheDocument()
+    expect(await screen.findByText("No AI is ready here yet.")).toBeInTheDocument()
+    fireEvent.change(screen.getByRole("textbox", { name: "First message" }), { target: { value: "hello" } })
+    expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
   })
 
   it("keeps the typed message when the session could not start", async () => {

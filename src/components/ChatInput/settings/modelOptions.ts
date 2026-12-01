@@ -8,13 +8,13 @@ export { AGENT_OPTIONS }
 
 /**
  * The providers to offer: the ones set up on this machine and the selected
- * one. With none set up, the ones a person could install, so the composer can
- * say how.
+ * one. Until the server has answered, every one a person installs.
  */
 export function useProviderOptions(selected: AgentKind) {
-  const setUp = setUpAgents(useAgentAvailability())
+  const availability = useAgentAvailability()
+  const setUp = setUpAgents(availability)
   return AGENT_OPTIONS.filter(({ value }) => value === selected
-    || (setUp.length > 0 ? setUp.includes(value) : descriptorFor(value).cli.install !== null))
+    || (availability ? setUp.includes(value) : descriptorFor(value).cli.install !== null))
 }
 
 /** {@link useProviderOptions} for a form that also picks an account: an agent with an account of its own is offered too. */
