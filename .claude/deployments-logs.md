@@ -5,6 +5,10 @@ Historical reference only. Use [deployments.md](deployments.md) for current reso
 Earlier Cogpit history is also retained in the [global deployment log](/Users/gentritbiba/project-manager/deployments-logs.md).
 
 
+## v3.8.2 release and second Mac mini team upgrade, 2026-11-30
+
+Message delivery cards and the `unknown` state removed, Antigravity models listed up front (PR #69, cogpit-team #19). The first attempt of run [46464113438](https://github.com/gentritbiba/cogpit/actions/runs/46464113438) lost its macOS jobs to hosted-runner capacity after 15 minutes (`npm-pack` then failed waiting for their cores); `gh run rerun --failed` finished them. GitHub published, npm did not (`NPM_TOKEN` expired), AUR was dispatched by hand. The Mac mini team server went 3.8.1 → 3.8.2 (`3.8.2-team.298eee76.69f57b4`) while idle.
+
 ## v3.8.1 release and Mac mini team upgrade, 2026-11-30
 
 Kept deleted sessions (PR #68) plus finished-turn telemetry. The first tag (`d4abc49c`, run [46330117880](https://github.com/gentritbiba/cogpit/actions/runs/46330117880)) published nothing: edition quality failed `check:duplicates` at 51/50, because the team pointer moved past its sharded CI workflow. cogpit-team #18 shares those steps and checks for duplicates itself; the tag moved to `c35d8390` (run [46331821707](https://github.com/gentritbiba/cogpit/actions/runs/46331821707)). GitHub and AUR published, npm did not (`NPM_TOKEN` expired). The Mac mini team server went 3.7.8 → 3.8.1 (`3.8.1-team.c35d8390.e407f5d`).

@@ -1,6 +1,6 @@
 import type { AgentKind } from "../session/agent-descriptors"
 
-export type CommandState = "queued" | "held" | "dispatching" | "delivered" | "completed" | "failed" | "cancelled" | "unknown"
+export type CommandState = "queued" | "held" | "dispatching" | "delivered" | "completed" | "failed" | "cancelled"
 export type CommandIntent = "queue" | "steer" | "restart"
 
 export interface NativeBinding {

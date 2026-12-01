@@ -44,6 +44,8 @@ function unreachable(sessionId: string, error: unknown): SessionState {
   }
 }
 
+const isParked = (command: CommandReceipt) => (command.state as string) === "unknown"
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -94,6 +96,25 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
   const encoded = (sessionId: string) => encodeURIComponent(sessionId)
 
+  /**
+   * A session's open messages, once none is left `unknown`: an older Cogpit
+   * parks a message it lost track of there, and holds back every message
+   * after it until it is told the outcome. Checked before a message joins the
+   * queue, since whoever sent it may not look again.
+   */
+  async function openMessages(sessionId: string): Promise<CommandReceipt[]> {
+    const list = async () => (await call<{ commands: CommandReceipt[] }>("GET", `/api/session-commands?sessionId=${encoded(sessionId)}`)).commands
+    const commands = await list()
+    const parked = commands.filter(isParked)
+    if (!parked.length) return commands
+    // Another reader may settle the same message first, so what the device says afterwards decides.
+    for (const { id } of parked) await call("POST", "/api/session-commands", { action: "resolve", commandId: id, disposition: "completed", sessionId }).catch(() => {})
+    const settled = await list()
+    if (settled.some(isParked)) throw parkedError()
+    return settled
+  }
+  const parkedError = () => new DeviceRequestError(deviceId, 409, `${registered(deviceId).name} lost track of a message and holds back the ones after it. Update Cogpit there.`, "DEVICE_TOO_OLD")
+
   return {
     id: deviceId,
     get name() {
@@ -129,21 +150,28 @@ export function createRemoteHost(deviceId: string): SessionHost {
         const hello = await deviceJson<{ crewChat?: number }>(deviceId, "GET", "/api/hello")
         if ((hello.crewChat ?? 0) < 1) throw new DeviceRequestError(deviceId, 426, `Update ${registered(deviceId).name} to receive crew chat notifications.`, "DEVICE_TOO_OLD")
       }
+      if (commandId) await openMessages(sessionId)
       return call("POST", "/api/session-send", { sessionId, message, interrupt, commandId, intent, ...(onlyWhileRunning ? { onlyWhileRunning: true } : {}), ...(notification ? { notification: true } : {}) })
     },
 
     async receipt(commandId, _req, waitMs) {
       await ensureDurableApi(deviceId)
       const deadline = Date.now() + (waitMs ?? 0)
+      const read = async () => (await call<{ receipt: CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`)).receipt
       for (;;) {
-        let receipt: import("../../shared/contracts/orchestration").CommandReceipt
+        let receipt: CommandReceipt
         try {
-          ({ receipt } = await call<{ receipt: import("../../shared/contracts/orchestration").CommandReceipt }>("GET", `/api/command-receipt?commandId=${encodeURIComponent(commandId)}`))
+          receipt = await read()
+          if (isParked(receipt)) {
+            await openMessages(receipt.sessionId)
+            receipt = await read()
+            if (isParked(receipt)) throw parkedError()
+          } else if (receipt.state === "queued") await openMessages(receipt.sessionId)
         } catch (error) {
           if (error instanceof DeviceRequestError && error.status === 404 && error.code !== "UNKNOWN_DEVICE") return null
           throw error
         }
-        if (waitMs === undefined || ["completed", "failed", "unknown", "held", "cancelled"].includes(receipt.state) || Date.now() >= deadline) return receipt
+        if (waitMs === undefined || ["completed", "failed", "held", "cancelled"].includes(receipt.state) || Date.now() >= deadline) return receipt
         await sleep(Math.min(500, deadline - Date.now()))
       }
     },
@@ -214,10 +242,12 @@ export function createRemoteHost(deviceId: string): SessionHost {
 
     async queue(sessionId, action) {
       await ensureDurableApi(deviceId)
-      const answer = action
-        ? await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })
-        : await call<{ commands: CommandReceipt[] }>("GET", `/api/session-commands?sessionId=${encoded(sessionId)}`)
-      return answer.commands
+      // Settling a lost message lets the ones behind it run, so a cancel goes first.
+      if (!action || action.action !== "cancel") {
+        const open = await openMessages(sessionId)
+        if (!action) return open
+      }
+      return (await call<{ commands: CommandReceipt[] }>("POST", "/api/session-commands", { ...action, sessionId })).commands
     },
 
     async stop(sessionId) {

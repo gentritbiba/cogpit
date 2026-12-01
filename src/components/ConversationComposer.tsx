@@ -1,6 +1,5 @@
 import type { ReactNode } from "react"
 import { ConversationActions } from "./ConversationActions"
-import { ConversationQueue } from "./ConversationQueue"
 import { DelegatedSessions } from "./DelegatedSessions"
 import { BoardLine } from "./board/BoardLine"
 import { useSessionInventoryOptional } from "@/contexts/SessionInventoryContext"
@@ -23,7 +22,6 @@ export function ConversationComposer({ sessionId, readOnly, onOpen, handoffOpen,
   return <div className="flex flex-col gap-1 rounded-t-xl bg-canvas/95 pt-1.5">
     <BoardLine boardSessionId={crewRootId ?? sessionId} />
     {sessionId && !readOnly && <ConversationActions key={`actions:${sessionId}`} sessionId={sessionId} onOpen={onOpen} open={handoffOpen} onOpenChange={onHandoffOpenChange} />}
-    <ConversationQueue key={`queue:${sessionId ?? "pending"}`} sessionId={sessionId} readOnly={readOnly} />
     {sessionId && <DelegatedSessions key={`delegated:${sessionId}`} sessionId={sessionId} crewOpen={crewOpen} onOpenCrew={onOpenCrew} />}
     {children}
   </div>

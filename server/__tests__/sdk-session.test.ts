@@ -870,6 +870,34 @@ describe("sdk-session silent turn failures", () => {
     expect(String(message)).toContain("CLI exited with code 1")
   })
 
+  it("says nothing in the chat about a turn that was stopped, then or when the CLI exits", async () => {
+    const streamBus = await import("../lib/streamBus")
+    const { createSDKSession, observeSDKResult, describeErrorResult } = await loadModule()
+    const stopped = { type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"] }
+    scriptedMessages = [stopped]
+    scriptedError = new Error(`Claude Code returned an error result: ${stopped.errors[0]}`)
+
+    const state = createSDKSession({ sessionId: "stopped-turn", cwd: "/tmp", message: "hi" })
+    const followed = observeSDKResult(state, 1)
+
+    expect(describeErrorResult(await followed.completion)).toBe("The agent stopped before completing this turn. You can continue the conversation.")
+    await waitUntil(() => state.activeQuery === null)
+    expect(streamBus.publishError).not.toHaveBeenCalled()
+  })
+
+  it("reports a resumed query's first failure both to the chat and to whoever follows that send", async () => {
+    const streamBus = await import("../lib/streamBus")
+    const { resumeSDKSession, observeSDKResult } = await loadModule()
+    scriptedError = new Error("Claude Code process exited with code 1")
+
+    const state = resumeSDKSession({ sessionId: "resume-crash", cwd: "/tmp", message: "continue" })
+    const followed = observeSDKResult(state, 1)
+
+    expect(await followed.completion).toMatchObject({ is_error: true, result: expect.stringContaining("exited with code 1") })
+    await waitUntil(() => vi.mocked(streamBus.publishError).mock.calls.length > 0)
+    expect(vi.mocked(streamBus.publishError).mock.calls).toEqual([["resume-crash", expect.stringContaining("exited with code 1")]])
+  })
+
   it("reports the listed causes of an error result that carries no result text", async () => {
     const streamBus = await import("../lib/streamBus")
     const { createSDKSession, describeErrorResult } = await loadModule()
@@ -908,9 +936,9 @@ describe("sdk-session silent turn failures", () => {
     ].join("\n"))
   })
 
-  it("reports the error result again, described, when the CLI exits after it", async () => {
+  it("reports an error result once, described, when the CLI exits after it", async () => {
     const streamBus = await import("../lib/streamBus")
-    const { createSDKSession } = await loadModule()
+    const { createSDKSession, observeSDKResult } = await loadModule()
     const cliText = "Configuration error in /Users/me/.claude.json: JSON Parse error: Property name must be a string literal"
     const startupFailure = {
       type: "result",
@@ -924,11 +952,12 @@ describe("sdk-session silent turn failures", () => {
     // The SDK replaces the exit error with the result's text.
     scriptedError = new Error(`Claude Code returned an error result: ${cliText}`)
 
-    createSDKSession({ sessionId: "result-then-exit", cwd: "/tmp", message: "hi" })
+    const state = createSDKSession({ sessionId: "result-then-exit", cwd: "/tmp", message: "hi" })
+    const followed = observeSDKResult(state, 1)
 
-    await waitUntil(() => vi.mocked(streamBus.publishError).mock.calls.length > 1)
-    const published = vi.mocked(streamBus.publishError).mock.calls.map(([, message]) => String(message))
-    expect(published.every((message) => message.startsWith("Claude Code can't start: a config file isn't valid JSON.\nFile: /Users/me/.claude.json\n"))).toBe(true)
+    expect(await followed.completion).toMatchObject({ is_error: true })
+    await waitUntil(() => state.activeQuery === null)
+    expect(vi.mocked(streamBus.publishError).mock.calls).toEqual([["result-then-exit", expect.stringMatching(/^Claude Code can't start: a config file isn't valid JSON\.\nFile: \/Users\/me\/\.claude\.json\n/)]])
   })
 
   it("reports a crash in a later turn as itself, not as an earlier turn's error", async () => {

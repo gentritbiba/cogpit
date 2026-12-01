@@ -100,7 +100,7 @@ export function registerDeleteSessionRoute(use: UseFn): void {
         // A sub-agent's transcript is no session of its own: the runtime and
         // the sidebar know it only by the id a URL carries for it.
         const sessionId = transcriptSessionId ?? runtime.descriptor.sessionFile.urlId(fileName)
-        if (orchestrationStore().pending().some((command) => command.receipt.sessionId === sessionId && ["dispatching", "delivered", "unknown"].includes(command.receipt.state))) throw new RouteError(409, ErrorCodes.CONFLICT, "Resolve active or uncertain deliveries before deleting this session")
+        if (orchestrationStore().pending().some((command) => command.receipt.sessionId === sessionId && ["dispatching", "delivered"].includes(command.receipt.state))) throw new RouteError(409, ErrorCodes.CONFLICT, "Wait for active deliveries before deleting this session")
         const isRootTranscript = transcriptSessionId !== null
         const sidecars = store.transcriptSidecars?.(filePath) ?? []
         // Stopped first, so a copy the edition keeps holds everything the session wrote.

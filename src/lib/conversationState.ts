@@ -2,7 +2,7 @@ import { authFetch, authUrl } from "./auth"
 import { getActiveDeviceScope, getActiveIdentity } from "./device"
 import type { CommandReceipt, Conversation } from "../../shared/contracts/orchestration"
 
-/** `commands` holds the conversation's commands that are not completed or cancelled, plus any `watch`ed ones. */
+/** `commands` holds the conversation's commands that have not settled, plus any `watch`ed ones. */
 export interface ConversationState { conversation: Conversation | null; commands: CommandReceipt[]; freshness: "waiting" | "current" | "stale"; error?: string; currentAddress?: { dirName: string; fileName: string }; pendingTransition?: { id: string; sessionId?: string } | null }
 export const EMPTY_CONVERSATION: ConversationState = { conversation: null, commands: [], freshness: "waiting" }
 const states = new Map<string, ConversationStateOwner>()
@@ -49,7 +49,7 @@ class ConversationStateOwner {
     this.etag = undefined
     this.apply({ ...this.state, commands: [...this.state.commands, receipt] })
   }
-  /** Keeps `commandId` in `commands` after it completes or is cancelled, until the returned function is called. */
+  /** Keeps `commandId` in `commands` after it settles, until the returned function is called. */
   watch(commandId: string): () => void {
     this.watchedIds.add(commandId)
     return () => { this.watchedIds.delete(commandId) }

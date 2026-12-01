@@ -27,6 +27,7 @@ import { codexQuestions, type CodexAsyncQuestion } from "./codexQuestions"
 import { friendlySpawnError } from "./spawnError"
 import { cleanupTempFiles, writeTempImageFiles } from "./tempImages"
 import { resolveAgentCommand } from "../lib/binaryResolver"
+import { publishError } from "../lib/streamBus"
 import { cogpitAgentEnv } from "../browser/agentEnv"
 import { NO_COGPIT_SESSION } from "../browser/paths"
 import {
@@ -524,6 +525,8 @@ async function sendLegacy(
   const completion = new Promise<TurnResult>((resolve) => {
     session.onResult = (result) => {
       session.onResult = null
+      // A queued message's request is answered already, so the chat hears of the failure here.
+      if (req.commandId && result.is_error && result.result) publishError(sessionId, result.result)
       resolve({
         isError: result.is_error === true,
         message: result.result,
