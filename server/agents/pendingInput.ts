@@ -82,6 +82,9 @@ export async function respondToPendingInput(
 
   let answered = false
   let by: AgentRuntime | null = null
+  const report = (runtime: AgentRuntime) => {
+    if (options.req) reportSessionEvent(options.req, request.kind === "question" ? "session.answer" : "session.permission", { sessionId, agent: runtime.kind }, { requestId, ...response })
+  }
   switch (request.kind) {
     case "permission": {
       if (!("decision" in response)) throw mismatch(request.kind, "a decision")
@@ -100,7 +103,8 @@ export async function respondToPendingInput(
         if (response.unanswered && !runtime.descriptor.capabilities.skipQuestions) {
           throw new AgentRuntimeError(400, "INVALID_RESPONSE", `${runtime.descriptor.displayName} questions can only be answered`)
         }
-        by = runtime
+        // Before the agent can act on the words, whose arrival it may never confirm.
+        report(runtime)
         const accepted = await runtime.answerQuestion(sessionId, requestId, response.answers, response.unanswered)
         if (accepted?.message) {
           if (options.commandId) {
@@ -139,9 +143,7 @@ export async function respondToPendingInput(
   if (!answered) {
     throw new AgentRuntimeError(409, "NOT_ANSWERED", "The agent did not accept that answer")
   }
-  // Reported here, whichever way the answer came, before the agent has acted on it.
-  if (options.req && by) {
-    reportSessionEvent(options.req, request.kind === "question" ? "session.answer" : "session.permission", { sessionId, agent: by.kind }, { requestId, ...response })
-  }
+  // Reported here, whichever way the decision came.
+  if (by) report(by)
   return request
 }
