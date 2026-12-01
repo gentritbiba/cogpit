@@ -911,23 +911,22 @@ describe("LiveSessions new session", () => {
     expect(onNewSession).toHaveBeenCalledExactlyOnceWith("-home-me-app", "/home/me/app")
   })
 
-  it("starts in the server's start folder before there is any session", async () => {
+  it("starts where the server says before there is any session", async () => {
     window.history.replaceState(null, "", "/")
     mocks.authFetch.mockImplementation((input: string) => {
-      if (input === "/api/folders/start") return Promise.resolve(jsonResponse({ path: "/home/me/work" }))
       if (input.startsWith("/api/active-sessions") || input === "/api/running-processes") return Promise.resolve(jsonResponse([]))
       return new Promise<Response>(() => {})
     })
-    const onNewFolder = vi.fn()
+    const onNewInStartFolder = vi.fn(async () => "started" as const)
     await act(async () => {
-      renderLive(<LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={vi.fn()} onNewFolder={onNewFolder} defaultAgentKind="claude" />)
+      renderLive(<LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={vi.fn()} onNewFolder={vi.fn()} onNewInStartFolder={onNewInStartFolder} defaultAgentKind="claude" />)
     })
 
     await act(async () => {
       fireEvent.click(screen.getAllByRole("button", { name: "New session" })[0])
     })
 
-    expect(onNewFolder).toHaveBeenCalledExactlyOnceWith("/home/me/work")
+    expect(onNewInStartFolder).toHaveBeenCalledOnce()
   })
 
   it("starts from an empty list through the project picker and offers nothing older", async () => {

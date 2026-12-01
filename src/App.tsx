@@ -68,7 +68,6 @@ import { FOCUS_FILE_EVENT } from "@/components/FileChangesPanel"
 import { previewSessionIdFromPath } from "@/lib/previewMode"
 import type { Turn } from "../shared/session/types"
 import type { SessionView } from "../shared/session/sessionDigest"
-import { splitInstanceDirName } from "../shared/session/instances"
 import { sameModelFallback, samePendingInteraction } from "@/lib/sessionFacts"
 import { newContextId, type ComposerAttachment, type ComposerContextItem } from "../shared/session/composerContext"
 import { useQuoteNavigation } from "@/hooks/useQuoteNavigation"
@@ -83,7 +82,6 @@ import {
   rootSessionIdOf,
   sessionIdFromFileName,
 } from "@/lib/agents"
-import { loadAgentAvailability, noAgentSetUp } from "@/lib/agents/availability"
 import { registerContinueWith, unansweredRequest } from "@/lib/agents/continueWith"
 import { LoginScreen } from "@/components/LoginScreen"
 import { useNetworkAuth } from "@/hooks/useNetworkAuth"
@@ -490,6 +488,7 @@ export default function App() {
     pendingAccountAgent,
     handleStartNewSession,
     handleStartNewFolder,
+    handleStartInStartFolder,
   } = useProjectSessionLaunch({
     permissionsConfig: perms.config,
     dispatch,
@@ -535,8 +534,7 @@ export default function App() {
   const [queuedFirstMessage, setQueuedFirstMessage] = useState<{ message: string; images?: Array<{ data: string; mediaType: string }>; settle: (sent: boolean) => void } | null>(null)
   const setPermissionModeFor = perms.setModeFor
   const handleStartNewSessionWith = useCallback(async (dirName: string, cwd: string | undefined, message: string, images?: Array<{ data: string; mediaType: string }>, permissionMode?: PermissionMode) => {
-    if (splitInstanceDirName(dirName).instanceId === "default" && noAgentSetUp(await loadAgentAvailability())) return false
-    if (!await handleStartNewSession(dirName, cwd)) return false
+    if (!await handleStartNewSession(dirName, cwd, true)) return false
     // Access chosen on the home is the new session's: stored only once the
     // session open behind the home is closed, so it never changes that one.
     if (permissionMode) setPermissionModeFor(agentKindForDirName(dirName), permissionMode)
@@ -1311,6 +1309,7 @@ export default function App() {
             onStartNewSessionWith: handleStartNewSessionWith,
             newSessionModel,
             onStartNewFolder: handleStartNewFolder,
+            onStartInStartFolder: handleStartInStartFolder,
             onSelectProject: handleSelectProject,
             liveSessionsRefreshRef,
             onPrefetchSession: prefetchSession,
@@ -1377,6 +1376,7 @@ export default function App() {
             onStartNewSessionWith: handleStartNewSessionWith,
             newSessionModel,
             onStartNewFolder: handleStartNewFolder,
+            onStartInStartFolder: handleStartInStartFolder,
             onSelectProject: handleSelectProject,
             onOpenPaletteProject: handleOpenPaletteProject,
             liveSessionsRefreshRef,

@@ -1,12 +1,11 @@
 import type { ButtonHTMLAttributes, ReactElement, ReactNode } from "react"
 import { cloneElement, isValidElement } from "react"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { NewSessionButton } from "../NewSessionButton"
 
 const mocks = vi.hoisted(() => ({
-  fetchStartFolder: vi.fn(),
   useProjectList: vi.fn((_enabled: boolean) => [] as unknown[]),
   pickerProps: null as null | {
     onNewSession: (dirName: string, cwd?: string) => void
@@ -34,9 +33,7 @@ vi.mock("@/components/ProjectSwitcherList", () => ({
   },
 }))
 
-vi.mock("@/lib/folders", () => ({ fetchStartFolder: mocks.fetchStartFolder }))
 
-beforeEach(() => { mocks.fetchStartFolder.mockReset().mockResolvedValue(null) })
 afterEach(() => {
   cleanup()
   mocks.pickerProps = null
@@ -71,32 +68,33 @@ describe("NewSessionButton", () => {
     fireEvent.click(newSession())
 
     expect(props.onNewSession).toHaveBeenCalledExactlyOnceWith("-work-app", "/work/app")
-    expect(mocks.fetchStartFolder).not.toHaveBeenCalled()
     expect(props.onPickerOpenChange).not.toHaveBeenCalled()
   })
 
-  it("starts in the server's folder while no project is known, once the server has named it", async () => {
-    mocks.fetchStartFolder.mockResolvedValue("/home/amanda")
-    const props = renderButton()
+  it("starts where the server says while no project is known, busy until it has", async () => {
+    let settle!: (outcome: "started") => void
+    const onNewInStartFolder = vi.fn(() => new Promise<"started">((resolve) => { settle = resolve }))
+    const props = renderButton({ onNewInStartFolder })
     expect(newSession().getAttribute("title")).toMatch(/^Start a new session \(.+\)$/)
 
-    await act(async () => {})
     fireEvent.click(newSession())
-    expect(props.onNewFolder).toHaveBeenCalledExactlyOnceWith("/home/amanda")
+    expect(newSession()).toBeDisabled()
+    await act(async () => settle("started"))
+    expect(onNewInStartFolder).toHaveBeenCalledOnce()
     expect(props.onPickerOpenChange).not.toHaveBeenCalled()
+    expect(newSession()).toBeEnabled()
   })
 
-  it.each([
-    ["names none", () => mocks.fetchStartFolder.mockResolvedValue(null)],
-    ["cannot be asked", () => mocks.fetchStartFolder.mockRejectedValue(new Error("offline"))],
-  ])("asks for a folder where the server %s", async (_label, answer) => {
-    answer()
-    const props = renderButton()
-
-    await act(async () => { fireEvent.click(newSession()) })
-
+  it("asks which project when the server leaves that to the user", async () => {
+    const props = renderButton({ onNewInStartFolder: async () => "none" })
+    await act(async () => fireEvent.click(newSession()))
     expect(props.onPickerOpenChange).toHaveBeenCalledExactlyOnceWith(true)
-    expect(props.onNewFolder).not.toHaveBeenCalled()
+  })
+
+  it("does nothing more once the user moved on", async () => {
+    const props = renderButton({ onNewInStartFolder: async () => "moved-on" })
+    await act(async () => fireEvent.click(newSession()))
+    expect(props.onPickerOpenChange).not.toHaveBeenCalled()
   })
 
   it("is disabled with a spinner while a session is being created", () => {

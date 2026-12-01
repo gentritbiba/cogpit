@@ -282,6 +282,35 @@ describe("useProjectSessionLaunch", () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
+  it("starts nothing for a message no agent could take", async () => {
+    await machine({ claude: false, codex: false })
+    const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+    expect(await result.current.handleStartNewSession("-repo", "/repo", true)).toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
+    await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
+    expect(dispatch).toHaveBeenLastCalledWith(pending("-repo", "/repo"))
+  })
+
+  it("starts where the server says, unless it names no folder or the user moved on", async () => {
+    let folder: string | null = "/srv/company"
+    mockAuthFetch.mockImplementation(async () => new Response(JSON.stringify({ path: folder }), { status: 200 }))
+    const navigation = vi.fn(() => 1)
+    const { result } = renderHook(() => useProjectSessionLaunch({ ...baseOptions, sessions: { ...baseOptions.sessions, navigation } }))
+
+    let outcome: Awaited<ReturnType<typeof result.current.handleStartInStartFolder>> | undefined
+    await act(async () => { outcome = await result.current.handleStartInStartFolder() })
+    expect(outcome).toBe("started")
+    expect(dispatch).toHaveBeenLastCalledWith(pending("-srv-company", "/srv/company"))
+
+    folder = null
+    expect(await result.current.handleStartInStartFolder()).toBe("none")
+
+    const late = result.current.handleStartInStartFolder()
+    navigation.mockReturnValue(2)
+    expect(await late).toBe("moved-on")
+  })
+
   it("keeps launch callbacks and bridge refs stable across runtime-setting changes", () => {
     const { result, rerender } = renderHook(
       (options: typeof baseOptions) => useProjectSessionLaunch(options),

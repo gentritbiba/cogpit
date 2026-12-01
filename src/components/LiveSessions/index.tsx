@@ -11,7 +11,7 @@ import type { ActiveSessionInfo } from "./types"
 import { usePty } from "@/contexts/PtyContext"
 import { useSessionInventory } from "@/contexts/SessionInventoryContext"
 import { usePendingHumanInput } from "@/contexts/PendingHumanInputContext"
-import type { DeleteSession, PendingSessionInfo } from "@/components/session-browser/types"
+import type { DeleteSession, PendingSessionInfo, StartInStartFolder } from "@/components/session-browser/types"
 import { useSessionNames } from "@/hooks/useSessionNames"
 import { useProjectNames } from "@/hooks/useProjectNames"
 import { useIsMobile } from "@/hooks/useIsMobile"
@@ -55,6 +55,8 @@ interface LiveSessionsProps {
   onNewSession?: (dirName: string, cwd?: string) => void
   /** Starts a session in a folder; with `onNewSession` it lets the list offer every project. */
   onNewFolder?: (cwd: string) => void
+  /** Starts where the server has the person start, while no project of theirs is known. */
+  onNewInStartFolder?: StartInStartFolder
   /** The agent a session started in a new folder runs. */
   defaultAgentKind?: AgentKind
   creatingSession?: boolean
@@ -80,7 +82,7 @@ function projectAtHand(sessions: readonly ActiveSessionInfo[], activeSessionKey:
   return { dirName, cwd, label: projectName(cwd) }
 }
 
-export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession, headerActions }: LiveSessionsProps) {
+export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, onNewInStartFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession, headerActions }: LiveSessionsProps) {
   const { names: sessionNames, rename: renameSession } = useSessionNames()
   const { names: projectNames, rename: renameProject } = useProjectNames()
   const pty = usePty()
@@ -448,6 +450,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
             project={focusedProject
               ? { dirName: focusedProject.dirName, cwd: focusedProject.cwd, label: focusedProjectLabel ?? focusedProject.key }
               : projectAtHand(sessions, activeSessionKey)}
+            onNewInStartFolder={onNewInStartFolder}
             creatingSession={creatingSession}
             pickerOpen={newSessionPickerOpen}
             onPickerOpenChange={setNewSessionPickerOpen}
