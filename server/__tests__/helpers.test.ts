@@ -450,6 +450,12 @@ describe("browser session cookies", () => {
     )
   })
 
+  it("keeps a remembered sign-in's cookie for 90 days", () => {
+    const setHeader = vi.fn()
+    setBrowserSessionCookie({ setHeader } as unknown as ServerResponse, "abc123", true)
+    expect(setHeader).toHaveBeenCalledWith("Set-Cookie", expect.stringMatching(/; Max-Age=7776000$/))
+  })
+
   it("expires the same hardened cookie on logout", () => {
     const setHeader = vi.fn()
     const res = { setHeader } as unknown as ServerResponse

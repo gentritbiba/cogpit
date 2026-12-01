@@ -10,6 +10,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
@@ -34,6 +35,7 @@ export function LoginScreen({ onAuthenticated, setupRequired = false }: LoginScr
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
+  const [remember, setRemember] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -65,7 +67,7 @@ export function LoginScreen({ onAuthenticated, setupRequired = false }: LoginScr
               "Content-Type": "application/json",
               "X-Cogpit-Client": "1",
             },
-            body: JSON.stringify({ username: username.trim(), password }),
+            body: JSON.stringify({ username: username.trim(), password, remember }),
           }
         : {
             method: "POST",
@@ -92,7 +94,7 @@ export function LoginScreen({ onAuthenticated, setupRequired = false }: LoginScr
     } finally {
       setLoading(false)
     }
-  }, [usesAccounts, onAuthenticated, password, username])
+  }, [usesAccounts, onAuthenticated, password, remember, username])
 
   const submitDisabled = loading || !password.trim() || (usesAccounts && !username.trim())
 
@@ -169,6 +171,13 @@ export function LoginScreen({ onAuthenticated, setupRequired = false }: LoginScr
                       </InputGroupAddon>
                     </InputGroup>
                   </Field>
+
+                  {usesAccounts && (
+                    <Field orientation="horizontal">
+                      <Checkbox id="login-remember" checked={remember} onCheckedChange={setRemember} />
+                      <FieldLabel htmlFor="login-remember" className="font-normal">Remember me on this device</FieldLabel>
+                    </Field>
+                  )}
                 </FieldGroup>
 
                 {usesAccounts && LoginNotice && <LoginNotice />}

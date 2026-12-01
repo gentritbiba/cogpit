@@ -51,11 +51,14 @@ export function issueSessionResponse(
   res: ServerResponse,
   browserLogin: boolean,
   principal?: SessionPrincipal,
+  remember = false,
 ): Promise<void> {
+  const remembered = browserLogin && remember
   const sessionToken = createSessionToken(
     req.socket.remoteAddress || "unknown",
     req.headers["user-agent"],
     principal,
+    remembered,
   )
   return (async () => {
     // A named user's login is not acknowledged until its persisted session
@@ -65,7 +68,7 @@ export function issueSessionResponse(
     if (principal) await flushPersistentSessions()
 
     if (browserLogin) {
-      setBrowserSessionCookie(res, sessionToken)
+      setBrowserSessionCookie(res, sessionToken, remembered)
       sendJson(res, 200, { valid: true })
     } else {
       sendJson(res, 200, { valid: true, token: sessionToken })

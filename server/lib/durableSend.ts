@@ -9,7 +9,7 @@ import { accessLevelOf, editionModule, getRequestPrincipal, sendTurn, type SendC
 import { getRequestAuthentication, setRequestAuthentication, type RequestAuthentication } from "../requestAuthentication"
 import { setRequestPrincipal } from "../requestPrincipal"
 import { isSessionTokenActive } from "../security"
-import { SESSION_ABSOLUTE_TTL_MS, SESSION_IDLE_TTL_MS } from "../sessionConstants"
+import { isSessionExpired } from "../sessionConstants"
 import { CommandDispatcher } from "../orchestration/dispatcher"
 import { beforeOrchestrationClose, orchestrationStore } from "../orchestration/storage"
 import { checkTriggerDelivery, DeliveryRefused } from "../orchestration/deliveryGuards"
@@ -48,8 +48,7 @@ function executionRequest(authentication: RequestAuthentication | null, original
   }
   if (authentication?.kind !== "session" || !isSessionTokenActive(authentication.token)) return null
   const restored = auth.sessions.restore(authentication.token)
-  const now = Date.now()
-  if (!restored?.principal || restored.principal.userId !== originalScope || now - restored.createdAt > SESSION_ABSOLUTE_TTL_MS || now - restored.lastActivity > SESSION_IDLE_TTL_MS) return null
+  if (!restored?.principal || restored.principal.userId !== originalScope || isSessionExpired(restored, Date.now())) return null
   setRequestAuthentication(request, { kind: "session", token: authentication.token, principal: restored.principal })
   setRequestPrincipal(request, restored.principal)
   return request

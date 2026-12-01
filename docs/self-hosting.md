@@ -303,6 +303,8 @@ What is actually there:
 - Minimum 16 character password, versioned scrypt hash on the OWASP profile.
 - Auth rate limited to 5 attempts per minute per client.
 - Browser sessions expire after 30 minutes idle or 8 hours absolute, whichever comes first.
+  On a server with accounts, "Remember me" on the sign-in form makes that 30 days idle or 90
+  days absolute for that browser.
 - Changing the password or disabling network access revokes every existing session.
 - Password never written to disk when supplied by environment or credential file.
 - [Session shares](#session-sharing) are per-session credentials, hashed the same way, and a
