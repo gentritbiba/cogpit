@@ -8,7 +8,7 @@
  */
 
 import { useMemo, useState } from "react"
-import { ExternalLink, Plug } from "lucide-react"
+import { Plug } from "lucide-react"
 import { Alert, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -21,6 +21,9 @@ import type {
   MissionControlElicitation,
   MissionControlElicitationField,
 } from "../../../shared/contracts/agentPrompts"
+import { ElicitationChoice, soleChoice } from "./ElicitationChoice"
+import { ElicitationLink } from "./ElicitationLink"
+import { ElicitationMessage } from "./ElicitationMessage"
 
 interface ElicitationPromptProps {
   request: MissionControlElicitation
@@ -76,55 +79,58 @@ function isComplete(
   })
 }
 
-export function ElicitationPrompt({
-  request,
-  responding,
-  onAnswer,
-}: ElicitationPromptProps) {
-  const [values, setValues] = useState<FieldValues>(() => initialValues(request.fields))
-  const complete = useMemo(() => isComplete(request.fields, values), [request.fields, values])
+export function ElicitationPrompt({ request, responding, onAnswer }: ElicitationPromptProps) {
   const server = request.displayName || request.title || request.serverName
+  const message = <ElicitationMessage text={request.message} markdown={request.markdown} />
 
-  const setValue = (name: string, value: string | boolean) => {
-    setValues((prev) => ({ ...prev, [name]: value }))
-  }
-
-  const decline = () => onAnswer?.(request.requestId, { action: "decline" })
-
-  if (request.mode === "url" && request.url) {
-    const url = request.url
+  if (request.waitingFor) {
     return (
       <Shell server={server}>
-        <p className="text-sm leading-relaxed text-foreground">{request.message}</p>
-        <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={url}>
-          {url}
-        </p>
-        {onAnswer && (
-          <div className="mt-3 flex items-center gap-2">
-            <Button
-              size="sm"
-              disabled={responding}
-              onClick={() => {
-                window.open(url, "_blank", "noopener,noreferrer")
-                onAnswer(request.requestId, { action: "accept" })
-              }}
-            >
-              Open link
-              <ExternalLink data-icon="inline-end" />
-            </Button>
-            <Button variant="ghost" size="sm" disabled={responding} onClick={decline}>
-              Decline
-            </Button>
-          </div>
-        )}
+        {message}
+        <p className="mt-2 text-xs text-muted-foreground">Waiting for {request.waitingFor}</p>
       </Shell>
     )
   }
 
+  if (request.mode === "url" && request.url) {
+    return (
+      <Shell server={server}>
+        {message}
+        {!request.staysOpen && (
+          <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={request.url}>
+            {request.url}
+          </p>
+        )}
+        {onAnswer && <ElicitationLink request={request} url={request.url} responding={responding} onAnswer={onAnswer} />}
+      </Shell>
+    )
+  }
+
+  const choice = onAnswer ? soleChoice(request.fields) : null
   return (
     <Shell server={server}>
-      <p className="text-sm leading-relaxed text-foreground">{request.message}</p>
+      {message}
+      {choice && onAnswer ? (
+        <ElicitationChoice
+          field={choice}
+          declineLabel={request.declineLabel ?? "Decline"}
+          disabled={responding}
+          onChoose={(value) => onAnswer(request.requestId, { action: "accept", content: { [choice.name]: value } })}
+          onDecline={() => onAnswer(request.requestId, { action: "decline" })}
+        />
+      ) : (
+        <ElicitationForm request={request} responding={responding} onAnswer={onAnswer} />
+      )}
+    </Shell>
+  )
+}
 
+function ElicitationForm({ request, responding, onAnswer }: ElicitationPromptProps) {
+  const [values, setValues] = useState<FieldValues>(() => initialValues(request.fields))
+  const complete = useMemo(() => isComplete(request.fields, values), [request.fields, values])
+
+  return (
+    <>
       <div className="mt-3 flex flex-col gap-3">
         {request.fields.map((field) => (
           <FieldRow
@@ -133,7 +139,7 @@ export function ElicitationPrompt({
             field={field}
             value={values[field.name]}
             disabled={responding || !onAnswer}
-            onChange={(value) => setValue(field.name, value)}
+            onChange={(value) => setValues((prev) => ({ ...prev, [field.name]: value }))}
           />
         ))}
       </div>
@@ -148,14 +154,19 @@ export function ElicitationPrompt({
               content: toContent(request.fields, values),
             })}
           >
-            Send
+            {request.acceptLabel ?? "Send"}
           </Button>
-          <Button variant="ghost" size="sm" disabled={responding} onClick={decline}>
-            Decline
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={responding}
+            onClick={() => onAnswer(request.requestId, { action: "decline" })}
+          >
+            {request.declineLabel ?? "Decline"}
           </Button>
         </div>
       )}
-    </Shell>
+    </>
   )
 }
 

@@ -253,6 +253,14 @@ that default to nothing, loaded lazily when a server reports another edition).
 `bun run check:architecture` keeps every other file from naming the package. Edition packages
 document themselves.
 
+Through the optional `connections` hook an edition gives an agent MCP servers of its own as it
+starts or resumes (`connectionsForAgent`), and may keep the host's MCP servers and account
+connectors from it. Agents whose descriptor has the `connections` capability take them:
+`server/agents/launchConnections.ts` for SDK sessions, `codexSessionConfig.ts` for app-server
+threads, which are reloaded once their connections change. `server/agents/hostPrompts.ts`
+raises a prompt on a session from the server itself; it travels and is answered like an agent's
+elicitation, and may name who alone can answer it.
+
 ## Durable conversations and provider instances
 
 The Cogpit-owned conversation, command, question and task store is described in

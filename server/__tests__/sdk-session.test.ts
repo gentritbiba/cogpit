@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type { AgentConnections } from "../edition"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
@@ -173,6 +174,11 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => {
 
 const failureLog = vi.hoisted(() => ({ logAgentFailure: vi.fn() }))
 vi.mock("../agents/failureLog", () => failureLog)
+const connections = vi.hoisted(() => ({ forAgent: (): AgentConnections | null => null }))
+vi.mock("../edition", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../edition")>(),
+  connectionsForAgent: () => connections.forAgent(),
+}))
 // claudeRuntime.start refuses to spawn without a Claude binary on this machine,
 // and CI runners do not all have one; the worktree tests below supply one.
 const claudeBinary = vi.hoisted(() => ({ path: undefined as string | undefined }))
@@ -2536,6 +2542,29 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     await sdk.updateSDKSession("mcp-handoff", { mcpConfig: null })
     expect(setMcpServersSpy!.mock.calls).toEqual([[{}]])
     releaseQueryAfterMessages?.()
+  })
+
+  it("gives the process the edition's connections beside the picked servers, and the new ones once they change", async () => {
+    const server = (name: string) => ({ name, url: `http://127.0.0.1:1/${name}`, headers: { Authorization: "Bearer launch" } })
+    const launched = (name: string) => ({ type: "http", url: `http://127.0.0.1:1/${name}`, headers: { Authorization: "Bearer launch" }, timeout: 900_000 })
+    const given = { servers: [server("mail")], hostAccounts: false, hostServers: false, revision: "one", bind: () => {} }
+    connections.forAgent = () => given
+    try {
+      const { sdk } = await liveSession("connections", [INIT], { mcpConfig: JSON.stringify({ mail: { command: "host" }, a: { command: "a" } }) })
+      expect(captured[0].options).toMatchObject({ mcpServers: { a: { command: "a" }, mail: launched("mail") }, strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } })
+
+      sdk.sendSDKMessage("connections", "same")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(setMcpServersSpy!.mock.calls).toEqual([])
+
+      connections.forAgent = () => ({ ...given, servers: [server("mail"), server("tasks")], revision: "two" })
+      sdk.sendSDKMessage("connections", "changed")
+      await waitUntil(() => setMcpServersSpy!.mock.calls.length === 2)
+      expect(setMcpServersSpy!.mock.calls[1]).toEqual([{ a: { command: "a" }, mail: launched("mail"), tasks: launched("tasks") }])
+    } finally {
+      connections.forAgent = () => null
+      releaseQueryAfterMessages?.()
+    }
   })
 
   it("chooses how MCP servers reach the CLI", async () => {

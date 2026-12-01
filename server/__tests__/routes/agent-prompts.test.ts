@@ -32,6 +32,8 @@ const codex = vi.hoisted(() => ({
 vi.mock("../../agents/codexAppServer", () => ({ codexAppServer: codex }))
 
 import { registerAgentPromptRoutes } from "../../routes/agent-prompts"
+import { __resetHostPromptsForTest, listHostPrompts, raiseHostPrompt } from "../../agents/hostPrompts"
+import type { IncomingMessage } from "node:http"
 import type { UseFn, Middleware } from "../../helpers"
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -425,5 +427,30 @@ describe("POST /api/user-dialog-answer", () => {
     })
 
     expect(status).toBe(404)
+  })
+})
+
+describe("prompts the server raised itself", () => {
+  const prompt = { sessionId: "s1", serverName: "mail", message: "Connect mail", mode: "form" as const, fields: [] }
+
+  it("takes the answer without asking the agent", async () => {
+    mockSdkSessions.set("s1", {})
+    const answered = raiseHostPrompt(prompt, new AbortController().signal)
+    const [{ requestId }] = listHostPrompts({} as IncomingMessage)
+    const { status, body } = await post("/api/elicitation-answer", { sessionId: "s1", requestId, action: "accept" })
+    expect({ status, body }).toEqual({ status: 200, body: { ok: true } })
+    await expect(answered).resolves.toEqual({ action: "accept" })
+    expect(mockResolveElicitation).not.toHaveBeenCalled()
+  })
+
+  it("refuses someone else's answer and says whose it is", async () => {
+    mockSdkSessions.set("s1", {})
+    void raiseHostPrompt({ ...prompt, answerableBy: { allows: () => false, label: "Jamie" } }, new AbortController().signal)
+    const [{ requestId }] = listHostPrompts({} as IncomingMessage)
+    const { status, body } = await post("/api/elicitation-answer", { sessionId: "s1", requestId, action: "accept" })
+    expect(status).toBe(403)
+    expect(body.error).toBe("Only Jamie can answer this")
+    expect(listHostPrompts({} as IncomingMessage)).toHaveLength(1)
+    __resetHostPromptsForTest()
   })
 })

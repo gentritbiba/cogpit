@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 import type { PermissionRequest } from "@/hooks/usePermissionRequests"
+import type { MissionControlElicitation } from "../../../shared/contracts/agentPrompts"
 import type { PendingInteraction } from "../../../shared/session/parser"
 
 const mocks = vi.hoisted(() => ({
   pendingInteraction: null as PendingInteraction,
   permissionRequests: [] as PermissionRequest[],
+  elicitationsBySession: new Map<string, MissionControlElicitation[]>(),
 }))
 
+vi.mock("@/contexts/PendingHumanInputContext", () => ({
+  usePendingHumanInputOptional: () => ({ elicitationsBySession: mocks.elicitationsBySession, responding: new Set() }),
+}))
 vi.mock("@/contexts/SessionContext", async () => (await import("@/__tests__/sessionContextMock")).withSessionHooks({
   useSessionContext: () => ({
     pendingInteraction: mocks.pendingInteraction,
@@ -34,6 +39,7 @@ afterEach(() => {
   __resetEditionUiForTest()
   mocks.pendingInteraction = null
   mocks.permissionRequests = []
+  mocks.elicitationsBySession.clear()
 })
 
 describe("SessionReadOnlyNotice", () => {
@@ -59,6 +65,16 @@ describe("SessionReadOnlyNotice", () => {
     expect(screen.getByText("Rewrite the parser")).toBeInTheDocument()
     expect(screen.getByText("rm -rf build")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Reject|Allow|Deny|Implement/ })).not.toBeInTheDocument()
+  })
+
+  it("shows a viewer what a service asked the open session, without the controls", () => {
+    mocks.elicitationsBySession.set("sess-1", [{
+      sessionId: "sess-1", requestId: "r1", serverName: "github", message: "Which branch?", mode: "form", askedAt: 1, fields: [],
+    }])
+    render(<SessionReadOnlyNotice reason={{ kind: "view-only" }} />)
+
+    expect(screen.getByText("Which branch?")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
   })
 
   it("leaves the externally driven notice as it was, without prompts", () => {

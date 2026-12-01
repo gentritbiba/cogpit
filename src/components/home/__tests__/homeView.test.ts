@@ -40,6 +40,15 @@ describe("homeQueue", () => {
     const pending = { ...empty, awaitingPlan: new Set(["mine", "theirs"]) }
     expect(homeQueue(pending, [], (id) => id === "mine").map((request) => request.sessionId)).toEqual(["mine"])
   })
+
+  it("leaves out what only someone else may answer", () => {
+    const asked = { sessionId: "a", serverName: "github", message: "Sign in", mode: "form" as const, askedAt: NOW, fields: [] }
+    const queue = homeQueue({
+      ...empty,
+      elicitationsBySession: new Map([["a", [{ ...asked, requestId: "theirs", waitingFor: "Jamie" }, { ...asked, requestId: "mine" }]]]),
+    }, [])
+    expect(queue.map(homeRequestId)).toEqual(["mine"])
+  })
 })
 
 describe("homeSessions", () => {

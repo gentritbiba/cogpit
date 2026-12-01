@@ -12,6 +12,7 @@ import {
 import { descriptorFor, type PermissionsConfig } from "../../shared/session/agent-descriptors"
 import { storeFor } from "."
 import { codexSessionConfig } from "./codexSessionConfig"
+import { connectionsForAgent, type AgentConnections } from "../edition"
 import { pluginSkillContext } from "../plugins/skillContext"
 import { uncompressedTranscriptName } from "./transcriptFile"
 
@@ -149,7 +150,12 @@ export function buildCodexUserInput(
   return input
 }
 
-async function threadSettings(client: CodexExecutionClient, options: CodexExecutionOptions, sessionId?: string): Promise<JsonObject> {
+// A loaded thread keeps the MCP servers it was loaded with, so the revision of
+// each thread's connections is remembered to reload it once they change.
+const NO_CONNECTIONS = ""
+const loadedConnections = new Map<string, string>()
+
+async function threadSettings(client: CodexExecutionClient, options: CodexExecutionOptions, connections: AgentConnections | null, sessionId?: string): Promise<JsonObject> {
   const settings: JsonObject = { cwd: options.cwd }
   if (!sessionId || options.permissions) {
     Object.assign(settings, buildCodexAccessSettings(options.permissions))
@@ -158,7 +164,7 @@ async function threadSettings(client: CodexExecutionClient, options: CodexExecut
   if (model) settings.model = model
   const tier = serviceTier(options.fastMode)
   if (tier !== undefined) settings.serviceTier = tier
-  const config: JsonObject = { ...await codexSessionConfig(client, options.cwd, sessionId) }
+  const config: JsonObject = { ...await codexSessionConfig(client, options.cwd, sessionId, connections) }
   const instructions = await pluginSkillContext(options.cwd)
   if (instructions) config.developer_instructions = [config.developer_instructions, instructions].filter(Boolean).join("\n\n")
   if (options.contextWindowTokens != null) {
@@ -241,7 +247,10 @@ export async function startCodexExecution(
 ): Promise<{ thread: CodexThread; turnId: string; turnModel: CodexTurnModel }> {
   await ensureCodexAppServer(client)
   const input = buildCodexUserInput(options.message, options.images)
-  const response = await client.startThread(await threadSettings(client, options))
+  const connections = connectionsForAgent("codex", null)
+  const response = await client.startThread(await threadSettings(client, options, connections))
+  connections?.bind(response.thread.id)
+  loadedConnections.set(response.thread.id, connections?.revision ?? NO_CONNECTIONS)
   onThreadStarted?.(response.thread.id)
   await options.beforeFirstTurn?.({ sessionId: response.thread.id, cwd: typeof response.thread.cwd === "string" ? response.thread.cwd : options.cwd })
   const turn = await client.startTurn({
@@ -270,13 +279,17 @@ export async function continueCodexExecution(
 
   if (options.onlyWhileRunning) return { action: "busy", threadId }
 
-  if (options.reloadContextWindow) {
+  const connections = connectionsForAgent("codex", threadId)
+  const revision = connections?.revision ?? NO_CONNECTIONS
+  const connectionsChanged = (loadedConnections.get(threadId) ?? revision) !== revision
+  if (options.reloadContextWindow || connectionsChanged) {
     await client.call("thread/unsubscribe", { threadId })
   }
   const resumed = await client.resumeThread(threadId, {
-    ...await threadSettings(client, options, threadId),
+    ...await threadSettings(client, options, connections, threadId),
   })
   const resumedThreadId = resumed.thread.id || threadId
+  loadedConnections.set(resumedThreadId, revision)
   const activeTurnId = client.getActiveTurnId(resumedThreadId)
     ?? activeTurnFromThread(resumed.thread)
 

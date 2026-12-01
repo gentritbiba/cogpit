@@ -23,6 +23,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react"
+import { toast } from "sonner"
 import { authFetch } from "@/lib/auth"
 import { listUrl, useSessionListFilter } from "@/lib/sessionListFilter"
 import { useAppGate } from "@/hooks/useCurrentUser"
@@ -57,7 +58,7 @@ export interface PendingHumanInput {
   awaitingPermission: Set<string>
   /** Sessions blocked on a question. */
   awaitingQuestion: Set<string>
-  /** Sessions blocked on an MCP elicitation. */
+  /** Sessions blocked on an MCP elicitation the user may answer. */
   awaitingElicitation: Set<string>
   /** Sessions blocked on a CLI dialog. */
   awaitingDialog: Set<string>
@@ -260,6 +261,8 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     if (result.ok) {
       setElicitationsBySession((prev) => drop(prev, sessionId, (e) => e.requestId === requestId))
       lastPromptsRef.current = ""
+    } else if (result.error) {
+      toast.error(result.error)
     }
     return result
   }), [withResponding])
@@ -286,7 +289,9 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     [questionsBySession],
   )
   const awaitingElicitation = useMemo(
-    () => new Set(elicitationsBySession.keys()),
+    () => new Set([...elicitationsBySession]
+      .filter(([, requests]) => requests.some((request) => !request.waitingFor))
+      .map(([sessionId]) => sessionId)),
     [elicitationsBySession],
   )
   const awaitingDialog = useMemo(

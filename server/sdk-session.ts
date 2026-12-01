@@ -32,6 +32,8 @@ import type { UserQuestionAnswers } from "./agents/runtimeTypes"
 import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from "./browser/agentContext"
 import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
+import { connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
+import type { AgentConnections } from "./edition"
 import * as streamBus from "./lib/streamBus"
 import { sessionConfigKey, updateSessionConfig } from "./lib/sessionConfigStore"
 import { projectElicitationSchema } from "./lib/elicitationSchema"
@@ -151,6 +153,8 @@ export interface SDKSessionState {
    * when a later call leaves it out.
    */
   launchMcpServers: Record<string, McpServerConfig> | null
+  /** The edition's connections the process was last given. */
+  connections: AgentConnections | null
   allowedTools: string[]
   disallowedTools: string[]
   model?: string
@@ -473,8 +477,11 @@ function buildQueryOptions(state: SDKSessionState, opts: {
   if (opts.worktreeName) extraArgs.worktree = opts.worktreeName
   if (Object.keys(extraArgs).length > 0) queryOpts.extraArgs = extraArgs
 
-  const mcpServers = parseMcpServers(opts.mcpConfig)
-  if (mcpServers) queryOpts.mcpServers = mcpServers
+  state.connections = connectionsOf(state.sessionId)
+  const limits = hostLimits(state.connections)
+  const mcpServers = withConnections(parseMcpServers(opts.mcpConfig), state.connections)
+  if (Object.keys(mcpServers).length > 0) queryOpts.mcpServers = mcpServers
+  Object.assign(queryOpts, limits.options)
 
   // The `settings` layer (the --settings equivalent) outranks the user's own
   // settings. A full session refuses every message, including the ones agents
@@ -484,6 +491,7 @@ function buildQueryOptions(state: SDKSessionState, opts: {
     autoCompactEnabled: true,
     ...(state.ultracode ? { ultracode: true, enableWorkflows: true } : {}),
     ...(state.fastMode ? { fastMode: true } : {}),
+    ...limits.settings,
   }
 
   queryOpts.env = cogpitAgentEnv({ ...process.env }, state.sessionId)
@@ -1027,6 +1035,7 @@ function initSDKSessionState(opts: SDKSessionInitOpts): SDKSessionState {
     permissionMode: opts.permissionMode || (canSkipPermissions() ? "bypassPermissions" : "default"),
     capabilities: NO_CAPABILITIES,
     launchMcpServers: null,
+    connections: null,
     allowedTools: opts.allowedTools ? [...opts.allowedTools] : [],
     disallowedTools: opts.disallowedTools ? [...opts.disallowedTools] : [],
     model: opts.model,
@@ -1216,11 +1225,11 @@ async function pushSessionUpdates(
     applied.push(...Object.keys(flagSettings))
   }
 
-  if (changes.mcpConfigChanged) {
+  const connections = connectionsOf(state.sessionId)
+  if (changes.mcpConfigChanged || connections?.revision !== state.connections?.revision) {
     try {
-      const servers = state.mcpConfig
-        ? JSON.parse(state.mcpConfig) as Record<string, McpServerConfig>
-        : {}
+      if (state.mcpConfig) JSON.parse(state.mcpConfig)
+      const servers = withConnections(parseMcpServers(state.mcpConfig), connections)
       // A server from the launch option disconnects only once a call has
       // named it, so the first change hands those over before it applies.
       if (state.launchMcpServers) {
@@ -1228,7 +1237,8 @@ async function pushSessionUpdates(
         state.launchMcpServers = null
       }
       await queryHandle.setMcpServers(servers)
-      applied.push("mcpConfig")
+      state.connections = connections
+      if (changes.mcpConfigChanged) applied.push("mcpConfig")
     } catch {
       // Invalid or provider-managed MCP configuration remains staged for the
       // next query, where the normal SDK option validation will report it.

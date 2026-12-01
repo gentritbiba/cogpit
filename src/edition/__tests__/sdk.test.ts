@@ -7,10 +7,14 @@ import * as sdk from "../sdk"
  * in the same pair of commits.
  */
 const PINNED = [
+  "CHIP_LABEL",
   "ConfirmActionDialog",
   "HeaderIconButton",
   "InlineEditPanel",
   "LOCAL_DEVICE_ID",
+  "PickerChip",
+  "PickerPanel",
+  "PickerSectionLabel",
   "agentKindForDirName",
   "agentProjectBadge",
   "authFetch",
@@ -26,6 +30,7 @@ const PINNED = [
   "getCurrentUser",
   "isRemoteDeviceActive",
   "jsonFetch",
+  "pickerSideFor",
   "projectGroupKey",
   "publishListsStale",
   "publishSessionAccess",
@@ -37,6 +42,7 @@ const PINNED = [
   "switchDevice",
   "useCan",
   "useCapability",
+  "useCopyWithFeedback",
   "useCurrentUser",
   "useDeviceId",
   "useDeviceScopedKey",

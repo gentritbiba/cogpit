@@ -301,6 +301,17 @@ describe("PendingHumanInputProvider", () => {
     expect(screen.getByTestId("elicitations").textContent).toBe("sess-e")
   })
 
+  it("does not count a session that only waits for someone else's answer", async () => {
+    const [elicitation] = ONE_ELICITATION.elicitationsBySession["sess-e"]
+    routeFetch({ bySession: {} }, { bySession: {} }, {
+      ...ONE_ELICITATION,
+      elicitationsBySession: { "sess-e": [{ ...elicitation, waitingFor: "Jamie" }], "sess-f": [elicitation] },
+    })
+    renderProbe()
+
+    await waitFor(() => expect(screen.getByTestId("elicitations").textContent).toBe("sess-f"))
+  })
+
   it("sends a dialog choice and drops the dialog", async () => {
     routeFetch({ bySession: {} }, { bySession: {} }, ONE_ELICITATION)
     renderProbe()

@@ -6,6 +6,7 @@ import {
   normalizeElicitationContent,
 } from "../sdk-session"
 import { answerElicitation, listPendingElicitations } from "../agents/elicitations"
+import { answerHostPrompt, listHostPrompts } from "../agents/hostPrompts"
 import { sendJson, type UseFn, withJsonBody } from "../http"
 import { runtimeForSession } from "../agents/runtimes"
 import { authorizeSession, reportSessionEvent, type ActivityData } from "../edition"
@@ -92,7 +93,7 @@ export function registerAgentPromptRoutes(use: UseFn) {
       return
     }
     sendJson(res, 200, {
-      elicitationsBySession: await visibleBySession(req, listPendingElicitations()),
+      elicitationsBySession: await visibleBySession(req, [...listPendingElicitations(), ...listHostPrompts(req)]),
       dialogsBySession: await visibleBySession(req, listAgentPromptSessionIds().flatMap((sessionId) => getSDKUserDialogs(sessionId))),
     })
   })
@@ -137,7 +138,7 @@ export function registerAgentPromptRoutes(use: UseFn) {
         req,
         res,
         target,
-        (sessionId, requestId) => answerElicitation(sessionId, requestId, answer),
+        async (sessionId, requestId) => answerHostPrompt(req, sessionId, requestId, answer) || answerElicitation(sessionId, requestId, answer),
         "Elicitation not found or already answered",
         answer,
       )

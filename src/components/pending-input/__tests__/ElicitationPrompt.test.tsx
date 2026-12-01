@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ElicitationPrompt } from "../ElicitationPrompt"
 import type { MissionControlElicitation } from "../../../../shared/contracts/agentPrompts"
@@ -121,6 +121,138 @@ describe("ElicitationPrompt", () => {
     it("shows no form fields", () => {
       renderPrompt(urlRequest)
       expect(screen.queryByRole("textbox")).toBeNull()
+    })
+
+    it("says what its buttons do when the request names them", async () => {
+      const user = userEvent.setup()
+      const onAnswer = renderPrompt({ ...urlRequest, acceptLabel: "Connect Linear", declineLabel: "Not now" })
+
+      expect(screen.getByRole("button", { name: "Connect Linear" })).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Not now" }))
+
+      expect(onAnswer).toHaveBeenCalledWith("req-url", { action: "decline" })
+    })
+
+    it("stays open until whoever raised it is done, without showing the address", async () => {
+      const user = userEvent.setup()
+      const onAnswer = renderPrompt({ ...urlRequest, staysOpen: true, acceptLabel: "Connect Linear", declineLabel: "Not now" })
+      expect(screen.queryByText(urlRequest.url!)).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole("button", { name: "Connect Linear" }))
+
+      expect(window.open).toHaveBeenCalledWith(urlRequest.url, "_blank", "noopener,noreferrer")
+      expect(screen.getByRole("status")).toHaveTextContent("Waiting for you to finish…")
+      expect(onAnswer).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole("button", { name: "Open again" }))
+      expect(window.open).toHaveBeenCalledTimes(2)
+      await user.click(screen.getByRole("button", { name: "Not now" }))
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-url", { action: "decline" })
+    })
+
+    it("only says who it waits for when that is someone else, who alone gets the address", () => {
+      const { url: _withheld, ...withoutUrl } = urlRequest
+      const onAnswer = renderPrompt({ ...withoutUrl, staysOpen: true, waitingFor: "Jamie" })
+
+      expect(screen.getByText("Authorize Cogpit in your browser")).toBeInTheDocument()
+      expect(screen.getByText("Waiting for Jamie")).toBeInTheDocument()
+      expect(screen.queryByRole("button")).not.toBeInTheDocument()
+      expect(onAnswer).not.toHaveBeenCalled()
+    })
+  })
+
+  it("reads a Markdown message, without loading what it points at", () => {
+    const { container } = render(
+      <ElicitationPrompt
+        request={{ ...formRequest([]), markdown: true, message: "**Send this?**\n\n- one\n\n![pixel](https://tracker.example.com/p.png)" }}
+        responding={false}
+        onAnswer={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText("Send this?").tagName).toBe("STRONG")
+    expect(screen.getByRole("listitem")).toHaveTextContent("one")
+    expect(container.querySelector("img")).toBeNull()
+  })
+
+  it("shows a message that is not Markdown as it is", () => {
+    renderPrompt({ ...formRequest([]), message: "**Send this?**" })
+
+    expect(screen.getByText("**Send this?**")).toBeInTheDocument()
+  })
+
+  it("names the form's own buttons when the request does", () => {
+    renderPrompt({ ...formRequest([]), acceptLabel: "Continue", declineLabel: "Stop" })
+
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument()
+  })
+
+  describe("a single choice", () => {
+    function choice(...options: Array<[value: string, label: string]>): MissionControlElicitation {
+      return formRequest([{
+        name: "decision",
+        label: "Decision",
+        type: "enum",
+        required: true,
+        options: options.map(([value, label]) => ({ value, label })),
+      }])
+    }
+
+    it("answers with one click", async () => {
+      const user = userEvent.setup()
+      const onAnswer = renderPrompt(choice(["ALLOW", "Send"], ["DENY", "Don't send"]))
+
+      expect(screen.queryByRole("button", { name: /^(Send it|Decline)$/ })).not.toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Send" }))
+
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "ALLOW" } })
+    })
+
+    it("answers no with the request's own words for it", async () => {
+      const user = userEvent.setup()
+      const onAnswer = renderPrompt(choice(["deny_all", "Never"], ["ALLOW", "Send"]))
+
+      const buttons = within(screen.getByRole("group", { name: "Decision" })).getAllByRole("button")
+      expect(buttons.map((button) => button.textContent)).toEqual(["Send", "Never"])
+      await user.click(screen.getByRole("button", { name: "Never" }))
+
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "deny_all" } })
+    })
+
+    it("keeps further ways to agree in a menu", async () => {
+      const user = userEvent.setup()
+      const onAnswer = renderPrompt(choice(["ALLOW", "Send"], ["ALLOW_SESSION", "For this session"], ["ALWAYS", "Always"], ["DENY", "Don't send"]))
+
+      expect(screen.queryByText("Always")).not.toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "More choices" }))
+      await user.click(await screen.findByRole("menuitem", { name: "Always" }))
+
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "ALWAYS" } })
+    })
+
+    it("shows two plain options side by side, and a way to decline both", async () => {
+      const user = userEvent.setup()
+      // A word that only begins like a no is not one.
+      const onAnswer = renderPrompt(choice(["notify", "Notify"], ["archive", "Archive"]))
+
+      expect(screen.getByRole("button", { name: "Notify" })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Archive" })).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Decline" }))
+
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "decline" })
+    })
+
+    it("waits for an answer on its way", () => {
+      render(<ElicitationPrompt request={choice(["ALLOW", "Send"], ["DENY", "No"])} responding onAnswer={vi.fn()} />)
+
+      for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled()
+    })
+
+    it("stays a form for a reader, who cannot answer", () => {
+      render(<ElicitationPrompt request={choice(["ALLOW", "Send"], ["DENY", "No"])} responding={false} />)
+
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
     })
   })
 
