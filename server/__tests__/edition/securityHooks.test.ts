@@ -137,6 +137,31 @@ describe("persisted logins", () => {
     expect(validateSessionToken(remembered, firefox)).toBe(false)
   })
 
+  it.each([
+    ["Pixel 7", "Pixel 8"],
+    ["SM-S918B", "SM-S928B"],
+  ])("tells a remembered login's device from another model: %s, %s", (model, other) => {
+    const phone = `Mozilla/5.0 (Linux; Android 15; ${model}) Chrome/151.0.0.0 Mobile Safari/537.36`
+    const updated = phone.replace("Android 15", "Android 16").replace("151.0.0.0", "152.0.0.0")
+    const token = createSessionToken("10.0.0.1", phone, ALICE, true)
+
+    expect(validateSessionToken(token, updated)).toBe(true)
+    expect(validateSessionToken(token, phone.replace(model, other))).toBe(false)
+  })
+
+  it("ends a remembered login at 90 days however often it is used", () => {
+    vi.useFakeTimers()
+    const token = createSessionToken("10.0.0.1", UA, ALICE, true)
+    const day = 24 * 60 * 60 * 1000
+    for (let d = 1; d <= 89; d++) {
+      vi.setSystemTime(Date.now() + day)
+      expect(validateSessionToken(token, UA)).toBe(true)
+    }
+
+    vi.setSystemTime(Date.now() + day + 1)
+    expect(validateSessionToken(token, UA)).toBe(false)
+  })
+
   it("records a login's activity, but not on every request", () => {
     vi.useFakeTimers()
     const token = createSessionToken("10.0.0.1", UA, ALICE)

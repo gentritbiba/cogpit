@@ -467,13 +467,13 @@ function getLiveSession(token: string): SessionInfo | null {
   return session
 }
 
-/**
- * A remembered sign-in outlives browser updates, which change only the version
- * numbers in the user agent.
- */
+/** The versions a user agent reports: products (`Chrome/151.0`), Gecko's `rv:`, and the operating system's. */
+const VERSION_FIELDS = /(?<=\/|\brv:|\bOS (?:X )?|\bWindows NT |\bAndroid )\d[\w.]*/g
+
+/** A remembered sign-in outlives browser and system updates, which change only the reported versions. */
 function isPinnedUserAgent(session: SessionInfo, userAgent: string): boolean {
   if (session.userAgent === userAgent) return true
-  const withoutVersions = (value: string) => value.replace(/\d+(?:[._]\d+)*/g, "")
+  const withoutVersions = (value: string) => value.replace(VERSION_FIELDS, "")
   return session.remembered === true && withoutVersions(session.userAgent) === withoutVersions(userAgent)
 }
 
