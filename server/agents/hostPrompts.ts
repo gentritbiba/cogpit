@@ -10,7 +10,7 @@ import { AgentRuntimeError } from "./runtimeTypes"
 /**
  * Prompts this server raises on a session itself, beside the ones its agent
  * relays. They travel and are answered like an agent's elicitations, so every
- * client already shows them, and each may name who alone can answer it.
+ * client already shows them, and each names who alone can answer it.
  */
 
 export interface HostPromptAnswer {
@@ -19,8 +19,8 @@ export interface HostPromptAnswer {
 }
 
 export interface HostPrompt extends Omit<MissionControlElicitation, "requestId" | "askedAt" | "waitingFor"> {
-  /** Who may answer, and what others are told they wait for. Absent: whoever may interact with the session. */
-  answerableBy?: { allows(req: IncomingMessage): boolean; label: string }
+  /** Who alone may see its link and answer it, and whom others are told they wait for. */
+  answerableBy: { allows(req: IncomingMessage): boolean; label: string }
 }
 
 interface PendingPrompt {
@@ -52,7 +52,7 @@ export function raiseHostPrompt(prompt: HostPrompt, signal: AbortSignal): Promis
 export function listHostPrompts(req: IncomingMessage): MissionControlElicitation[] {
   return Array.from(pending.values(), ({ prompt, listed }) => {
     const { answerableBy } = prompt
-    if (!answerableBy || answerableBy.allows(req)) return listed
+    if (answerableBy.allows(req)) return listed
     const { url: _url, ...withoutLink } = listed
     return { ...withoutLink, waitingFor: answerableBy.label }
   })
@@ -63,7 +63,7 @@ export function answerHostPrompt(req: IncomingMessage, sessionId: string, reques
   const found = pending.get(requestId)
   if (!found || found.listed.sessionId !== sessionId) return false
   const { answerableBy } = found.prompt
-  if (answerableBy && !answerableBy.allows(req)) {
+  if (!answerableBy.allows(req)) {
     throw new AgentRuntimeError(403, "FORBIDDEN", `Only ${answerableBy.label} can answer this`)
   }
   found.settle(answer)

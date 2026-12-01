@@ -1,6 +1,8 @@
 import { usePendingHumanInputOptional } from "@/contexts/PendingHumanInputContext"
 import { useSessionElicitations } from "@/hooks/useSessionElicitations"
+import type { ElicitationAnswer } from "@/lib/agentPromptsApi"
 import { ElicitationPrompt } from "./ElicitationPrompt"
+import type { MissionControlElicitation } from "../../../shared/contracts/agentPrompts"
 
 interface SessionElicitationsProps {
   sessionId: string | null
@@ -11,8 +13,13 @@ interface SessionElicitationsProps {
 /** What services ask of the open session's people. Renders nothing until something does. */
 export function SessionElicitations({ sessionId, canAnswer = false }: SessionElicitationsProps) {
   const input = usePendingHumanInputOptional()
-  const { requests, refresh } = useSessionElicitations(sessionId)
+  const { requests, onAnswered } = useSessionElicitations(sessionId)
   if (!input || requests.length === 0) return null
+
+  const answer = async ({ sessionId: askedIn, requestId }: MissionControlElicitation, value: ElicitationAnswer) => {
+    const result = await input.answerElicitation(askedIn, requestId, value)
+    if (result.ok || result.gone) onAnswered(requestId)
+  }
 
   return (
     <div className="flex max-h-[50dvh] flex-col gap-2 overflow-y-auto px-3 py-2">
@@ -22,9 +29,7 @@ export function SessionElicitations({ sessionId, canAnswer = false }: SessionEli
           <ElicitationPrompt
             request={request}
             responding={input.responding.has(request.requestId)}
-            onAnswer={canAnswer
-              ? (requestId, answer) => void input.answerElicitation(request.sessionId, requestId, answer).then(refresh)
-              : undefined}
+            onAnswer={canAnswer ? (_requestId, value) => void answer(request, value) : undefined}
           />
         </div>
       ))}

@@ -203,7 +203,8 @@ describe("ElicitationPrompt", () => {
       const user = userEvent.setup()
       const onAnswer = renderPrompt(choice(["ALLOW", "Send"], ["DENY", "Don't send"]))
 
-      expect(screen.queryByRole("button", { name: /^(Send it|Decline)$/ })).not.toBeInTheDocument()
+      expect(screen.getByText("Decision")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: "Send" }))
 
       expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "ALLOW" } })
@@ -220,6 +221,31 @@ describe("ElicitationPrompt", () => {
       expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "deny_all" } })
     })
 
+    it.each(["DENY_ONCE", "denied", "decline_all"])("takes %s as declining the request, which needs no button of its own", (value) => {
+      renderPrompt(choice(["ALLOW", "Send"], [value, "Don't send"]))
+
+      expect(screen.getByRole("button", { name: "Don't send" })).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument()
+    })
+
+    it("takes a plain no as an answer, and still lets the request be declined", async () => {
+      const user = userEvent.setup()
+      const onAnswer = renderPrompt(choice(["yes", "Yes"], ["no", "No"]))
+
+      await user.click(screen.getByRole("button", { name: "No" }))
+      expect(onAnswer).toHaveBeenLastCalledWith("req-1", { action: "accept", content: { decision: "no" } })
+      await user.click(screen.getByRole("button", { name: "Decline" }))
+      expect(onAnswer).toHaveBeenLastCalledWith("req-1", { action: "decline" })
+    })
+
+    it("says what is being chosen even when the field has no title of its own", () => {
+      const request = choice(["yes", "Yes"], ["no", "No"])
+      renderPrompt({ ...request, fields: [{ ...request.fields[0], name: "overwrite", label: "overwrite" }] })
+
+      expect(screen.getByText("overwrite")).toBeInTheDocument()
+      expect(screen.getByRole("group", { name: "overwrite" })).toBeInTheDocument()
+    })
+
     it("keeps further ways to agree in a menu", async () => {
       const user = userEvent.setup()
       const onAnswer = renderPrompt(choice(["ALLOW", "Send"], ["ALLOW_SESSION", "For this session"], ["ALWAYS", "Always"], ["DENY", "Don't send"]))
@@ -233,7 +259,6 @@ describe("ElicitationPrompt", () => {
 
     it("shows two plain options side by side, and a way to decline both", async () => {
       const user = userEvent.setup()
-      // A word that only begins like a no is not one.
       const onAnswer = renderPrompt(choice(["notify", "Notify"], ["archive", "Archive"]))
 
       expect(screen.getByRole("button", { name: "Notify" })).toBeInTheDocument()

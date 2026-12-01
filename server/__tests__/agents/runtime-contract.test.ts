@@ -14,6 +14,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { AgentKind } from "../../../shared/session/agent-descriptors"
 
+const edition = vi.hoisted(() => ({ connectionsForAgent: vi.fn((..._args: unknown[]): unknown => null) }))
+vi.mock("../../edition", async (importOriginal) => ({ ...await importOriginal<typeof import("../../edition")>(), ...edition }))
+
 const { sdk, codex, copilot, registry } = vi.hoisted(() => ({
   sdk: {
     sdkSessions: new Map<string, unknown>(),
@@ -120,6 +123,7 @@ import { allRuntimes, isSessionActive, runtimeFor, runtimeForDirName, runtimeFor
 
 beforeEach(() => {
   vi.clearAllMocks()
+  edition.connectionsForAgent.mockReturnValue(null)
   vi.mocked(createSDKSession).mockReset()
   sdk.sdkSessions.clear()
   registry.activeProcesses.clear()
@@ -374,6 +378,23 @@ describe("a follow-up to a live Claude query", () => {
 
     await expect(runtimeFor("claude").send("session-1", { message: "next" }))
       .resolves.toEqual({ delivery: "started" })
+    expect(resumeSDKSession).not.toHaveBeenCalled()
+  })
+
+  it("starts over with what it ran on once its connections changed, and only between turns", async () => {
+    edition.connectionsForAgent.mockReturnValue({ servers: [], bearer: "b", hostAccounts: false, hostServers: true, revision: "new", bind: () => {} })
+    const launched = { sessionId: "session-1", running: false, backgroundAgents: new Set(), connections: null, permissionMode: "plan", model: "opus", effort: "high", allowedTools: ["Read"], disallowedTools: [] }
+    sdk.sdkSessions.set("session-1", launched)
+    sdk.isSDKQueryLive.mockReturnValue(true)
+    vi.mocked(resumeSDKSession).mockReturnValueOnce({ onResult: null } as unknown as SDKSessionState)
+    await runtimeFor("claude").send("session-1", { message: "next", effort: "low", cwd: process.cwd(), filePath: "/t.jsonl" })
+    expect(sendSDKMessage).not.toHaveBeenCalled()
+    expect(resumeSDKSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1", permissionMode: "plan", model: "opus", effort: "low", allowedTools: ["Read"] }))
+
+    vi.mocked(resumeSDKSession).mockClear()
+    launched.running = true
+    vi.mocked(sendSDKMessage).mockReturnValueOnce(launched as unknown as SDKSessionState)
+    await expect(runtimeFor("claude").send("session-1", { message: "also" })).resolves.toEqual({ delivery: "enqueued" })
     expect(resumeSDKSession).not.toHaveBeenCalled()
   })
 

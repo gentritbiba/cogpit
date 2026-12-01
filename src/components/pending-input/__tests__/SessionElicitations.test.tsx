@@ -21,7 +21,13 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 }
 
-/** What the server lists, with and without the session list's filter. */
+function listing(listed: readonly MissionControlElicitation[]): Response {
+  const bySession: Record<string, MissionControlElicitation[]> = {}
+  for (const prompt of listed) (bySession[prompt.sessionId] ??= []).push(prompt)
+  return json({ elicitationsBySession: bySession, dialogsBySession: {} })
+}
+
+/** What the server lists, with and without the session list's filter; one session's read ignores the filter. */
 let prompts: { filtered: MissionControlElicitation[]; all: MissionControlElicitation[] }
 let answer: () => Response
 
@@ -33,9 +39,9 @@ beforeEach(() => {
     const url = new URL(String(input), "http://cogpit.test")
     if (url.pathname === "/api/elicitation-answer") return answer()
     if (url.pathname !== "/api/agent-prompts") return json({ bySession: {} })
-    const bySession: Record<string, MissionControlElicitation[]> = {}
-    for (const prompt of url.search ? prompts.filtered : prompts.all) (bySession[prompt.sessionId] ??= []).push(prompt)
-    return json({ elicitationsBySession: bySession, dialogsBySession: {} })
+    const sessionId = url.searchParams.get("sessionId")
+    if (sessionId) return listing(prompts.all.filter((prompt) => prompt.sessionId === sessionId))
+    return listing(url.searchParams.has("filter") ? prompts.filtered : prompts.all)
   })
   vi.stubGlobal("fetch", fetchMock)
 })
@@ -136,6 +142,52 @@ describe("what the open session waits on", () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     await user.click(screen.getAllByRole("button", { name: "Send" })[0])
     await waitFor(() => expect(screen.queryByText("Request r1")).not.toBeInTheDocument())
+
+    const own = fetchMock.mock.calls.map(([input]) => String(input)).filter((url) => url.startsWith("/api/agent-prompts") && !url.includes("filter="))
+    expect(new Set(own)).toEqual(new Set(["/api/agent-prompts?sessionId=s1"]))
+  })
+
+  describe("with a filter, when reads overtake each other", () => {
+    /** The open session's reads, each answered when the test says so. */
+    let reads: Array<(listed: readonly MissionControlElicitation[]) => void>
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      installStubListFilter("mine")
+      reads = []
+      const respond = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input, init) => String(input).startsWith("/api/agent-prompts?sessionId=")
+        ? new Promise((resolve) => reads.push((listed) => resolve(listing(listed))))
+        : respond(input, init))
+    })
+
+    it("keeps what the newest said", async () => {
+      renderPrompts()
+      await waitFor(() => expect(reads).toHaveLength(1))
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      expect(reads).toHaveLength(2)
+
+      await act(async () => reads[1]([request("r2", 2)]))
+      await act(async () => reads[0]([request("r1", 1)]))
+
+      expect(screen.getByText("Request r2")).toBeInTheDocument()
+      expect(screen.queryByText("Request r1")).not.toBeInTheDocument()
+    })
+
+    it("never brings an answered request back", async () => {
+      renderPrompts()
+      await waitFor(() => expect(reads).toHaveLength(1))
+      await act(async () => reads[0]([request("r1", 1)]))
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      expect(reads).toHaveLength(2)
+
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await user.click(screen.getByRole("button", { name: "Send" }))
+      await waitFor(() => expect(screen.queryByText("Request r1")).not.toBeInTheDocument())
+      await act(async () => reads[1]([request("r1", 1)]))
+
+      expect(screen.queryByText("Request r1")).not.toBeInTheDocument()
+    })
   })
 
   it("reads nothing more while the list is unfiltered", async () => {

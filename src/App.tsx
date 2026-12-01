@@ -1222,6 +1222,7 @@ export default function App() {
 
   const previewChatInputNode = (
     <div className={cn("shrink-0", isMobile && "bg-background")}>
+      <SessionElicitations sessionId={sessionId} canAnswer />
       <ChatInput
         ref={chatInputRef}
         allowImages={imageInputAvailable}

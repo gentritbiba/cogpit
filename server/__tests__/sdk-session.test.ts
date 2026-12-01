@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { hasOutdatedConnections } from "../agents/launchConnections"
 import type { AgentConnections } from "../edition"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -181,10 +182,15 @@ vi.mock("../edition", async (importOriginal) => ({
 }))
 // claudeRuntime.start refuses to spawn without a Claude binary on this machine,
 // and CI runners do not all have one; the worktree tests below supply one.
+const delivery = vi.hoisted(() => ({ onCommandLine: false }))
 const claudeBinary = vi.hoisted(() => ({ path: undefined as string | undefined }))
 vi.mock("../agents/claudeExecutable", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/claudeExecutable")>()
-  return { ...actual, claudeCliPath: () => claudeBinary.path ?? actual.claudeCliPath() }
+  return {
+    ...actual,
+    claudeCliPath: () => claudeBinary.path ?? actual.claudeCliPath(),
+    claudeLaunchOptions: () => ({ ...actual.claudeLaunchOptions(), mcpServersDelivery: delivery.onCommandLine ? "argv" : "initialize" }),
+  }
 })
 
 // subagentWatcher pulls in fs — stub it out
@@ -2544,27 +2550,57 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     releaseQueryAfterMessages?.()
   })
 
-  it("gives the process the edition's connections beside the picked servers, and the new ones once they change", async () => {
-    const server = (name: string) => ({ name, url: `http://127.0.0.1:1/${name}`, headers: { Authorization: "Bearer launch" } })
-    const launched = (name: string) => ({ type: "http", url: `http://127.0.0.1:1/${name}`, headers: { Authorization: "Bearer launch" }, timeout: 900_000 })
-    const given = { servers: [server("mail")], hostAccounts: false, hostServers: false, revision: "one", bind: () => {} }
-    connections.forAgent = () => given
-    try {
-      const { sdk } = await liveSession("connections", [INIT], { mcpConfig: JSON.stringify({ mail: { command: "host" }, a: { command: "a" } }) })
-      expect(captured[0].options).toMatchObject({ mcpServers: { a: { command: "a" }, mail: launched("mail") }, strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } })
-
-      sdk.sendSDKMessage("connections", "same")
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(setMcpServersSpy!.mock.calls).toEqual([])
-
-      connections.forAgent = () => ({ ...given, servers: [server("mail"), server("tasks")], revision: "two" })
-      sdk.sendSDKMessage("connections", "changed")
-      await waitUntil(() => setMcpServersSpy!.mock.calls.length === 2)
-      expect(setMcpServersSpy!.mock.calls[1]).toEqual([{ a: { command: "a" }, mail: launched("mail"), tasks: launched("tasks") }])
-    } finally {
+  describe("the edition's connections", () => {
+    const given = { servers: [{ name: "mail", url: "http://127.0.0.1:1/mail" }], bearer: "launch", hostAccounts: true, hostServers: true, revision: "one", bind: () => {} }
+    const picked = { mail: { command: "host" }, a: { command: "a" } }
+    const launched = { type: "http", url: "http://127.0.0.1:1/mail", headers: { Authorization: "Bearer launch" }, timeout: 900_000 }
+    afterEach(() => {
       connections.forAgent = () => null
+      delivery.onCommandLine = false
       releaseQueryAfterMessages?.()
-    }
+    })
+
+    it("stand beside the picked servers, and win a shared name", async () => {
+      connections.forAgent = () => given
+      await liveSession("connections", [INIT], { mcpConfig: JSON.stringify(picked) })
+      expect(captured[0].options.mcpServers).toEqual({ a: { command: "a" }, mail: launched })
+      expect(captured[0].options).not.toHaveProperty("strictMcpConfig")
+      expect(captured[0].options.settings).not.toHaveProperty("disableClaudeAiConnectors")
+      expect(captured[0].options.env).not.toHaveProperty("COGPIT_CONNECTIONS_BEARER")
+    })
+
+    it("replace the picked servers, the host's and its accounts in a session that may not have them", async () => {
+      connections.forAgent = () => ({ ...given, hostAccounts: false, hostServers: false })
+      const { sdk } = await liveSession("limited", [INIT], { mcpConfig: JSON.stringify(picked) })
+      expect(captured[0].options).toMatchObject({ mcpServers: { mail: launched }, strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } })
+      expect(captured[0].options.mcpServers).not.toHaveProperty("a")
+      await sdk.updateSDKSession("limited", { mcpConfig: JSON.stringify({ a: { command: "a" } }) })
+      expect(setMcpServersSpy!.mock.calls.at(-1)).toEqual([{ mail: launched }])
+    })
+
+    it("never put their bearer on a command line", async () => {
+      connections.forAgent = () => given
+      delivery.onCommandLine = true
+      await liveSession("argv", [INIT])
+      expect(JSON.stringify(captured[0].options.mcpServers)).not.toContain("launch")
+      expect(captured[0].options.mcpServers).toMatchObject({ mail: { headers: { Authorization: "Bearer ${COGPIT_CONNECTIONS_BEARER}" } } })
+      expect(captured[0].options.env).toMatchObject({ COGPIT_CONNECTIONS_BEARER: "launch" })
+    })
+
+    it("are out of date once they change, while nothing is at work", async () => {
+      connections.forAgent = () => given
+      const { sdk, state } = await liveSession("outdated", [INIT])
+      expect(sdk.isSDKQueryLive(state)).toBe(true)
+      state.running = false
+      expect(hasOutdatedConnections(state)).toBe(false)
+      connections.forAgent = () => ({ ...given, revision: "two" })
+      expect(hasOutdatedConnections(state)).toBe(true)
+      state.backgroundAgents = new Set(["task"])
+      expect(hasOutdatedConnections(state)).toBe(false)
+      state.backgroundAgents = new Set()
+      state.running = true
+      expect(hasOutdatedConnections(state)).toBe(false)
+    })
   })
 
   it("chooses how MCP servers reach the CLI", async () => {

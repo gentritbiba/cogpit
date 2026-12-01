@@ -152,8 +152,7 @@ export function buildCodexUserInput(
 
 // A loaded thread keeps the MCP servers it was loaded with, so the revision of
 // each thread's connections is remembered to reload it once they change.
-const NO_CONNECTIONS = ""
-const loadedConnections = new Map<string, string>()
+const loadedConnections = new Map<string, string | null>()
 
 async function threadSettings(client: CodexExecutionClient, options: CodexExecutionOptions, connections: AgentConnections | null, sessionId?: string): Promise<JsonObject> {
   const settings: JsonObject = { cwd: options.cwd }
@@ -250,7 +249,7 @@ export async function startCodexExecution(
   const connections = connectionsForAgent("codex", null)
   const response = await client.startThread(await threadSettings(client, options, connections))
   connections?.bind(response.thread.id)
-  loadedConnections.set(response.thread.id, connections?.revision ?? NO_CONNECTIONS)
+  loadedConnections.set(response.thread.id, connections?.revision ?? null)
   onThreadStarted?.(response.thread.id)
   await options.beforeFirstTurn?.({ sessionId: response.thread.id, cwd: typeof response.thread.cwd === "string" ? response.thread.cwd : options.cwd })
   const turn = await client.startTurn({
@@ -280,8 +279,8 @@ export async function continueCodexExecution(
   if (options.onlyWhileRunning) return { action: "busy", threadId }
 
   const connections = connectionsForAgent("codex", threadId)
-  const revision = connections?.revision ?? NO_CONNECTIONS
-  const connectionsChanged = (loadedConnections.get(threadId) ?? revision) !== revision
+  const revision = connections?.revision ?? null
+  const connectionsChanged = loadedConnections.has(threadId) && loadedConnections.get(threadId) !== revision
   if (options.reloadContextWindow || connectionsChanged) {
     await client.call("thread/unsubscribe", { threadId })
   }

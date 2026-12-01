@@ -49,10 +49,10 @@ describe("host prompts", () => {
     await expect(raiseHostPrompt(prompt, controller.signal)).resolves.toEqual({ action: "cancel" })
   })
 
-  it("lets anyone who reaches the session answer a prompt that names nobody", async () => {
-    const answered = raiseHostPrompt({ ...prompt, answerableBy: undefined }, new AbortController().signal)
-    const { requestId } = listHostPrompts(someoneElse)[0]
-    expect(answerHostPrompt(someoneElse, "session", requestId, { action: "accept", content: { ok: true } })).toBe(true)
+  it("carries a form's values", async () => {
+    const answered = raiseHostPrompt(prompt, new AbortController().signal)
+    const { requestId } = listHostPrompts(jamie)[0]
+    expect(answerHostPrompt(jamie, "session", requestId, { action: "accept", content: { ok: true } })).toBe(true)
     await expect(answered).resolves.toEqual({ action: "accept", content: { ok: true } })
   })
 })

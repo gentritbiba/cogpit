@@ -1,3 +1,4 @@
+import { useId } from "react"
 import { ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -18,7 +19,8 @@ export function soleChoice(fields: readonly MissionControlElicitationField[]): C
   return { ...field, options: field.options }
 }
 
-const DENIAL = /^(?:deny|denied|decline|no(?![a-z]))/i
+/** An answer that refuses the request itself, so declining it would say the same; a plain "no" only answers it. */
+const DENIAL = /^(?:deny|denied|decline)/i
 
 interface ElicitationChoiceProps {
   field: ChoiceField
@@ -28,16 +30,17 @@ interface ElicitationChoiceProps {
   onDecline: () => void
 }
 
-/** One answer per button: the first is the suggested one, and whatever says no stays apart. */
+/** One answer per button: the first is the suggested one, and refusing the request stays apart. */
 export function ElicitationChoice({ field, declineLabel, disabled, onChoose, onDecline }: ElicitationChoiceProps) {
+  const labelId = useId()
   const denials = field.options.filter((option) => DENIAL.test(option.value))
   const [first, ...others] = field.options.filter((option) => !DENIAL.test(option.value))
 
   return (
     <div className="mt-3 flex flex-col gap-2">
-      {field.label !== field.name && <p className="text-sm font-medium text-foreground">{field.label}</p>}
+      <p id={labelId} className="text-sm font-medium text-foreground">{field.label}</p>
       {field.description && <p className="text-xs text-muted-foreground">{field.description}</p>}
-      <div role="group" aria-label={field.label} className="flex flex-wrap items-center gap-2">
+      <div role="group" aria-labelledby={labelId} className="flex flex-wrap items-center gap-2">
         {first && (
           <div className="flex items-center">
             <Button

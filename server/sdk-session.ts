@@ -32,7 +32,7 @@ import type { UserQuestionAnswers } from "./agents/runtimeTypes"
 import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from "./browser/agentContext"
 import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
-import { connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
+import { connectionEnv, connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
 import type { AgentConnections } from "./edition"
 import * as streamBus from "./lib/streamBus"
 import { sessionConfigKey, updateSessionConfig } from "./lib/sessionConfigStore"
@@ -153,7 +153,7 @@ export interface SDKSessionState {
    * when a later call leaves it out.
    */
   launchMcpServers: Record<string, McpServerConfig> | null
-  /** The edition's connections the process was last given. */
+  /** The edition's connections the process was launched with; it keeps them until it ends. */
   connections: AgentConnections | null
   allowedTools: string[]
   disallowedTools: string[]
@@ -479,7 +479,8 @@ function buildQueryOptions(state: SDKSessionState, opts: {
 
   state.connections = connectionsOf(state.sessionId)
   const limits = hostLimits(state.connections)
-  const mcpServers = withConnections(parseMcpServers(opts.mcpConfig), state.connections)
+  const onCommandLine = queryOpts.mcpServersDelivery !== "initialize"
+  const mcpServers = withConnections(parseMcpServers(opts.mcpConfig), state.connections, onCommandLine)
   if (Object.keys(mcpServers).length > 0) queryOpts.mcpServers = mcpServers
   Object.assign(queryOpts, limits.options)
 
@@ -494,7 +495,7 @@ function buildQueryOptions(state: SDKSessionState, opts: {
     ...limits.settings,
   }
 
-  queryOpts.env = cogpitAgentEnv({ ...process.env }, state.sessionId)
+  queryOpts.env = { ...cogpitAgentEnv({ ...process.env }, state.sessionId), ...connectionEnv(state.connections, onCommandLine) }
   delete queryOpts.env.CLAUDECODE
   queryOpts.systemPrompt = appendToSystemPrompt(queryOpts.systemPrompt, MEDIA_CONTEXT_APPEND)
 
@@ -1225,11 +1226,11 @@ async function pushSessionUpdates(
     applied.push(...Object.keys(flagSettings))
   }
 
-  const connections = connectionsOf(state.sessionId)
-  if (changes.mcpConfigChanged || connections?.revision !== state.connections?.revision) {
+  if (changes.mcpConfigChanged) {
     try {
       if (state.mcpConfig) JSON.parse(state.mcpConfig)
-      const servers = withConnections(parseMcpServers(state.mcpConfig), connections)
+      // Sent over the process's own stdin, whichever way it got its first ones.
+      const servers = withConnections(parseMcpServers(state.mcpConfig), state.connections, false)
       // A server from the launch option disconnects only once a call has
       // named it, so the first change hands those over before it applies.
       if (state.launchMcpServers) {
@@ -1237,8 +1238,7 @@ async function pushSessionUpdates(
         state.launchMcpServers = null
       }
       await queryHandle.setMcpServers(servers)
-      state.connections = connections
-      if (changes.mcpConfigChanged) applied.push("mcpConfig")
+      applied.push("mcpConfig")
     } catch {
       // Invalid or provider-managed MCP configuration remains staged for the
       // next query, where the normal SDK option validation will report it.

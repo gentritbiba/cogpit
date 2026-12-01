@@ -393,12 +393,13 @@ export interface AgentConnectionServer {
   /** `[a-z0-9-]+`, unique among the servers. */
   name: string
   url: string
-  headers: Readonly<Record<string, string>>
 }
 
 /** What an agent gets as it starts or resumes, beside what the host set up for it. */
 export interface AgentConnections {
   servers: readonly AgentConnectionServer[]
+  /** What the servers authenticate the agent by, as a bearer. A secret: it never goes on a command line. */
+  bearer: string
   /** Whether it keeps the accounts connected inside its own subscription. */
   hostAccounts: boolean
   /** Whether it keeps the MCP servers set up on the host or in the project. */

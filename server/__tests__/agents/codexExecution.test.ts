@@ -15,7 +15,7 @@ beforeEach(() => {
 })
 
 function connections(revision: string) {
-  return { servers: [], hostAccounts: true, hostServers: true, revision, bind: vi.fn<AgentConnections["bind"]>() }
+  return { servers: [], bearer: "launch", hostAccounts: true, hostServers: true, revision, bind: vi.fn<AgentConnections["bind"]>() }
 }
 import {
   buildCodexAccessSettings,
@@ -311,6 +311,10 @@ describe("Codex execution mappings", () => {
     edition.connectionsForAgent.mockReturnValue(null)
     await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "None" })
     expect(runtime.call).toHaveBeenCalledTimes(2)
+
+    edition.connectionsForAgent.mockReturnValue(connections(""))
+    await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "A revision that reads as none" })
+    expect(runtime.call).toHaveBeenCalledTimes(3)
   })
 
   it("steers an active turn discovered while resuming", async () => {

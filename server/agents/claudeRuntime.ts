@@ -35,6 +35,7 @@ import {
   stopSDKSession,
   type SDKSessionState,
 } from "../sdk-session"
+import { hasOutdatedConnections } from "./launchConnections"
 import { findJsonlPath } from "../sessionPaths"
 import { resolveSessionCwd } from "./sessionCwd"
 import { withTimeout } from "./timeout"
@@ -104,6 +105,20 @@ function sdkResumeOptions(req: SendRequest) {
     fastMode: req.fastMode,
     ultracode: req.ultracode,
     mcpConfig: req.mcpConfig,
+  }
+}
+
+/** A process replaced between turns goes on with what it ran on, where the send names nothing else. */
+function keepingSettings(state: SDKSessionState, named: ReturnType<typeof sdkResumeOptions>): ReturnType<typeof sdkResumeOptions> {
+  return {
+    permissionMode: named.permissionMode ?? state.permissionMode,
+    allowedTools: named.allowedTools ?? state.allowedTools,
+    disallowedTools: named.disallowedTools ?? state.disallowedTools,
+    model: named.model || state.model,
+    effort: named.effort || state.effort,
+    fastMode: named.fastMode ?? state.fastMode,
+    ultracode: named.ultracode ?? state.ultracode,
+    mcpConfig: named.mcpConfig === undefined ? state.mcpConfig : named.mcpConfig,
   }
 }
 
@@ -281,7 +296,8 @@ export const claudeRuntime: AgentRuntime = {
     const live = sdkSessions.get(sessionId)
     if (live?.pluginSkillLoading) return { delivery: "busy" }
     if (req.onlyWhileRunning && (!isSDKQueryLive(live) || !live.running)) return { delivery: "busy" }
-    if (isSDKQueryLive(live)) {
+    const outdated = isSDKQueryLive(live) && hasOutdatedConnections(live) ? live : null
+    if (isSDKQueryLive(live) && !outdated) {
       // The query is alive: put the message on its input stream and let the
       // frontend watch the transcript. It joins the turn in progress, or opens
       // the next one when the query sits idle between turns. A turn result can
@@ -314,7 +330,7 @@ export const claudeRuntime: AgentRuntime = {
       cwd: await resolveSessionCwd(req.cwd, req.filePath),
       message: req.message ?? "",
       images: req.images,
-      ...sdkResumeOptions(req),
+      ...(outdated ? keepingSettings(outdated, sdkResumeOptions(req)) : sdkResumeOptions(req)),
     })
     watchSubagentsFor(state, req.filePath ?? null)
 
