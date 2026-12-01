@@ -24,7 +24,10 @@ vi.mock("../../agents/runtimes", () => ({
 }))
 
 import { listPendingInput, respondToPendingInput } from "../../agents/pendingInput"
+import type { IncomingMessage } from "node:http"
 import { AgentRuntimeError } from "../../agents/runtimeTypes"
+import { __resetEditionForTest, PERSONAL_EDITION } from "../../edition"
+import { installFakeEdition } from "../edition/fakeEdition"
 
 beforeEach(() => {
   mocks.approvals = [{
@@ -102,5 +105,31 @@ describe("respondToPendingInput", () => {
     mocks.respondToApproval.mockResolvedValue(false)
     await expect(respondToPendingInput("s", "perm-1", { decision: "allow" }))
       .rejects.toBeInstanceOf(AgentRuntimeError)
+  })
+})
+
+describe("what an answer reports", () => {
+  const req = {} as IncomingMessage
+
+  it("is once, as the kind of answer it was, whichever way it came", async () => {
+    const reportSessionEvent = vi.fn()
+    installFakeEdition({ activity: { ...PERSONAL_EDITION.activity, reportSessionEvent } })
+    try {
+      await respondToPendingInput("s", "perm-1", { decision: "allow" }, { req })
+      await respondToPendingInput("s", "q-1", { answers: ["Red"] }, { req })
+      await respondToPendingInput("s", "plan-1", { approved: false, feedback: "Smaller" }, { req })
+      expect(reportSessionEvent.mock.calls.map(([from, action, session, data]) => [from === req, action, session.sessionId, data])).toEqual([
+        [true, "session.permission", "s", { requestId: "perm-1", decision: "allow" }],
+        [true, "session.answer", "s", { requestId: "q-1", answers: ["Red"] }],
+        [true, "session.permission", "s", { requestId: "plan-1", approved: false, feedback: "Smaller" }],
+      ])
+
+      mocks.respondToApproval.mockResolvedValueOnce(false)
+      await expect(respondToPendingInput("s", "perm-1", { decision: "deny" }, { req })).rejects.toThrow("did not accept")
+      await respondToPendingInput("s", "perm-1", { decision: "deny" })
+      expect(reportSessionEvent).toHaveBeenCalledTimes(3)
+    } finally {
+      __resetEditionForTest()
+    }
   })
 })

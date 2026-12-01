@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { hasOutdatedConnections } from "../agents/launchConnections"
+import type { AgentConnections } from "../edition"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
@@ -173,12 +175,22 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => {
 
 const failureLog = vi.hoisted(() => ({ logAgentFailure: vi.fn() }))
 vi.mock("../agents/failureLog", () => failureLog)
+const connections = vi.hoisted(() => ({ forAgent: (): AgentConnections | null => null }))
+vi.mock("../edition", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../edition")>(),
+  connectionsForAgent: () => connections.forAgent(),
+}))
 // claudeRuntime.start refuses to spawn without a Claude binary on this machine,
 // and CI runners do not all have one; the worktree tests below supply one.
+const delivery = vi.hoisted(() => ({ onCommandLine: false }))
 const claudeBinary = vi.hoisted(() => ({ path: undefined as string | undefined }))
 vi.mock("../agents/claudeExecutable", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/claudeExecutable")>()
-  return { ...actual, claudeCliPath: () => claudeBinary.path ?? actual.claudeCliPath() }
+  return {
+    ...actual,
+    claudeCliPath: () => claudeBinary.path ?? actual.claudeCliPath(),
+    claudeLaunchOptions: () => ({ ...actual.claudeLaunchOptions(), mcpServersDelivery: delivery.onCommandLine ? "argv" : "initialize" }),
+  }
 })
 
 // subagentWatcher pulls in fs — stub it out
@@ -2536,6 +2548,59 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     await sdk.updateSDKSession("mcp-handoff", { mcpConfig: null })
     expect(setMcpServersSpy!.mock.calls).toEqual([[{}]])
     releaseQueryAfterMessages?.()
+  })
+
+  describe("the edition's connections", () => {
+    const given = { servers: [{ name: "mail", url: "http://127.0.0.1:1/mail" }], bearer: "launch", hostAccounts: true, hostServers: true, revision: "one", bind: () => {} }
+    const picked = { mail: { command: "host" }, a: { command: "a" } }
+    const launched = { type: "http", url: "http://127.0.0.1:1/mail", headers: { Authorization: "Bearer launch" }, timeout: 900_000 }
+    afterEach(() => {
+      connections.forAgent = () => null
+      delivery.onCommandLine = false
+      releaseQueryAfterMessages?.()
+    })
+
+    it("stand beside the picked servers, and win a shared name", async () => {
+      connections.forAgent = () => given
+      await liveSession("connections", [INIT], { mcpConfig: JSON.stringify(picked) })
+      expect(captured[0].options.mcpServers).toEqual({ a: { command: "a" }, mail: launched })
+      expect(captured[0].options).not.toHaveProperty("strictMcpConfig")
+      expect(captured[0].options.settings).not.toHaveProperty("disableClaudeAiConnectors")
+      expect(captured[0].options.env).not.toHaveProperty("COGPIT_CONNECTIONS_BEARER")
+    })
+
+    it("replace the picked servers, the host's and its accounts in a session that may not have them", async () => {
+      connections.forAgent = () => ({ ...given, hostAccounts: false, hostServers: false })
+      const { sdk } = await liveSession("limited", [INIT], { mcpConfig: JSON.stringify(picked) })
+      expect(captured[0].options).toMatchObject({ mcpServers: { mail: launched }, strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } })
+      expect(captured[0].options.mcpServers).not.toHaveProperty("a")
+      await sdk.updateSDKSession("limited", { mcpConfig: JSON.stringify({ a: { command: "a" } }) })
+      expect(setMcpServersSpy!.mock.calls.at(-1)).toEqual([{ mail: launched }])
+    })
+
+    it("never put their bearer on a command line", async () => {
+      connections.forAgent = () => given
+      delivery.onCommandLine = true
+      await liveSession("argv", [INIT])
+      expect(JSON.stringify(captured[0].options.mcpServers)).not.toContain("launch")
+      expect(captured[0].options.mcpServers).toMatchObject({ mail: { headers: { Authorization: "Bearer ${COGPIT_CONNECTIONS_BEARER}" } } })
+      expect(captured[0].options.env).toMatchObject({ COGPIT_CONNECTIONS_BEARER: "launch" })
+    })
+
+    it("are out of date once they change, while nothing is at work", async () => {
+      connections.forAgent = () => given
+      const { sdk, state } = await liveSession("outdated", [INIT])
+      expect(sdk.isSDKQueryLive(state)).toBe(true)
+      state.running = false
+      expect(hasOutdatedConnections(state)).toBe(false)
+      connections.forAgent = () => ({ ...given, revision: "two" })
+      expect(hasOutdatedConnections(state)).toBe(true)
+      state.backgroundTasks = 1
+      expect(hasOutdatedConnections(state)).toBe(false)
+      state.backgroundTasks = 0
+      state.running = true
+      expect(hasOutdatedConnections(state)).toBe(false)
+    })
   })
 
   it("chooses how MCP servers reach the CLI", async () => {

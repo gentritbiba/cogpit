@@ -31,6 +31,8 @@ export interface AgentCapabilities {
   readonly worktrees: boolean
   /** MCP server configuration can be passed at spawn time. */
   readonly mcp: boolean
+  /** Takes MCP servers of Cogpit's own, chosen per session. */
+  readonly connections: boolean
   /** `/slash` command discovery and expansion. */
   readonly slashCommands: boolean
   /** The Workflow tool writes run state Cogpit can read back. */
@@ -774,6 +776,7 @@ const claude: AgentDescriptor = {
   capabilities: {
     worktrees: true,
     mcp: true,
+    connections: true,
     slashCommands: true,
     workflows: true,
     agentTeams: true,
@@ -949,6 +952,7 @@ const codex: AgentDescriptor = {
   capabilities: {
     worktrees: true,
     mcp: false,
+    connections: true,
     slashCommands: false,
     workflows: false,
     agentTeams: false,
@@ -1094,6 +1098,7 @@ const copilot: AgentDescriptor = {
   capabilities: {
     worktrees: false,
     mcp: false,
+    connections: false,
     slashCommands: false,
     workflows: false,
     agentTeams: false,

@@ -1,4 +1,5 @@
 import { ContextWindowControl } from "./ContextWindowControl"
+import { EditionComposerControls } from "./EditionComposerControls"
 import type { ReactNode } from "react"
 import { GitBranch, RefreshCw, Settings2, X, Zap } from "lucide-react"
 import { cn, type ModelOption } from "@/lib/utils"
@@ -468,6 +469,13 @@ export function MobileChatInputSettings({
               mcpLoading={mcpLoading}
               onMcpAuth={onMcpAuth}
               changeAndApply={changeAndApply}
+            />
+
+            <EditionComposerControls
+              agentKind={agentKind}
+              isNewSession={isNewSession}
+              mobile
+              onLeave={() => onOpenChange(false)}
             />
 
             {mobileExtra && (

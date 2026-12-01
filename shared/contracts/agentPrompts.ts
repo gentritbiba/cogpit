@@ -44,6 +44,17 @@ export interface MissionControlElicitation {
   askedAt: number
   /** Empty for `url` mode and for a bare confirm with no schema. */
   fields: MissionControlElicitationField[]
+  /** What the accept and decline buttons say instead of their defaults. */
+  acceptLabel?: string
+  declineLabel?: string
+  /** Opening the link is not the answer: the prompt stays until whoever raised it settles it. */
+  staysOpen?: boolean
+  /** One of the choices is the refusal, so no separate one is offered. */
+  choicesIncludeDecline?: boolean
+  /** `message` is Markdown. */
+  markdown?: boolean
+  /** Who may answer, when the caller may not: the prompt shows without its controls. */
+  waitingFor?: string
 }
 
 /** Values an accepted elicitation may carry back, per the MCP ElicitResult schema. */

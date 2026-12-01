@@ -32,6 +32,8 @@ import type { UserQuestionAnswers } from "./agents/runtimeTypes"
 import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from "./browser/agentContext"
 import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
+import { connectionEnv, connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
+import type { AgentConnections } from "./edition"
 import * as streamBus from "./lib/streamBus"
 import { sessionConfigKey, updateSessionConfig } from "./lib/sessionConfigStore"
 import { projectElicitationSchema } from "./lib/elicitationSchema"
@@ -123,6 +125,8 @@ export interface SDKSessionState {
    * is replaced, never patched, and starts empty with each process.
    */
   backgroundAgents: ReadonlySet<string>
+  /** How many background tasks of any kind the process holds: agents, commands, MCP calls. They end with it. */
+  backgroundTasks: number
   abort: AbortController | null
   /** The live SDK Query handle. It stays alive across turn results while its input queue is open. */
   activeQuery: Query | null
@@ -151,6 +155,8 @@ export interface SDKSessionState {
    * when a later call leaves it out.
    */
   launchMcpServers: Record<string, McpServerConfig> | null
+  /** The edition's connections the process was launched with; it keeps them until it ends. */
+  connections: AgentConnections | null
   allowedTools: string[]
   disallowedTools: string[]
   model?: string
@@ -473,8 +479,12 @@ function buildQueryOptions(state: SDKSessionState, opts: {
   if (opts.worktreeName) extraArgs.worktree = opts.worktreeName
   if (Object.keys(extraArgs).length > 0) queryOpts.extraArgs = extraArgs
 
-  const mcpServers = parseMcpServers(opts.mcpConfig)
-  if (mcpServers) queryOpts.mcpServers = mcpServers
+  state.connections = connectionsOf(state.sessionId)
+  const limits = hostLimits(state.connections)
+  const onCommandLine = queryOpts.mcpServersDelivery !== "initialize"
+  const mcpServers = withConnections(parseMcpServers(opts.mcpConfig), state.connections, onCommandLine)
+  if (Object.keys(mcpServers).length > 0) queryOpts.mcpServers = mcpServers
+  Object.assign(queryOpts, limits.options)
 
   // The `settings` layer (the --settings equivalent) outranks the user's own
   // settings. A full session refuses every message, including the ones agents
@@ -484,9 +494,10 @@ function buildQueryOptions(state: SDKSessionState, opts: {
     autoCompactEnabled: true,
     ...(state.ultracode ? { ultracode: true, enableWorkflows: true } : {}),
     ...(state.fastMode ? { fastMode: true } : {}),
+    ...limits.settings,
   }
 
-  queryOpts.env = cogpitAgentEnv({ ...process.env }, state.sessionId)
+  queryOpts.env = { ...cogpitAgentEnv({ ...process.env }, state.sessionId), ...connectionEnv(state.connections, onCommandLine) }
   delete queryOpts.env.CLAUDECODE
   queryOpts.systemPrompt = appendToSystemPrompt(queryOpts.systemPrompt, MEDIA_CONTEXT_APPEND)
 
@@ -656,6 +667,7 @@ function processSDKEvent(state: SDKSessionState, msg: SDKMessage): void {
   }
 
   if (msg.type === "system" && msg.subtype === "background_tasks_changed") {
+    state.backgroundTasks = msg.tasks.filter((task) => !task.ambient).length
     state.backgroundAgents = new Set(
       msg.tasks
         .filter((task) => !task.ambient && BACKGROUND_AGENT_TASK_TYPES.has(task.task_type))
@@ -817,6 +829,7 @@ function runQuery(state: SDKSessionState, prompt: string, opts: {
   state.abort = preparation ?? new AbortController()
   state.running = true
   state.backgroundAgents = NO_BACKGROUND_AGENTS
+  state.backgroundTasks = 0
   state.stderr = ""
 
   state.capabilities = NO_CAPABILITIES
@@ -905,6 +918,7 @@ function runQuery(state: SDKSessionState, prompt: string, opts: {
         state.subagentWatcher = null
         state.running = false
         state.backgroundAgents = NO_BACKGROUND_AGENTS
+        state.backgroundTasks = 0
         streamBus.clear(state.sessionId)
       }
       if (state.messageStream === messageStream) state.messageStream = null
@@ -1016,6 +1030,7 @@ function initSDKSessionState(opts: SDKSessionInitOpts): SDKSessionState {
     pendingUserDialogs: new Map(),
     running: false,
     backgroundAgents: NO_BACKGROUND_AGENTS,
+    backgroundTasks: 0,
     abort: null,
     activeQuery: null,
     messageStream: null,
@@ -1027,6 +1042,7 @@ function initSDKSessionState(opts: SDKSessionInitOpts): SDKSessionState {
     permissionMode: opts.permissionMode || (canSkipPermissions() ? "bypassPermissions" : "default"),
     capabilities: NO_CAPABILITIES,
     launchMcpServers: null,
+    connections: null,
     allowedTools: opts.allowedTools ? [...opts.allowedTools] : [],
     disallowedTools: opts.disallowedTools ? [...opts.disallowedTools] : [],
     model: opts.model,
@@ -1218,9 +1234,9 @@ async function pushSessionUpdates(
 
   if (changes.mcpConfigChanged) {
     try {
-      const servers = state.mcpConfig
-        ? JSON.parse(state.mcpConfig) as Record<string, McpServerConfig>
-        : {}
+      if (state.mcpConfig) JSON.parse(state.mcpConfig)
+      // Sent over the process's own stdin, whichever way it got its first ones.
+      const servers = withConnections(parseMcpServers(state.mcpConfig), state.connections, false)
       // A server from the launch option disconnects only once a call has
       // named it, so the first change hands those over before it applies.
       if (state.launchMcpServers) {
@@ -1740,6 +1756,7 @@ function teardownState(state: SDKSessionState): void {
   state.pluginSkillLoading = false
   state.running = false
   state.backgroundAgents = NO_BACKGROUND_AGENTS
+  state.backgroundTasks = 0
 }
 
 export function stopSDKSession(sessionId: string): boolean {

@@ -6,8 +6,9 @@ import {
   normalizeElicitationContent,
 } from "../sdk-session"
 import { answerElicitation, listPendingElicitations } from "../agents/elicitations"
+import { answerHostPrompt, listHostPrompts } from "../agents/hostPrompts"
 import { sendJson, type UseFn, withJsonBody } from "../http"
-import { runtimeForSession } from "../agents/runtimes"
+import { resolveSessionAgent, runtimeForSession } from "../agents/runtimes"
 import { authorizeSession, reportSessionEvent, type ActivityData } from "../edition"
 import type {
   ElicitationAction,
@@ -41,9 +42,9 @@ function promptTarget(res: ServerResponse, body: { sessionId?: unknown; requestI
 }
 
 /**
- * Answer a prompt blocking a live session once the caller may interact with
- * it, and report the answer. `resolve` reports whether the prompt was still
- * waiting.
+ * Answer a prompt blocking a session once the caller may interact with it, and
+ * report the answer. `resolve` reports whether the prompt was still waiting;
+ * one of the server's own (`resolveOwn`) waits whether or not an agent is live.
  */
 async function answerPrompt(
   req: IncomingMessage,
@@ -52,26 +53,28 @@ async function answerPrompt(
   resolve: (sessionId: string, requestId: string) => Promise<boolean>,
   notFound: string,
   answer: ActivityData,
+  resolveOwn: (sessionId: string, requestId: string) => boolean = () => false,
 ): Promise<void> {
   const authorized = await authorizeSession(req, res, { sessionId }, "interact")
   if (authorized === null) return
   const runtime = runtimeForSession(sessionId)
-  if (!runtime) {
-    sendJson(res, 404, { error: "Session not found or not live" })
-    return
-  }
-  let found: boolean
   try {
-    found = await resolve(sessionId, requestId)
+    if (!resolveOwn(sessionId, requestId)) {
+      if (!runtime) {
+        sendJson(res, 404, { error: "Session not found or not live" })
+        return
+      }
+      if (!await resolve(sessionId, requestId)) {
+        sendJson(res, 404, { error: notFound })
+        return
+      }
+    }
   } catch (error) {
     sendAgentError(res, error, "Failed to answer the prompt")
     return
   }
-  if (!found) {
-    sendJson(res, 404, { error: notFound })
-    return
-  }
-  reportSessionEvent(req, "session.answer", { sessionId: authorized.sessionId, agent: runtime.kind }, { requestId, ...answer })
+  const agent = runtime?.kind ?? (await resolveSessionAgent(sessionId)).kind
+  reportSessionEvent(req, "session.answer", { sessionId: authorized.sessionId, agent }, { requestId, ...answer })
   sendJson(res, 200, { ok: true })
 }
 
@@ -79,7 +82,7 @@ export function registerAgentPromptRoutes(use: UseFn) {
   /**
    * GET /api/agent-prompts — everything blocking a session the caller may see
    * that is not a tool call: MCP elicitations and CLI user dialogs, grouped by
-   * session.
+   * session. `sessionId` narrows it to one.
    *
    * One endpoint for both because the dashboard polls them on the same tick,
    * and both are read from the live resolver maps rather than from transcripts:
@@ -91,9 +94,11 @@ export function registerAgentPromptRoutes(use: UseFn) {
       next()
       return
     }
+    const only = new URL(req.url || "/", "http://localhost").searchParams.get("sessionId")
+    const asked = (sessionId: string) => only === null || sessionId === only
     sendJson(res, 200, {
-      elicitationsBySession: await visibleBySession(req, listPendingElicitations()),
-      dialogsBySession: await visibleBySession(req, listAgentPromptSessionIds().flatMap((sessionId) => getSDKUserDialogs(sessionId))),
+      elicitationsBySession: await visibleBySession(req, [...listPendingElicitations(only), ...listHostPrompts(req, only)]),
+      dialogsBySession: await visibleBySession(req, listAgentPromptSessionIds().filter(asked).flatMap((sessionId) => getSDKUserDialogs(sessionId))),
     })
   })
 
@@ -140,6 +145,7 @@ export function registerAgentPromptRoutes(use: UseFn) {
         (sessionId, requestId) => answerElicitation(sessionId, requestId, answer),
         "Elicitation not found or already answered",
         answer,
+        (sessionId, requestId) => answerHostPrompt(req, sessionId, requestId, answer),
       )
     })
   })

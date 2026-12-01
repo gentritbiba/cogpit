@@ -10,6 +10,7 @@ import { sendSessionHidden } from "./refusals"
 import { allVisible, annotateAll } from "./visibleInOrder"
 import type {
   ActivitySessionRef,
+  AgentConnections,
   AuthEventData,
   AuthorizedSession,
   DataArgs,
@@ -238,6 +239,13 @@ export function reservesBrowserName(name: string): boolean {
 /** The display name of the account whose own browser profile `name` is. */
 export function browserAccountOf(name: string): string | null {
   return editionModule().browsers.accountOf(name)
+}
+
+// ── Agent connections ────────────────────────────────────────────────
+
+/** The MCP servers the edition gives an agent about to start or resume; null leaves it what the host set up. */
+export function connectionsForAgent(agent: AgentKind, sessionId: string | null): AgentConnections | null {
+  return editionModule().connections?.forAgent(agent, sessionId) ?? null
 }
 
 // ── Activity ─────────────────────────────────────────────────────────

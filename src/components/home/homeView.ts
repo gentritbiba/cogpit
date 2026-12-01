@@ -29,7 +29,7 @@ export interface HomePending {
   awaitingPlan: ReadonlySet<string>
 }
 
-/** Every request blocked on the user, the longest waiting first. */
+/** Every request blocked on the user, the longest waiting first; one only someone else may answer is not. */
 export function homeQueue(
   pending: HomePending,
   sessions: readonly ActiveSessionInfo[],
@@ -48,7 +48,9 @@ export function homeQueue(
     for (const request of requests) queue.push({ kind: "question", sessionId, since: request.askedAt, request })
   }
   for (const [sessionId, requests] of pending.elicitationsBySession) {
-    for (const request of requests) queue.push({ kind: "elicitation", sessionId, since: request.askedAt, request })
+    for (const request of requests) {
+      if (!request.waitingFor) queue.push({ kind: "elicitation", sessionId, since: request.askedAt, request })
+    }
   }
   for (const [sessionId, requests] of pending.dialogsBySession) {
     for (const request of requests) queue.push({ kind: "dialog", sessionId, since: request.askedAt, request })

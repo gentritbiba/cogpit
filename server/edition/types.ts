@@ -386,6 +386,36 @@ export interface EditionBrowsers {
   accountOf(name: string): string | null
 }
 
+// ── Agent connections ────────────────────────────────────────────────
+
+/** An MCP server of the edition's own that an agent reaches over HTTP on this host. */
+export interface AgentConnectionServer {
+  /** `[a-z0-9-]+`, unique among the servers. */
+  name: string
+  url: string
+}
+
+/** What an agent gets as it starts or resumes, beside what the host set up for it. */
+export interface AgentConnections {
+  servers: readonly AgentConnectionServer[]
+  /** What the servers authenticate the agent by, as a bearer. A secret: it never goes on a command line. */
+  bearer: string
+  /** Whether it keeps the accounts connected inside its own subscription. */
+  hostAccounts: boolean
+  /** Whether it keeps the MCP servers set up on the host or in the project. */
+  hostServers: boolean
+  /** Equal as long as an agent given these has nothing to be given anew. */
+  revision: string
+  /** Names the session of an agent that started before it had an id. Call it before the agent's first turn. */
+  bind(sessionId: string): void
+}
+
+/** An edition that gives agents MCP servers of its own, and decides which of the host's they keep. */
+export interface EditionConnections {
+  /** Null leaves the agent what the host set up. `sessionId` is null for a session without an id yet. */
+  forAgent(agent: AgentKind, sessionId: string | null): AgentConnections | null
+}
+
 // ── Unattended execution ─────────────────────────────────────────────
 
 /** What a caller asks to let run without them: these actions, on exactly this target. */
@@ -475,4 +505,6 @@ export interface EditionModule {
    * the edition cannot authorize unattended work.
    */
   readonly unattended?: EditionUnattended
+  /** Absent leaves every agent what the host set up. */
+  readonly connections?: EditionConnections
 }

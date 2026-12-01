@@ -16,6 +16,7 @@ import { TeamMembersBar } from "@/components/TeamMembersBar"
 import { ChatInput, type ChatInputHandle } from "@/components/ChatInput"
 import { GoalProvider, GoalSection, GoalTrigger } from "@/components/goal"
 import { DelegatedRequests } from "@/components/DelegatedRequests"
+import { SessionElicitations } from "@/components/pending-input/SessionElicitations"
 import { cn } from "@/lib/utils"
 import { ProcessPanel } from "@/components/ProcessPanel"
 import { OpenSessionBackgroundServers } from "@/components/stats/BackgroundServers"
@@ -1183,6 +1184,7 @@ export default function App() {
   const composer = (
     <div className={cn("shrink-0", isMobile && "bg-background")}>
       <DelegatedRequests sessionId={isReadOnlySession ? null : sessionId} />
+      <SessionElicitations sessionId={sessionId} canAnswer />
       <GoalSection />
       <ChatInput
         ref={chatInputRef}
@@ -1220,6 +1222,7 @@ export default function App() {
 
   const previewChatInputNode = (
     <div className={cn("shrink-0", isMobile && "bg-background")}>
+      <SessionElicitations sessionId={sessionId} canAnswer />
       <ChatInput
         ref={chatInputRef}
         allowImages={imageInputAvailable}

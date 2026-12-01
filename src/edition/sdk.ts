@@ -19,10 +19,18 @@ export { publishListsStale, publishSessionAccess, sessionAccessTicket } from "@/
 export { cn } from "@/lib/utils"
 export { can, getCurrentUser, subscribeCapabilities } from "@/lib/capabilities"
 export { useCan, useCapability } from "@/hooks/useCapability"
+export { useCopyWithFeedback } from "@/hooks/useCopyWithFeedback"
 export { useCurrentUser } from "@/hooks/useCurrentUser"
 export { useDevices } from "@/hooks/useDevices"
 export { useProjectNames } from "@/hooks/useProjectNames"
 export { useSessionControls } from "@/contexts/SessionContext"
+export {
+  CHIP_LABEL,
+  PickerChip,
+  PickerPanel,
+  PickerSectionLabel,
+  pickerSideFor,
+} from "@/components/ChatInput/settings/PickerShell"
 export { HeaderIconButton } from "@/components/header-shared"
 export { projectGroupKey } from "@/components/LiveSessions/sessionListView"
 export { useProjectList } from "@/components/ProjectSwitcherList"

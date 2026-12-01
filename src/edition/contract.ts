@@ -11,6 +11,7 @@ import type { LucideIcon } from "lucide-react"
 import type { AccountPublic, Capabilities, CogpitEdition } from "../../shared/contracts/identity"
 import type { ListedAccess } from "../../shared/contracts/sessionAccess"
 import type { CogpitNotification } from "../../shared/notifications"
+import type { AgentKind } from "../../shared/session/agent-descriptors"
 
 /** Identity as a slot may read it: at render time, for the active device. */
 export interface EditionIdentity {
@@ -74,6 +75,18 @@ export interface AccountControlProps {
   className?: string
 }
 
+/** Controls of the edition's own beside the composer's settings. */
+export interface ComposerControlsProps {
+  /** Null while no session has started yet. */
+  sessionId: string | null
+  agentKind: AgentKind
+  isNewSession: boolean
+  /** Opens one of the edition's main views by id. */
+  onOpenMainView(id: string): void
+  /** A section of the mobile settings sheet rather than a chip in the composer's row. */
+  mobile?: boolean
+}
+
 export interface EditionUi {
   SetupScreen?: ComponentType<SetupScreenProps>
   /** Under the sign-in form of a server with accounts. */
@@ -82,6 +95,8 @@ export interface EditionUi {
   AccountControl?: ComponentType<AccountControlProps>
   /** In the open session's header, beside core's own session actions; not for a sub-agent view. */
   SessionHeaderActions?: ComponentType<{ sessionId: string }>
+  /** In the composer's settings, for every session the caller can message and the next one to start. */
+  ComposerControls?: ComponentType<ComposerControlsProps>
   /** Beside a session in every session list; `access` is what the row carries, which an edition may extend. */
   SessionBadges?: ComponentType<{ access: ListedAccess | undefined }>
   /** Stands for "View only" under a session the user can read but not drive. */
