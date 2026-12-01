@@ -23,6 +23,7 @@ import { CodeModeComposer } from "./CodeModeComposer"
 import { codeModeAvailable, resumeInCodeMode, useCanRunCodeMode, useIsCodeModeSession } from "@/lib/agents/codeMode"
 import { useOptionalPty } from "@/contexts/PtyContext"
 import { isAgentCodeModeOnly } from "../../../shared/session/agentFailures"
+import { splitInstanceDirName } from "../../../shared/session/instances"
 import { capabilitiesFor, DEFAULT_AGENT_KIND, descriptorFor, type AgentKind } from "@/lib/agents"
 import { isAgentInstalled, useAgentAvailability } from "@/lib/agents/availability"
 import { signInTargetFor, startAgentSignIn } from "@/lib/agents/signIn"
@@ -144,7 +145,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, ChatInputProps>(functi
   const { sessionSource } = useSessionControls()
   const sessionId = useOpenSession((open) => open?.sessionId ?? null)
   const sessionCwd = useOpenSession((open) => open?.cwd)
-  const identity = JSON.stringify([sessionSource?.dirName ?? props.composerIdentity ?? props.agentKind ?? "", sessionId ?? "pending"])
+  const dirName = sessionSource?.dirName ?? props.composerIdentity ?? props.agentKind ?? ""
+  // Until a session starts, its draft belongs to the folder and account alone: switching provider keeps the text.
+  const owner = sessionId === null && props.projectCwd ? splitInstanceDirName(dirName).instanceId : dirName
+  const identity = JSON.stringify([owner, sessionId ?? "pending"])
   const composerKey = useDeviceScopedKey("composer-v1")
   const scope = JSON.stringify([composerKey, props.projectCwd ?? sessionCwd ?? "", identity])
   const terminals = useOptionalPty()?.sessions

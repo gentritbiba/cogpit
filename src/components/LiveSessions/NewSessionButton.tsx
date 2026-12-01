@@ -1,12 +1,14 @@
-import { Loader2, Plus } from "lucide-react"
+import { useState } from "react"
+import { ChevronDown, Loader2, Plus } from "lucide-react"
 
 import { ProjectSwitcherList, useProjectList } from "@/components/ProjectSwitcherList"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import type { AgentKind } from "@/lib/agents"
+import { fetchStartFolder } from "@/lib/folders"
 import { shortcutLabel } from "@/lib/keybindings"
 
-/** The project the sidebar is focused on, which New session starts in at once. */
+/** The project New session starts in at once. */
 export interface NewSessionProject {
   dirName: string
   cwd?: string
@@ -14,7 +16,7 @@ export interface NewSessionProject {
 }
 
 interface NewSessionButtonProps {
-  /** Null when the sidebar lists every project: the button then asks which one. */
+  /** Null while no project is known: the server's starting folder is used, or the picker asks. */
   project: NewSessionProject | null
   onNewSession: (dirName: string, cwd?: string) => void
   onNewFolder: (cwd: string) => void
@@ -25,17 +27,10 @@ interface NewSessionButtonProps {
   onPickerOpenChange: (open: boolean) => void
 }
 
-function NewIcon({ creatingSession }: { creatingSession?: boolean }) {
-  return creatingSession
-    ? <Loader2 data-icon="inline-start" className="animate-spin" />
-    : <Plus data-icon="inline-start" />
-}
-
 /**
- * The sidebar's New session control. Focused on a project, it starts there;
- * the list's options reach any other folder. Across every project it opens
- * the same project picker as the new-session shortcut, newest project first,
- * with the folder browser at its foot.
+ * The sidebar's New session control: one click starts in the project at hand,
+ * and the arrow beside it offers every other project, newest first, with the
+ * folder browser at its foot.
  */
 export function NewSessionButton({
   project,
@@ -47,47 +42,56 @@ export function NewSessionButton({
   onPickerOpenChange,
 }: NewSessionButtonProps) {
   const projects = useProjectList(pickerOpen)
+  const [finding, setFinding] = useState(false)
+  const busy = creatingSession || finding
 
-  if (project) {
-    const label = `New session in ${project.label}`
-    return (
+  async function start(): Promise<void> {
+    if (project) {
+      onNewSession(project.dirName, project.cwd)
+      return
+    }
+    setFinding(true)
+    const folder = await fetchStartFolder().catch(() => null).finally(() => setFinding(false))
+    if (folder) onNewFolder(folder)
+    else onPickerOpenChange(true)
+  }
+  const choose = (begin: () => void) => {
+    onPickerOpenChange(false)
+    begin()
+  }
+
+  return (
+    <div className="flex items-center gap-px">
       <Button
         type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="shrink-0"
-        disabled={creatingSession}
-        onClick={() => onNewSession(project.dirName, project.cwd)}
-        aria-label={label}
-        title={label}
+        variant="secondary"
+        size="sm"
+        className="min-w-0 flex-1 justify-start rounded-r-none"
+        disabled={busy}
+        onClick={() => void start()}
+        title={`${project ? `New session in ${project.label}` : "Start a new session"} (${shortcutLabel("newSession")})`}
       >
-        <NewIcon creatingSession={creatingSession} />
+        {busy ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Plus data-icon="inline-start" />}
+        New session
       </Button>
-    )
-  }
-
-  const choose = (start: () => void) => {
-    onPickerOpenChange(false)
-    start()
-  }
-  return (
-    <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
-      <PopoverTrigger
-        render={<Button type="button" variant="ghost" size="icon-sm" className="shrink-0" />}
-        disabled={creatingSession}
-        aria-label="New session"
-        title={`Start a new session (${shortcutLabel("newSession")})`}
-      >
-        <NewIcon creatingSession={creatingSession} />
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-96 max-w-[calc(100vw-2rem)] p-0">
-        <ProjectSwitcherList
-          projects={projects}
-          defaultAgentKind={defaultAgentKind}
-          onNewSession={(dirName, cwd) => choose(() => onNewSession(dirName, cwd))}
-          onNewFolder={(cwd) => choose(() => onNewFolder(cwd))}
-        />
-      </PopoverContent>
-    </Popover>
+      <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
+        <PopoverTrigger
+          render={<Button type="button" variant="secondary" size="icon-sm" className="shrink-0 rounded-l-none" />}
+          disabled={busy}
+          aria-label="New session in another folder"
+          title="New session in another folder"
+        >
+          <ChevronDown data-icon="icon" />
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-96 max-w-[calc(100vw-2rem)] p-0">
+          <ProjectSwitcherList
+            projects={projects}
+            defaultAgentKind={defaultAgentKind}
+            onNewSession={(dirName, cwd) => choose(() => onNewSession(dirName, cwd))}
+            onNewFolder={(cwd) => choose(() => onNewFolder(cwd))}
+          />
+        </PopoverContent>
+      </Popover>
+    </div>
   )
 }

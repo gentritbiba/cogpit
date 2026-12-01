@@ -9,6 +9,7 @@ import {
   authorizeHostWide,
   itemVisibilityFor,
   PERSONAL_EDITION,
+  startFolderFor,
   type VisibleSession,
 } from "../../edition"
 import { setRequestPrincipal } from "../../requestPrincipal"
@@ -43,6 +44,21 @@ describe("mayActHostWide", () => {
     markShareGuestRequest(guest, SESSION)
     expect(mayActHostWide(guest)).toBe(false)
     expect(mayActHostWide(request())).toBe(false)
+  })
+})
+
+describe("startFolderFor", () => {
+  it("leaves the choice to the caller in an edition without one", async () => {
+    await expect(startFolderFor(request())).resolves.toBeNull()
+  })
+
+  it("is the folder the edition names for the caller, or none", async () => {
+    const startFolder = vi.fn(async (req: IncomingMessage) => (req === mine ? "/projects/bob" : null))
+    const mine = request(MEMBER)
+    installFakeEdition({ startFolder })
+
+    await expect(startFolderFor(mine)).resolves.toBe("/projects/bob")
+    await expect(startFolderFor(request(ADMIN))).resolves.toBeNull()
   })
 })
 

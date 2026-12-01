@@ -9,6 +9,14 @@ export const EXAMPLE_TASKS: readonly string[] = [
   "Suggest three small improvements I could make first.",
 ]
 
+/** First requests for someone whose account is on a shared server, whatever their work is. */
+export const OFFICE_TASKS: readonly string[] = [
+  "What can you help me with?",
+  "Research a company's website and write a one-page summary.",
+  "Turn my notes into a clear email I can send.",
+  "Compare three competitors in a table.",
+]
+
 export function getStartedDismissed(): boolean {
   try {
     return localStorage.getItem(DISMISSED_KEY) === "1"

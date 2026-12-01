@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react"
 
 import type { AgentKind } from "../../../shared/session/agent-descriptors"
 import { deviceScopedKey } from "@/lib/device"
+import { AGENT_DISPLAY_ORDER } from "./presentation"
 import { fetchProviderUpdates, type ProviderUpdateInfo } from "@/lib/providerUpdates"
 
 /**
@@ -58,11 +59,12 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-const readSnapshot = () => snapshots.get(agentAvailabilityScope()) ?? null
-
 /** Every agent's entry on the active machine, or null until its first check answers. */
+export const readAgentAvailability = (): readonly ProviderUpdateInfo[] | null => snapshots.get(agentAvailabilityScope()) ?? null
+
+/** {@link readAgentAvailability}, followed. */
 export function useAgentAvailability(): readonly ProviderUpdateInfo[] | null {
-  const current = useSyncExternalStore(subscribe, readSnapshot, readSnapshot)
+  const current = useSyncExternalStore(subscribe, readAgentAvailability, readAgentAvailability)
   const scope = agentAvailabilityScope()
   useEffect(() => {
     if (!snapshots.has(scope)) void refreshAgentAvailability()
@@ -81,6 +83,40 @@ export function agentAvailability(
 /** False only when the server has answered and found nothing to run; unknown counts as installed. */
 export function isAgentInstalled(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
   return agentAvailability(snapshot, kind)?.installed ?? true
+}
+
+/**
+ * Whether a task can start with the agent: false only when the server has
+ * answered that nothing can run it, or that its account is signed out.
+ */
+export function isAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
+  return isAgentInstalled(snapshot, kind) && agentAvailability(snapshot, kind)?.signedIn !== false
+}
+
+/** The agents the server says are set up, in display order; none until it has answered. */
+export function setUpAgents(snapshot: readonly ProviderUpdateInfo[] | null): AgentKind[] {
+  return AGENT_DISPLAY_ORDER.filter((kind) => agentAvailability(snapshot, kind) && isAgentSetUp(snapshot, kind))
+}
+
+/** The first of `preferred` that is set up, else any agent that is, else the first of `preferred`. */
+export function chooseAgent(
+  snapshot: readonly ProviderUpdateInfo[] | null,
+  preferred: readonly [AgentKind, ...AgentKind[]],
+): AgentKind {
+  return preferred.find((kind) => isAgentSetUp(snapshot, kind)) ?? setUpAgents(snapshot)[0] ?? preferred[0]
+}
+
+const FIRST_ANSWER_TIMEOUT_MS = 4_000
+
+/** What the active machine can run, waiting a moment for its first answer; null when it has none to give. */
+export async function loadAgentAvailability(): Promise<readonly ProviderUpdateInfo[] | null> {
+  if (!readAgentAvailability()) {
+    await Promise.race([
+      refreshAgentAvailability(),
+      new Promise((resolve) => setTimeout(resolve, FIRST_ANSWER_TIMEOUT_MS)),
+    ])
+  }
+  return readAgentAvailability()
 }
 
 /** @internal test-only */

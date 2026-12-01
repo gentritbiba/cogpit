@@ -1,11 +1,12 @@
 import type { ButtonHTMLAttributes, ReactElement, ReactNode } from "react"
 import { cloneElement, isValidElement } from "react"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { NewSessionButton } from "../NewSessionButton"
 
 const mocks = vi.hoisted(() => ({
+  fetchStartFolder: vi.fn(),
   useProjectList: vi.fn((_enabled: boolean) => [] as unknown[]),
   pickerProps: null as null | {
     onNewSession: (dirName: string, cwd?: string) => void
@@ -33,6 +34,9 @@ vi.mock("@/components/ProjectSwitcherList", () => ({
   },
 }))
 
+vi.mock("@/lib/folders", () => ({ fetchStartFolder: mocks.fetchStartFolder }))
+
+beforeEach(() => { mocks.fetchStartFolder.mockReset().mockResolvedValue(null) })
 afterEach(() => {
   cleanup()
   mocks.pickerProps = null
@@ -53,84 +57,88 @@ function renderButton(overrides: Partial<Parameters<typeof NewSessionButton>[0]>
   return props
 }
 
-describe("NewSessionButton across every project", () => {
-  it("shows an icon-only New session button that opens the project picker", () => {
-    const props = renderButton()
+const newSession = () => screen.getByRole("button", { name: "New session" })
+const anotherFolder = () => screen.getByRole("button", { name: "New session in another folder" })
 
-    const button = screen.getByRole("button", { name: "New session" })
-    expect(button).toHaveTextContent("")
-    expect(button.querySelector("svg")).not.toBeNull()
-    expect(button.getAttribute("title")).toMatch(/^Start a new session \(.+\)$/)
-    expect(screen.getByTestId("project-list")).toBeInTheDocument()
-    expect(mocks.pickerProps?.defaultAgentKind).toBe("claude")
-    expect(props.onNewSession).not.toHaveBeenCalled()
-    expect(screen.queryByRole("button", { name: /another folder/ })).not.toBeInTheDocument()
-  })
-
-  it("loads the projects only while the picker is open", () => {
-    renderButton()
-    expect(mocks.useProjectList).toHaveBeenLastCalledWith(false)
-    cleanup()
-
-    renderButton({ pickerOpen: true })
-    expect(mocks.useProjectList).toHaveBeenLastCalledWith(true)
-    expect(screen.getByTestId("picker")).toHaveAttribute("data-open", "true")
-  })
-
-  it("closes the picker and starts in the chosen project", () => {
-    const props = renderButton({ pickerOpen: true })
-
-    mocks.pickerProps!.onNewSession("-work-app", "/work/app")
-
-    expect(props.onPickerOpenChange).toHaveBeenCalledWith(false)
-    expect(props.onNewSession).toHaveBeenCalledWith("-work-app", "/work/app")
-  })
-
-  it("closes the picker and starts in a chosen folder", () => {
-    const props = renderButton({ pickerOpen: true })
-
-    mocks.pickerProps!.onNewFolder("/work/new-thing")
-
-    expect(props.onPickerOpenChange).toHaveBeenCalledWith(false)
-    expect(props.onNewFolder).toHaveBeenCalledWith("/work/new-thing")
-  })
-
-  it("is disabled with a spinner while a session is being created", () => {
-    renderButton({ creatingSession: true })
-    const button = screen.getByRole("button", { name: "New session" })
-    expect(button).toBeDisabled()
-    expect(button.querySelector(".animate-spin")).not.toBeNull()
-  })
-})
-
-describe("NewSessionButton focused on a project", () => {
+describe("NewSessionButton", () => {
   const project = { dirName: "-work-app", cwd: "/work/app", label: "App" }
 
-  it("starts in the focused project in one click, from an icon named for the project", () => {
+  it("starts in the project at hand in one click, saying which and its shortcut", () => {
     const props = renderButton({ project })
 
-    const button = screen.getByRole("button", { name: "New session in App" })
-    expect(button).toHaveTextContent("")
-    expect(button.querySelector("svg")).not.toBeNull()
-    expect(button).toHaveAttribute("title", "New session in App")
-    fireEvent.click(button)
+    expect(newSession()).toHaveTextContent("New session")
+    expect(newSession().getAttribute("title")).toMatch(/^New session in App \(.+\)$/)
+    fireEvent.click(newSession())
 
-    expect(props.onNewSession).toHaveBeenCalledWith("-work-app", "/work/app")
-    expect(screen.queryByTestId("project-list")).not.toBeInTheDocument()
+    expect(props.onNewSession).toHaveBeenCalledExactlyOnceWith("-work-app", "/work/app")
+    expect(mocks.fetchStartFolder).not.toHaveBeenCalled()
+    expect(props.onPickerOpenChange).not.toHaveBeenCalled()
   })
 
-  it("leaves starting anywhere else to the list options", () => {
-    renderButton({ project })
+  it("starts in the server's folder while no project is known, busy until it answers", async () => {
+    let answer!: (path: string | null) => void
+    mocks.fetchStartFolder.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const props = renderButton()
+    expect(newSession().getAttribute("title")).toMatch(/^Start a new session \(.+\)$/)
 
-    expect(screen.getAllByRole("button")).toHaveLength(1)
-    expect(screen.queryByRole("button", { name: /another folder/ })).not.toBeInTheDocument()
+    fireEvent.click(newSession())
+    expect(newSession()).toBeDisabled()
+    expect(anotherFolder()).toBeDisabled()
+
+    await act(async () => answer("/home/amanda"))
+    expect(props.onNewFolder).toHaveBeenCalledExactlyOnceWith("/home/amanda")
+    expect(props.onPickerOpenChange).not.toHaveBeenCalled()
+    expect(newSession()).toBeEnabled()
+  })
+
+  it.each([
+    ["names none", () => mocks.fetchStartFolder.mockResolvedValue(null)],
+    ["cannot be asked", () => mocks.fetchStartFolder.mockRejectedValue(new Error("offline"))],
+  ])("asks for a folder where the server %s", async (_label, answer) => {
+    answer()
+    const props = renderButton()
+
+    await act(async () => { fireEvent.click(newSession()) })
+
+    expect(props.onPickerOpenChange).toHaveBeenCalledExactlyOnceWith(true)
+    expect(props.onNewFolder).not.toHaveBeenCalled()
   })
 
   it("is disabled with a spinner while a session is being created", () => {
     renderButton({ project, creatingSession: true })
 
-    const button = screen.getByRole("button", { name: "New session in App" })
-    expect(button).toBeDisabled()
-    expect(button.querySelector(".animate-spin")).not.toBeNull()
+    expect(newSession()).toBeDisabled()
+    expect(newSession().querySelector(".animate-spin")).not.toBeNull()
+    expect(anotherFolder()).toBeDisabled()
+  })
+
+  it("offers every other project beside it, loaded only while the picker is open", () => {
+    renderButton({ project })
+    expect(anotherFolder()).toBeEnabled()
+    expect(mocks.useProjectList).toHaveBeenLastCalledWith(false)
+    expect(mocks.pickerProps?.defaultAgentKind).toBe("claude")
+    cleanup()
+
+    renderButton({ project, pickerOpen: true })
+    expect(mocks.useProjectList).toHaveBeenLastCalledWith(true)
+    expect(screen.getByTestId("picker")).toHaveAttribute("data-open", "true")
+  })
+
+  it("closes the picker and starts in the chosen project", () => {
+    const props = renderButton({ project, pickerOpen: true })
+
+    mocks.pickerProps!.onNewSession("-work-other", "/work/other")
+
+    expect(props.onPickerOpenChange).toHaveBeenCalledWith(false)
+    expect(props.onNewSession).toHaveBeenCalledExactlyOnceWith("-work-other", "/work/other")
+  })
+
+  it("closes the picker and starts in a chosen folder", () => {
+    const props = renderButton({ project, pickerOpen: true })
+
+    mocks.pickerProps!.onNewFolder("/work/new-thing")
+
+    expect(props.onPickerOpenChange).toHaveBeenCalledWith(false)
+    expect(props.onNewFolder).toHaveBeenCalledWith("/work/new-thing")
   })
 })

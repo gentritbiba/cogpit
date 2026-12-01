@@ -1,24 +1,31 @@
 import type { ModelOption } from "@/lib/utils"
 import { shortenModel } from "@/lib/format"
 import { descriptorFor, type AgentKind } from "@/lib/agents"
-import { agentAvailability, isAgentInstalled, useAgentAvailability } from "@/lib/agents/availability"
+import { setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
 import { AGENT_OPTIONS } from "@/lib/agents/presentation"
 
 export { AGENT_OPTIONS }
 
 /**
- * The providers to offer, each marked with whether this server can run it. An
- * agent with no install page of its own (one Cogpit runs from a configured
- * executable) is offered only once the server can run it, or while selected.
+ * The providers to offer: the ones set up on this machine and the selected
+ * one. With none set up, the ones a person could install, so the composer can
+ * say how.
  */
 export function useProviderOptions(selected: AgentKind) {
-  const availability = useAgentAvailability()
+  const setUp = setUpAgents(useAgentAvailability())
+  return AGENT_OPTIONS.filter(({ value }) => value === selected
+    || (setUp.length > 0 ? setUp.includes(value) : descriptorFor(value).cli.install !== null))
+}
+
+/** {@link useProviderOptions} for a form that also picks an account: an agent with an account of its own is offered too. */
+export function useOfferedAgents(
+  selected: AgentKind,
+  accounts: ReadonlyArray<{ agent: AgentKind; retired?: boolean }>,
+): AgentKind[] {
+  const offered = useProviderOptions(selected).map((option) => option.value)
   return AGENT_OPTIONS
-    .filter((option) =>
-      option.value === selected
-      || descriptorFor(option.value).cli.install
-      || agentAvailability(availability, option.value)?.installed)
-    .map((option) => ({ ...option, installed: isAgentInstalled(availability, option.value) }))
+    .map((option) => option.value)
+    .filter((kind) => offered.includes(kind) || accounts.some((account) => account.agent === kind && !account.retired))
 }
 
 /**

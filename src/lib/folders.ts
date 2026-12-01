@@ -1,6 +1,6 @@
 import { authFetch, jsonFetch } from "@/lib/auth"
 import { readError } from "@/lib/httpJson"
-import type { CreatedFolder, FolderListing } from "../../shared/contracts/folders"
+import type { CreatedFolder, FolderListing, StartFolder } from "../../shared/contracts/folders"
 
 // ── Folder API (server/routes/folders.ts) ────────────────────────────────
 //
@@ -26,6 +26,13 @@ export async function createFolder(parent: string, name: string): Promise<string
   const res = await jsonFetch("/api/folders", { parent, name })
   if (!res.ok) throw await failure(res)
   return (await res.json() as CreatedFolder).path
+}
+
+/** The folder the server starts this person's work in, or null where it names none. */
+export async function fetchStartFolder(): Promise<string | null> {
+  const res = await authFetch("/api/folders/start", { method: "POST" })
+  if (!res.ok) return null
+  return (await res.json() as StartFolder).path
 }
 
 /**

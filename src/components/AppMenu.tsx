@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bug,
   ChartColumn,
+  Check,
   Globe,
   Keyboard,
   Puzzle,
@@ -12,6 +13,7 @@ import {
   Settings,
   Skull,
   SlidersHorizontal,
+  Sparkle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -31,6 +33,7 @@ import { useCapability } from "@/hooks/useCapability"
 import { useCogpitUpdate } from "@/hooks/useCogpitUpdate"
 import { useCan } from "@/hooks/useCapability"
 import { shortcutLabel } from "@/lib/keybindings"
+import { useSimpleView } from "@/lib/simpleView"
 import { copyToClipboard } from "@/lib/utils"
 import { DOCUMENTATION_URL, REPORT_ISSUE_URL } from "../../shared/helpLinks"
 
@@ -64,6 +67,7 @@ export function AppMenu({
   const canViewUsage = useCapability("viewUsage")
   const { update } = useCogpitUpdate()
   const [usageOpen, setUsageOpen] = useState(false)
+  const [simple, setSimple] = useSimpleView()
 
   function handleCopyNetworkUrl(): void {
     if (!networkUrl) return
@@ -108,16 +112,23 @@ export function AppMenu({
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
+            <DropdownMenuItem role="menuitemcheckbox" aria-checked={simple} onClick={() => setSimple(!simple)}>
+              <Sparkle />
+              Simple view
+              {simple && <Check className="ml-auto" />}
+            </DropdownMenuItem>
             {canViewUsage && (
               <DropdownMenuItem onClick={() => setUsageOpen(true)}>
                 <ChartColumn />
                 Usage &amp; cost…
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => onMonitorOpenChange(true)}>
-              <Activity />
-              Server monitor…
-            </DropdownMenuItem>
+            {!simple && (
+              <DropdownMenuItem onClick={() => onMonitorOpenChange(true)}>
+                <Activity />
+                Server monitor…
+              </DropdownMenuItem>
+            )}
             {networkUrl && (
               <DropdownMenuItem onClick={handleCopyNetworkUrl}>
                 <Globe className="text-success" />

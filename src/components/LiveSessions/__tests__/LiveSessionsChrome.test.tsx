@@ -109,7 +109,6 @@ function renderOptions(overrides: Partial<Parameters<typeof SessionListOptions>[
     onToggleGroupCrews: vi.fn(),
     onToggleShowArchived: vi.fn(),
     onRefresh: vi.fn(),
-    onNewInFolder: vi.fn(),
     ...overrides,
   }
   return { ...render(<SessionListOptions {...props} />), props }
@@ -130,7 +129,7 @@ describe("SessionListOptions", () => {
 
     expect(screen.getByRole("menuitemcheckbox", { name: /Group spawned sessions/ })).toBeInTheDocument()
     expect(screen.getByRole("menuitemcheckbox", { name: /Show archived/ })).toBeInTheDocument()
-    expect(screen.getByRole("menuitem", { name: "New session in another folder…" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: /another folder/ })).not.toBeInTheDocument()
     expect(screen.getByRole("menuitem", { name: "Refresh sessions" })).toBeInTheDocument()
   })
 
@@ -164,16 +163,6 @@ describe("SessionListOptions", () => {
     expect(hidden).not.toHaveTextContent("3")
   })
 
-  it("starts a session in another folder and closes the menu", async () => {
-    const { props } = renderOptions()
-    openOptions()
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "New session in another folder…" }))
-
-    expect(props.onNewInFolder).toHaveBeenCalledOnce()
-    await waitFor(() => expect(screen.queryByRole("menuitem")).not.toBeInTheDocument())
-  })
-
   it("refreshes the list and closes the menu", async () => {
     const { props } = renderOptions()
     openOptions()
@@ -182,14 +171,6 @@ describe("SessionListOptions", () => {
 
     expect(props.onRefresh).toHaveBeenCalledOnce()
     await waitFor(() => expect(screen.queryByRole("menuitem")).not.toBeInTheDocument())
-  })
-
-  it("leaves out the folder item where sessions cannot be started", () => {
-    renderOptions({ onNewInFolder: undefined })
-    openOptions()
-
-    expect(screen.queryByRole("menuitem", { name: /another folder/ })).not.toBeInTheDocument()
-    expect(screen.getByRole("menuitem", { name: "Refresh sessions" })).toBeInTheDocument()
   })
 
   it("spins its button while the list loads", () => {

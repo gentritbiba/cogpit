@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../agents/executables", () => ({ findLaunchableExecutable: mocks.findLaunchableExecutable }))
 vi.mock("../../lib/cliProcess", () => ({ probeCliVersion: mocks.probeCliVersion, runCli: mocks.runCli }))
 
-import { checkAgents } from "../../agents/agentCheck"
+import { checkAgents, signInState } from "../../agents/agentCheck"
 import { agentReadiness } from "../../../shared/contracts/agentCheck"
 import { descriptorFor, installableDescriptors } from "../../../shared/session/agent-descriptors"
 
@@ -149,6 +149,14 @@ describe("checkAgents", () => {
 
     await expect(check("copilot")).resolves.toMatchObject({ signedIn: "unknown", signIn: { command: "copilot login" } })
     await expect(check("copilot", { env: { GH_TOKEN: "gho_x" }, platform: "darwin" })).resolves.toMatchObject({ signedIn: true })
+  })
+})
+
+describe("signInState", () => {
+  it("answers unknown, running nothing, for an agent with no sign-in of its own", async () => {
+    mocks.runCli.mockClear()
+    await expect(signInState(descriptorFor("acp"), "/opt/acp", {})).resolves.toBe("unknown")
+    expect(mocks.runCli).not.toHaveBeenCalled()
   })
 })
 

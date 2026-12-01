@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { authFetch } from "@/lib/auth"
 import { useDeviceScopedKey } from "@/contexts/DevicePaneContext"
-import { dirNameToPath } from "@/lib/format"
+import { dirNameToPath, projectName } from "@/lib/format"
 import { sortSessionsByRecency } from "../../../shared/session-ordering"
 import type { ActiveSessionInfo } from "./types"
 import { usePty } from "@/contexts/PtyContext"
@@ -16,7 +16,7 @@ import { useSessionNames } from "@/hooks/useSessionNames"
 import { useProjectNames } from "@/hooks/useProjectNames"
 import { useIsMobile } from "@/hooks/useIsMobile"
 import { useLocalStorage } from "@/hooks/useLocalStorage"
-import { openFolderBrowser } from "@/lib/folders"
+import { checkoutOf } from "@/lib/projectWorktrees"
 import { hapticMedium } from "@/lib/haptics"
 import { cn } from "@/lib/utils"
 import { useCapability } from "@/hooks/useCapability"
@@ -38,7 +38,7 @@ import { AttentionStrip } from "./AttentionStrip"
 import { LiveSessionsFeedback, SessionListOptions, SessionSearchField } from "./LiveSessionsChrome"
 import { SessionCardList, type SessionListSharedProps } from "./SessionCardList"
 import { ProjectScopePicker } from "./ProjectScopePicker"
-import { NewSessionButton } from "./NewSessionButton"
+import { NewSessionButton, type NewSessionProject } from "./NewSessionButton"
 import { mergeSessions, projectScopeOptions, scopeSessions } from "./projectScope"
 import { useOlderSessions, type OlderSessionsTarget } from "./useOlderSessions"
 
@@ -69,6 +69,16 @@ interface LiveSessionsProps {
 }
 
 const ALL_PROJECTS: OlderSessionsTarget = { key: "all" }
+
+/** The project the user is in: the open session's, else the one worked in last. */
+function projectAtHand(sessions: readonly ActiveSessionInfo[], activeSessionKey: string | null): NewSessionProject | null {
+  const placed = sessions.filter((candidate) => candidate.cwd)
+  const session = placed.find((candidate) => `${candidate.dirName}/${candidate.fileName}` === activeSessionKey)
+    ?? placed.find((candidate) => !candidate.archived)
+  if (!session?.cwd) return null
+  const { dirName, cwd } = checkoutOf(session.dirName, session.cwd)
+  return { dirName, cwd, label: projectName(cwd) }
+}
 
 export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession, headerActions }: LiveSessionsProps) {
   const { names: sessionNames, rename: renameSession } = useSessionNames()
@@ -427,23 +437,23 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
           onToggleGroupCrews={() => setGroupCrews(!groupCrewsPreferred)}
           onToggleShowArchived={() => setShowArchived(!showArchived)}
           onRefresh={() => { hapticMedium(); fetchData() }}
-          onNewInFolder={sessionStarts ? () => openFolderBrowser() : undefined}
         />
-        {sessionStarts && (
+        {headerActions}
+      </ProjectScopePicker>
+
+      {sessionStarts && (
+        <div className="px-2.5 pb-2">
           <NewSessionButton
             {...sessionStarts}
-            project={focusedProject && {
-              dirName: focusedProject.dirName,
-              cwd: focusedProject.cwd,
-              label: focusedProjectLabel ?? focusedProject.key,
-            }}
+            project={focusedProject
+              ? { dirName: focusedProject.dirName, cwd: focusedProject.cwd, label: focusedProjectLabel ?? focusedProject.key }
+              : projectAtHand(sessions, activeSessionKey)}
             creatingSession={creatingSession}
             pickerOpen={newSessionPickerOpen}
             onPickerOpenChange={setNewSessionPickerOpen}
           />
-        )}
-        {headerActions}
-      </ProjectScopePicker>
+        </div>
+      )}
 
       {searchShown && (
         <SessionSearchField

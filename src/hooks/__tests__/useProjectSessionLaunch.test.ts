@@ -1,19 +1,25 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { makeProviderUpdateInfo } from "@/__tests__/fixtures"
 import { defaultPermissions } from "@/lib/permissions"
 import { descriptorFor, type AgentKind } from "@/lib/agents"
-
-const encodeCodexDirName = (cwd: string) => descriptorFor("codex").dirName.encode(cwd)
 import type { SessionAction } from "@/hooks/useSessionState"
 
 vi.mock("@/lib/auth", () => ({
   authFetch: vi.fn(),
 }))
+const mocks = vi.hoisted(() => ({ fetchProviderUpdates: vi.fn() }))
+vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
+  fetchProviderUpdates: mocks.fetchProviderUpdates,
+}))
 
 import { useProjectSessionLaunch } from "@/hooks/useProjectSessionLaunch"
+import { _resetAgentAvailabilityForTests, refreshAgentAvailability } from "@/lib/agents/availability"
 import { authFetch } from "@/lib/auth"
 import { __resetProjectsStoreForTest } from "@/lib/projectsStore"
 
+const encodeCodexDirName = (cwd: string) => descriptorFor("codex").dirName.encode(cwd)
 const mockAuthFetch = vi.mocked(authFetch)
 const dispatch = vi.fn<(action: SessionAction) => void>()
 const onModelRejected = vi.fn<(model: string) => void>()
@@ -34,33 +40,39 @@ const baseOptions = {
   onModelRejected,
 }
 
+/** The server's answer about its agents, each signed in or out. */
+const agents = (signedIn: Partial<Record<AgentKind, boolean>>) =>
+  (Object.entries(signedIn) as Array<[AgentKind, boolean]>).map(([provider, value]) => makeProviderUpdateInfo({ provider, signedIn: value }))
+
+async function machine(signedIn: Partial<Record<AgentKind, boolean>>) {
+  mocks.fetchProviderUpdates.mockResolvedValue(agents(signedIn))
+  await refreshAgentAvailability()
+}
+
+function projects(...entries: Array<{ dirName: string; path: string }>) {
+  mockAuthFetch.mockImplementation(async () => new Response(JSON.stringify(entries), { status: 200 }))
+}
+
+/** The dispatch that shows a new session about to start. */
+const pending = (dirName: string, cwd: string, isMobile = false) =>
+  ({ type: "INIT_PENDING_SESSION", dirName, cwd, isMobile })
+
 describe("useProjectSessionLaunch", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
     __resetProjectsStoreForTest()
+    _resetAgentAvailabilityForTests()
+    await machine({ claude: true, codex: true })
+    projects()
   })
 
-  it("starts a Claude project immediately and can switch the pending project to Codex", async () => {
+  it("starts a Claude project immediately", async () => {
     const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
 
     await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
 
     expect(mockAuthFetch).not.toHaveBeenCalled()
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: "-repo",
-      cwd: "/repo",
-      isMobile: false,
-    })
-    expect(result.current.pendingAgentKindChange).toEqual(expect.any(Function))
-
-    act(() => result.current.pendingAgentKindChange?.("codex"))
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: encodeCodexDirName("/repo"),
-      cwd: "/repo",
-      isMobile: false,
-    })
+    expect(dispatch).toHaveBeenLastCalledWith(pending("-repo", "/repo"))
   })
 
   it("normalizes a stale Claude dirName to the supplied cwd", async () => {
@@ -72,105 +84,27 @@ describe("useProjectSessionLaunch", () => {
     ))
 
     expect(mockAuthFetch).not.toHaveBeenCalled()
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: "-repo",
-      cwd: "/repo",
-      isMobile: false,
-    })
+    expect(dispatch).toHaveBeenLastCalledWith(pending("-repo", "/repo"))
   })
 
-  it("resolves the Claude peer before starting a Codex project", async () => {
-    mockAuthFetch.mockResolvedValue(new Response(JSON.stringify([
-      { dirName: encodeCodexDirName("/repo"), path: "/repo" },
-      { dirName: "-repo", path: "/repo/" },
-    ]), { status: 200 }))
+  it("starts a Codex project in Codex", async () => {
     const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
 
     await act(async () => result.current.handleStartNewSession(encodeCodexDirName("/repo"), "/repo"))
 
-    expect(mockAuthFetch).toHaveBeenCalledOnce()
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: encodeCodexDirName("/repo"),
-      cwd: "/repo",
-      isMobile: false,
-    })
-
-    act(() => result.current.pendingAgentKindChange?.("claude"))
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: "-repo",
-      cwd: "/repo",
-      isMobile: false,
-    })
-  })
-
-  it("caches project resolution by cwd", async () => {
-    mockAuthFetch.mockResolvedValue(new Response(JSON.stringify([
-      { dirName: "-repo", path: "/repo" },
-    ]), { status: 200 }))
-    const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
-    const codexDirName = encodeCodexDirName("/repo")
-
-    await act(async () => result.current.handleStartNewSession(codexDirName, "/repo"))
-    await act(async () => result.current.handleStartNewSession(codexDirName, "/repo"))
-
-    expect(mockAuthFetch).toHaveBeenCalledOnce()
-  })
-
-  it("still starts Codex when no matching Claude project exists, and can switch to Claude", async () => {
-    mockAuthFetch.mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }))
-    const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
-    const codexDirName = encodeCodexDirName("/new-repo")
-
-    await act(async () => result.current.handleStartNewSession(codexDirName, "/new-repo"))
-
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: codexDirName,
-      cwd: "/new-repo",
-      isMobile: false,
-    })
-
-    act(() => result.current.pendingAgentKindChange?.("claude"))
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: "-new-repo",
-      cwd: "/new-repo",
-      isMobile: false,
-    })
+    expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
   })
 
   it("looks the project path up when a sidebar entry only knows the dirName", async () => {
-    mockAuthFetch.mockResolvedValue(new Response(JSON.stringify([
-      { dirName: "-repo", path: "/repo" },
-    ]), { status: 200 }))
+    projects({ dirName: "-repo", path: "/repo" })
     const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
 
     await act(async () => result.current.handleStartNewSession("-repo"))
 
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: "-repo",
-      cwd: "/repo",
-      isMobile: false,
-    })
-    expect(result.current.pendingAgentKindChange).toEqual(expect.any(Function))
-
-    act(() => result.current.pendingAgentKindChange?.("codex"))
-    expect(dispatch).toHaveBeenLastCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: encodeCodexDirName("/repo"),
-      cwd: "/repo",
-      isMobile: false,
-    })
+    expect(dispatch).toHaveBeenLastCalledWith(pending("-repo", "/repo"))
   })
 
   it("uses the configured provider for a newly selected folder", async () => {
-    mockAuthFetch.mockResolvedValue(new Response(JSON.stringify([
-      { dirName: "-new-repo", path: "/new/repo" },
-    ]), { status: 200 }))
     const { result } = renderHook(() => useProjectSessionLaunch({
       ...baseOptions,
       defaultAgentKind: "codex",
@@ -179,12 +113,138 @@ describe("useProjectSessionLaunch", () => {
 
     act(() => result.current.handleStartNewFolder("/new/repo"))
 
-    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({
-      type: "INIT_PENDING_SESSION",
-      dirName: encodeCodexDirName("/new/repo"),
-      cwd: "/new/repo",
-      isMobile: true,
-    }))
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(pending(encodeCodexDirName("/new/repo"), "/new/repo", true)))
+  })
+
+  describe("choosing an agent that is set up", () => {
+    it("takes the default agent when the project's own is signed out", async () => {
+      await machine({ claude: true, codex: false, copilot: true })
+      projects({ dirName: "-old-repo", path: "/repo" })
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+      await act(async () => result.current.handleStartNewSession(encodeCodexDirName("/repo"), "/repo"))
+
+      // Claude's directory is the one the server knows, not one encoded afresh.
+      expect(dispatch).toHaveBeenLastCalledWith(pending("-old-repo", "/repo"))
+    })
+
+    it("takes any other when the default is signed out too", async () => {
+      await machine({ claude: false, codex: true })
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+      await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+    })
+
+    it("stays with the project's agent when none is set up", async () => {
+      await machine({ claude: false, codex: false })
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+      await act(async () => result.current.handleStartNewSession(encodeCodexDirName("/repo"), "/repo"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+    })
+
+    it("waits for the server's first answer", async () => {
+      _resetAgentAvailabilityForTests()
+      let answer!: (value: unknown) => void
+      mocks.fetchProviderUpdates.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+      const started = result.current.handleStartNewSession("-repo", "/repo")
+      await act(async () => {})
+      expect(dispatch).not.toHaveBeenCalled()
+
+      answer(agents({ claude: false, codex: true }))
+      await act(async () => started)
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+    })
+
+    it("leaves a folder under an account of its own with that account", async () => {
+      await machine({ claude: false, codex: true })
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+      await act(async () => result.current.handleStartNewSession("instance__work__-repo", "/repo"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending("instance__work__-repo", "/repo"))
+    })
+  })
+
+  describe("switching the pending session's agent", () => {
+    const switching = (pendingDirName: string, pendingCwd: string | null) =>
+      renderHook(() => useProjectSessionLaunch({ ...baseOptions, pendingDirName, pendingCwd })).result
+
+    it("keeps the folder, encoding it for the agent", async () => {
+      const result = switching("-repo", "/repo")
+
+      await act(async () => result.current.pendingAgentKindChange("codex"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+      expect(mockAuthFetch).not.toHaveBeenCalled()
+    })
+
+    it("switches to an agent that is not set up, too", async () => {
+      await machine({ claude: true, codex: false })
+      const result = switching("-repo", "/repo")
+
+      await act(async () => result.current.pendingAgentKindChange("codex"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
+    })
+
+    it("uses the Claude directory the server knows for the folder, looked up once", async () => {
+      projects({ dirName: encodeCodexDirName("/repo"), path: "/repo" }, { dirName: "-old-repo", path: "/repo/" })
+      const result = switching(encodeCodexDirName("/repo"), "/repo")
+
+      await act(async () => result.current.pendingAgentKindChange("claude"))
+      await act(async () => result.current.pendingAgentKindChange("claude"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending("-old-repo", "/repo"))
+      expect(mockAuthFetch).toHaveBeenCalledOnce()
+    })
+
+    it("encodes the folder for Claude when it never ran there", async () => {
+      const result = switching(encodeCodexDirName("/new-repo"), "/new-repo")
+
+      await act(async () => result.current.pendingAgentKindChange("claude"))
+
+      expect(dispatch).toHaveBeenLastCalledWith(pending("-new-repo", "/new-repo"))
+    })
+
+    it("finds the folder of a pending session that only knows its dirName", async () => {
+      projects({ dirName: "-re-po", path: "/re.po" })
+      const known = switching("-re-po", null)
+      await act(async () => known.current.pendingAgentKindChange("codex"))
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/re.po"), "/re.po"))
+
+      const unlisted = switching("-elsewhere", null)
+      await act(async () => unlisted.current.pendingAgentKindChange("codex"))
+      expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/elsewhere"), "/elsewhere"))
+    })
+
+    it("does nothing without a pending session", async () => {
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+
+      await act(async () => result.current.pendingAgentKindChange("codex"))
+
+      expect(dispatch).not.toHaveBeenCalled()
+    })
+  })
+
+  it("drops a start the user moved on from while it was worked out", async () => {
+    _resetAgentAvailabilityForTests()
+    let answer = (_agents: ReturnType<typeof agents>) => {}
+    mocks.fetchProviderUpdates.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const showing = vi.fn<() => { dirName: string; fileName: string } | null>(() => null)
+    const { result } = renderHook(() => useProjectSessionLaunch({ ...baseOptions, sessions: { ...baseOptions.sessions, showing } }))
+
+    const first = result.current.handleStartNewSession("-repo", "/repo")
+    showing.mockReturnValue({ dirName: "-other", fileName: "a.jsonl" })
+    await act(async () => { answer(agents({ claude: true })); await first })
+
+    expect(await first).toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
   })
 
   it("keeps launch callbacks and bridge refs stable across runtime-setting changes", () => {

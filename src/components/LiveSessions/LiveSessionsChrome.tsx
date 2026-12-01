@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { Activity, AlertTriangle, Archive, Check, FolderSearch, Layers, ListFilter, ListTree, LoaderCircle, Plus, RefreshCw, Search, X } from "lucide-react"
+import { Activity, AlertTriangle, Archive, Check, Layers, ListFilter, ListTree, LoaderCircle, Plus, RefreshCw, Search, X } from "lucide-react"
 
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -88,8 +88,6 @@ interface SessionListOptionsProps {
   onToggleGroupCrews: () => void
   onToggleShowArchived: () => void
   onRefresh: () => void
-  /** Starts a session in a folder the list does not show; absent where sessions cannot be started. */
-  onNewInFolder?: () => void
 }
 
 /** How the list is arranged, and the rarer ways to act on it, behind one button. */
@@ -101,7 +99,6 @@ export function SessionListOptions({
   onToggleGroupCrews,
   onToggleShowArchived,
   onRefresh,
-  onNewInFolder,
 }: SessionListOptionsProps) {
   return (
     <DropdownMenu>
@@ -147,12 +144,6 @@ export function SessionListOptions({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          {onNewInFolder && (
-            <DropdownMenuItem onClick={onNewInFolder}>
-              <FolderSearch />
-              New session in another folder…
-            </DropdownMenuItem>
-          )}
           <DropdownMenuItem onClick={onRefresh}>
             <RefreshCw />
             Refresh sessions

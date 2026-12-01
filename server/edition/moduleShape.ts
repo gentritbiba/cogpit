@@ -97,7 +97,7 @@ const CONNECTIONS = {
   forAgent: "function",
 } as const satisfies Record<keyof EditionConnections, Member>
 
-/** `edition` is how the loader picks a module, `auth` may be null, and `unattended` and `connections` may be absent. */
+/** `edition` is how the loader picks a module, `auth` may be null, and `unattended`, `connections` and `startFolder` may be absent. */
 const MODULE = {
   boot: "function",
   flush: "function",
@@ -115,7 +115,7 @@ const MODULE = {
   deletions: DELETIONS,
   sessionSettings: SESSION_SETTINGS,
   notificationRetention: NOTIFICATION_RETENTION,
-} as const satisfies Record<Exclude<keyof EditionModule, "edition" | "auth" | "unattended" | "connections">, Member>
+} as const satisfies Record<Exclude<keyof EditionModule, "edition" | "auth" | "unattended" | "connections" | "startFolder">, Member>
 
 function isStringList(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -140,6 +140,7 @@ export function missingEditionMembers(candidate: object): string[] {
   const optional = [
     ...("unattended" in candidate && candidate.unattended !== undefined ? missingMembers(candidate.unattended, UNATTENDED, "unattended") : []),
     ...("connections" in candidate && candidate.connections !== undefined ? missingMembers(candidate.connections, CONNECTIONS, "connections") : []),
+    ...("startFolder" in candidate && !["function", "undefined"].includes(typeof candidate.startFolder) ? ["startFolder"] : []),
   ]
   if (candidate.auth === null) return [...missing, ...optional]
   const ingress = typeof candidate.auth === "object" && candidate.auth !== null && "signedWebhookIngress" in candidate.auth

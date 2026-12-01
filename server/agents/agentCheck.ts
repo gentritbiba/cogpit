@@ -9,6 +9,7 @@
 import type { AgentCheck, SignInState } from "../../shared/contracts/agentCheck"
 import {
   installableDescriptors,
+  type AgentDescriptor,
   type InstallableAgentDescriptor,
 } from "../../shared/session/agent-descriptors"
 import { probeCliVersion, runCli } from "../lib/cliProcess"
@@ -27,11 +28,12 @@ export interface AgentCheckEnvironment {
  * account (email, organization), and that output is read and dropped.
  */
 export async function signInState(
-  descriptor: InstallableAgentDescriptor,
+  descriptor: AgentDescriptor,
   binaryPath: string,
   env: NodeJS.ProcessEnv,
 ): Promise<SignInState> {
   const { signIn } = descriptor.cli
+  if (!signIn) return "unknown"
   if (signIn.envVars.some((name) => env[name]?.trim())) return true
   if (!signIn.statusArgs) return "unknown"
   return signIn.readStatus(await runCli(binaryPath, signIn.statusArgs, STATUS_TIMEOUT_MS))

@@ -32,7 +32,7 @@ export function useComposerSettings({
   const effectiveAgentKind = agentKind ?? DEFAULT_AGENT_KIND
 
   // An empty model or effort delegates to the provider's recommended default.
-  const [selectedModel, setSelectedModel] = useState("")
+  const [storedModel, setSelectedModel] = useState("")
   const [selectedEffort, setSelectedEffort] = useState("")
   const [contextWindowTokens, setContextWindowTokens] = useState<number | null>(null)
   const [fastModeEnabled, setFastModeEnabled] = useState(false)
@@ -43,7 +43,13 @@ export function useComposerSettings({
     fastTier,
     imageInput: imageInputAvailable,
     normalizeEffort,
-  } = useModelCapabilities(effectiveAgentKind, selectedModel, splitInstanceDirName(sessionSource?.dirName ?? pendingDirName).instanceId)
+  } = useModelCapabilities(effectiveAgentKind, storedModel, splitInstanceDirName(sessionSource?.dirName ?? pendingDirName).instanceId)
+  // A model selected for one provider must not leak into an incompatible
+  // session after the user changes project or agent, not even for the render
+  // that sends the first message.
+  const modelElsewhere = storedModel !== "" && (sessionSource !== null || pendingDirName !== null)
+    && !availableModelOptions.some((option) => option.value === storedModel)
+  const selectedModel = modelElsewhere ? "" : storedModel
   const ultracodeAvailable = isUltracodeCapableModel(
     effectiveAgentKind,
     selectedModel || sessionModel,
@@ -88,15 +94,9 @@ export function useComposerSettings({
     setModelFallbackNotice(null)
   }, [])
 
-  // A model selected for one provider must not leak into an incompatible
-  // session after the user changes project or agent.
   useEffect(() => {
-    if (!selectedModel) return
-    if (!sessionSource && !pendingDirName) return
-    if (!availableModelOptions.some((option) => option.value === selectedModel)) {
-      setSelectedModel("")
-    }
-  }, [availableModelOptions, selectedModel, sessionSource, pendingDirName])
+    if (modelElsewhere) setSelectedModel("")
+  }, [modelElsewhere])
 
   useEffect(() => {
     if (!modelFallbackNotice) return

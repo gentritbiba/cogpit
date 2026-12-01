@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { ContextMeter, sessionContextUsage } from "@/components/header-shared"
 import { useOpenSession, useSessionControlsOptional } from "@/contexts/SessionContext"
 import { capabilitiesFor } from "@/lib/agents"
+import { useSimpleView } from "@/lib/simpleView"
 import { cn } from "@/lib/utils"
 
 interface DesktopChatInputSettingsProps extends CommonSettingsControlProps {
@@ -56,6 +57,7 @@ export function DesktopChatInputSettings({
   trailingExtra,
 }: DesktopChatInputSettingsProps) {
   const { worktrees: showWorktree } = capabilitiesFor(agentKind)
+  const [simple] = useSimpleView()
   const dirName = useSessionControlsOptional()?.sessionSource?.dirName
   const contextUsage = useOpenSession((session) => session ? sessionContextUsage(session, dirName) : null)
 
@@ -66,16 +68,18 @@ export function DesktopChatInputSettings({
         className={cn(QUIET_CHIPS, "flex min-w-0 flex-1 flex-wrap items-center gap-1 data-quiet:gap-0 data-quiet:text-muted-foreground")}
       >
         {onPermissionModeChange && permissionMode && (
-          <PermissionPicker
-            agentKind={agentKind}
-            mode={permissionMode}
-            onChange={(mode) => changeAndApply(() => onPermissionModeChange(mode))}
-            autoAvailable={autoModeAvailable}
-            isNewSession={isNewSession}
-          />
+          <div data-quiet={simple ? "" : undefined} className={QUIET_CHIPS}>
+            <PermissionPicker
+              agentKind={agentKind}
+              mode={permissionMode}
+              onChange={(mode) => changeAndApply(() => onPermissionModeChange(mode))}
+              autoAvailable={autoModeAvailable}
+              isNewSession={isNewSession}
+            />
+          </div>
         )}
 
-        {showWorktree && isNewSession && onWorktreeEnabledChange && (
+        {!simple && showWorktree && isNewSession && onWorktreeEnabledChange && (
           <Button
             type="button"
             variant={worktreeEnabled ? "secondary" : "ghost"}
@@ -88,7 +92,7 @@ export function DesktopChatInputSettings({
           </Button>
         )}
 
-        {onToggleMcpServer && onRefreshMcpServers && onMcpAuth &&
+        {!simple && onToggleMcpServer && onRefreshMcpServers && onMcpAuth &&
          (mcpLoading || (mcpServers && mcpServers.length > 0)) && (
           <McpPicker
             servers={mcpServers ?? []}
@@ -104,10 +108,10 @@ export function DesktopChatInputSettings({
           />
         )}
         <EditionComposerControls agentKind={agentKind} isNewSession={isNewSession} />
-        {trailingExtra}
+        {!simple && trailingExtra}
       </div>
 
-      <ContextMeter usage={contextUsage} />
+      {!simple && <ContextMeter usage={contextUsage} />}
 
       <ModelPicker
         agentKind={agentKind}
