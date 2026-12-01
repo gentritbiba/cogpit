@@ -58,6 +58,10 @@
       "types": "./dist/tabs.d.ts",
       "import": "./dist/tabs.js"
     },
+    "./tooltip": {
+      "types": "./dist/tooltip.d.ts",
+      "import": "./dist/tooltip.js"
+    },
     "./Spinner": {
       "types": "./dist/Spinner.d.ts",
       "import": "./dist/Spinner.js"

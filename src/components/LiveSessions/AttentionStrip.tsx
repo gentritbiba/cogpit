@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ChevronDown, ChevronRight, Play, X } from "lucide-react"
+import { Play, X } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip"
@@ -9,23 +9,12 @@ import { getStatusLabel } from "../../../shared/session/sessionStatus"
 import { agentKindForDirName } from "@/lib/agents"
 import { isExternallyDrivenSession } from "@/lib/sessionControl"
 import { useListedPermissions } from "@/hooks/useListedPermissions"
-import { useLocalStorage } from "@/hooks/useLocalStorage"
 import type { ActiveSessionInfo, RunningProcess } from "./types"
-import type { AttentionGroups, AttentionItem } from "./attentionGroups"
-import { workingChip } from "./attentionGroups"
+import type { AttentionItem } from "./attentionGroups"
 import { sessionTitle, projectGroupKey } from "./sessionListView"
 import { SessionPreview } from "./SessionPreview"
 import { STATUS_DOT } from "./statusDot"
 import { useHoverPrefetch } from "./useHoverPrefetch"
-
-/** Working rows shown before the "+N more" expander. */
-const WORKING_VISIBLE = 6
-
-/** A root working only through its crew says how many members work; otherwise its own tool or phase. */
-function workingLabel(s: ActiveSessionInfo, groups: AttentionGroups): string {
-  const crew = groups.workingCrews?.get(s.sessionId)
-  return crew ? `${crew.working} in crew` : workingChip(s)
-}
 
 /** Relative time that re-renders every 15s so strip rows stay honest. */
 function TimeSince({ iso }: { iso: string }) {
@@ -74,15 +63,13 @@ interface StripRowProps {
   session: ActiveSessionInfo
   chip: { label: string; className: string }
   dotClassName: string
-  cardClassName: string
-  /** When the row's wait or activity began, where that is not the session's own. */
+  /** When the row's wait began, where that is not the session's own. */
   since?: string
   isActiveSession: boolean
   proc?: RunningProcess
   killingPids: Set<number>
   customName?: string
   projectLabel: string
-  compact?: boolean
   onSelect: () => void
   onKill?: (pid: number, e: React.MouseEvent) => void
   onResume?: () => void
@@ -93,14 +80,12 @@ function StripRow({
   session: s,
   chip,
   dotClassName,
-  cardClassName,
   since,
   isActiveSession,
   proc,
   killingPids,
   customName,
   projectLabel,
-  compact = false,
   onSelect,
   onKill,
   onResume,
@@ -115,8 +100,7 @@ function StripRow({
   return (
     <div
       className={cn(
-        "group relative w-full rounded-lg px-2.5 py-1.5 text-left transition-colors",
-        cardClassName,
+        "group relative w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-accent/60",
         isActiveSession && "bg-accent",
       )}
     >
@@ -139,17 +123,14 @@ function StripRow({
           }
         >
           <span className="flex items-center gap-1.5">
-            <span className={cn("size-1.5 shrink-0 rounded-full", dotClassName, compact && "ring-0")} aria-hidden="true" />
+            <span className={cn("size-1.5 shrink-0 rounded-full", dotClassName)} aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate text-xs leading-tight text-foreground">
               {sessionTitle(s, customName)}
             </span>
-            <Badge
-              variant="outline"
-              className={cn("shrink-0", compact ? "text-muted-foreground" : chip.className)}
-            >
+            <Badge variant="outline" className={cn("shrink-0", chip.className)}>
               {isReadOnlySession ? "Read-only" : chip.label}
             </Badge>
-            {!compact && <TimeSince iso={since ?? (s.lastActivityAt || s.lastModified)} />}
+            <TimeSince iso={since ?? (s.lastActivityAt || s.lastModified)} />
           </span>
         </TooltipTrigger>
         <TooltipContent side="right" className="max-w-[280px]">
@@ -188,23 +169,8 @@ function StripRow({
   )
 }
 
-function SectionHeader({ dotClassName, labelClassName, label, count }: {
-  dotClassName: string
-  labelClassName: string
-  label: string
-  count: number
-}) {
-  return (
-    <div className="flex items-center gap-1.5 px-0.5">
-      <span className={cn("size-1.5 rounded-full", dotClassName)} aria-hidden="true" />
-      <span className={cn("text-xs font-medium", labelClassName)}>{label}</span>
-      <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
-    </div>
-  )
-}
-
 interface AttentionStripProps {
-  groups: AttentionGroups
+  items: readonly AttentionItem[]
   activeSessionKey: string | null
   procBySession: Map<string, RunningProcess>
   killingPids: Set<number>
@@ -217,14 +183,12 @@ interface AttentionStripProps {
 }
 
 /**
- * Cross-project triage at the top of the sidebar: sessions that are blocked
- * on the user ("Needs you"), and a count of the agents currently running
- * ("Working") that unfolds into their roll call. The list below stays the
- * browsing surface; this answers "where should I look right now?" at a
- * glance.
+ * Cross-project triage at the top of the sidebar: the sessions that need the
+ * user. The list below stays the browsing surface; this answers "where should
+ * I look right now?" at a glance.
  */
 export function AttentionStrip({
-  groups,
+  items,
   activeSessionKey,
   procBySession,
   killingPids,
@@ -236,107 +200,42 @@ export function AttentionStrip({
   onPrefetchSession,
 }: AttentionStripProps) {
   const permissionsOf = useListedPermissions()
-  // Every working session is in the list below with its status, so the roll call stays folded until asked for.
-  const [workingOpen, setWorkingOpen] = useLocalStorage<boolean>("live-sessions-working-open", false)
-  const [showAllWorking, setShowAllWorking] = useState(false)
-  const visibleWorking = showAllWorking ? groups.working : groups.working.slice(0, WORKING_VISIBLE)
-  const hiddenWorking = groups.working.length - visibleWorking.length
-
-  const projectLabel = (s: ActiveSessionInfo) =>
-    projectNames[s.dirName] || projectGroupKey(s.cwd || dirNameToPath(s.dirName))
-
-  const rowShared = (s: ActiveSessionInfo) => {
-    const isActiveSession = activeSessionKey === `${s.dirName}/${s.fileName}`
-    return {
-      session: s,
-      isActiveSession,
-      proc: procBySession.get(s.sessionId),
-      killingPids,
-      customName: sessionNames[s.sessionId],
-      projectLabel: projectLabel(s),
-      onSelect: () => onSelectSession(s.dirName, s.fileName),
-      onKill: permissionsOf(s.access).stop ? onKill : undefined,
-      onPrefetch: onPrefetchSession && !isActiveSession
-        ? () => onPrefetchSession(s.dirName, s.fileName)
-        : undefined,
-    }
-  }
 
   return (
-    <div className="flex flex-col gap-2" data-attention-strip>
-      {groups.needsYou.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <SectionHeader
-            dotClassName={STATUS_DOT.attention}
-            labelClassName="text-warning"
-            label="Needs you"
-            count={groups.needsYou.length}
+    <div className="flex flex-col gap-1" data-attention-strip>
+      <div className="flex items-center gap-1.5 px-0.5">
+        <span className={cn("size-1.5 rounded-full", STATUS_DOT.attention)} aria-hidden="true" />
+        <span className="text-xs font-medium text-warning">Needs you</span>
+        <span className="text-xs tabular-nums text-muted-foreground">{items.length}</span>
+      </div>
+      {items.map((item) => {
+        const { session: s, reason } = item
+        const key = `${s.dirName}/${s.fileName}`
+        const isActiveSession = activeSessionKey === key
+        const permissions = permissionsOf(s.access)
+        return (
+          <StripRow
+            key={key}
+            session={s}
+            chip={chipFor(item)}
+            since={reason === "crew" ? item.crew?.longestWaitSince : undefined}
+            dotClassName={REASON_DOT[reason]}
+            isActiveSession={isActiveSession}
+            proc={procBySession.get(s.sessionId)}
+            killingPids={killingPids}
+            customName={sessionNames[s.sessionId]}
+            projectLabel={projectNames[s.dirName] || projectGroupKey(s.cwd || dirNameToPath(s.dirName))}
+            onSelect={() => onSelectSession(s.dirName, s.fileName)}
+            onKill={permissions.stop ? onKill : undefined}
+            onPrefetch={onPrefetchSession && !isActiveSession
+              ? () => onPrefetchSession(s.dirName, s.fileName)
+              : undefined}
+            onResume={reason === "deferred" && onResumeSession && permissions.send
+              ? () => onResumeSession(s.sessionId, s.cwd, s.dirName)
+              : undefined}
           />
-          {groups.needsYou.map((item) => {
-            const { session: s, reason } = item
-            return (
-            <StripRow
-              key={`${s.dirName}/${s.fileName}`}
-              {...rowShared(s)}
-              chip={chipFor(item)}
-              since={reason === "crew" ? item.crew?.longestWaitSince : undefined}
-              dotClassName={REASON_DOT[reason]}
-              cardClassName="hover:bg-accent/60"
-              onResume={
-                reason === "deferred" && onResumeSession && permissionsOf(s.access).send
-                  ? () => onResumeSession(s.sessionId, s.cwd, s.dirName)
-                  : undefined
-              }
-            />
-            )
-          })}
-        </div>
-      )}
-
-      {groups.working.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <button
-            type="button"
-            onClick={() => setWorkingOpen(!workingOpen)}
-            aria-expanded={workingOpen}
-            className="flex items-center gap-1.5 rounded-md px-0.5 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span className={cn("size-1.5 rounded-full", STATUS_DOT.working)} aria-hidden="true" />
-            <span className="text-xs font-medium text-muted-foreground">Working</span>
-            <span className="text-xs tabular-nums text-muted-foreground">{groups.working.length}</span>
-            <ChevronRight
-              className={cn("ml-auto size-3 text-muted-foreground transition-transform duration-150", workingOpen && "rotate-90")}
-              aria-hidden="true"
-            />
-          </button>
-          {workingOpen && (
-          <div data-working-list className="flex flex-col gap-0.5">
-            {visibleWorking.map((s) => (
-              <StripRow
-                key={`${s.dirName}/${s.fileName}`}
-                {...rowShared(s)}
-                chip={{ label: workingLabel(s, groups), className: "" }}
-                dotClassName={STATUS_DOT.working}
-                cardClassName="hover:bg-accent/60"
-                compact
-              />
-            ))}
-          </div>
-          )}
-          {workingOpen && hiddenWorking > 0 && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => setShowAllWorking(true)}
-              className="justify-start"
-            >
-              <ChevronDown data-icon="inline-start" />
-              Show {hiddenWorking} more
-            </Button>
-          )}
-        </div>
-      )}
+        )
+      })}
     </div>
   )
 }
