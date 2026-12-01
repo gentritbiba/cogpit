@@ -553,7 +553,8 @@ export default function App() {
   const newSessionModel = {
     selectedModel,
     onModelChange: setSelectedModel,
-    selectedEffort: effectiveEffort,
+    // As chosen, not as the open session's agent would run it: the home's own agent decides that.
+    selectedEffort,
     onEffortChange: setSelectedEffort,
     permissionModeFor: perms.modeFor,
   }

@@ -117,7 +117,7 @@ function getPlaceholder(isPlanApproval: boolean, isUserQuestion: boolean, isConn
   if (isPlanApproval) return "Provide feedback to request changes..."
   if (isUserQuestion) return "Type a custom response..."
   if (compact) return isSteering ? "Steer…" : "Message…"
-  if (isSteering) return "Steer the active turn… (Enter to send)"
+  if (isSteering) return "Add to what it's working on… (Enter to send)"
   if (isConnected) return "Message... (Enter to send)"
   return "Send a message... (Enter to send)"
 }
