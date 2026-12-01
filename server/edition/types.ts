@@ -507,4 +507,10 @@ export interface EditionModule {
   readonly unattended?: EditionUnattended
   /** Absent leaves every agent what the host set up. */
   readonly connections?: EditionConnections
+  /**
+   * The folder the caller's work starts in until they choose another, as an
+   * absolute path inside what they may browse; null leaves the choice to them,
+   * as does an edition without it. Makes the folder when it is the caller's own.
+   */
+  readonly startFolder?: (req: IncomingMessage) => Promise<string | null>
 }

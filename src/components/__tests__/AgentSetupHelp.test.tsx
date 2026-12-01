@@ -15,7 +15,10 @@ vi.mock("@/lib/auth", async (importOriginal) => ({
 
 import { AgentFailureNotice, AgentInstallHelp, AgentSignInCard } from "@/components/AgentSetupHelp"
 import { _resetAgentAvailabilityForTests } from "@/lib/agents/availability"
+import { registerContinueWith } from "@/lib/agents/continueWith"
 import { registerSignInRunner } from "@/lib/agents/signIn"
+import { __resetCapabilitiesForTest, setMe } from "@/lib/capabilities"
+import { NO_CAPABILITIES } from "../../../shared/contracts/identity"
 
 const BUNDLED = "/Users/me/.npm/_npx/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"
 const DEFAULT_CLAUDE = { kind: "claude" as const, instanceId: null }
@@ -34,7 +37,10 @@ beforeEach(() => {
   mocks.authFetch.mockResolvedValue(instancesAnswer([]))
 })
 
-afterEach(() => vi.clearAllMocks())
+afterEach(() => {
+  vi.clearAllMocks()
+  __resetCapabilitiesForTest()
+})
 
 describe("AgentSignInCard", () => {
   it("asks the terminal panel to sign in the session's account", () => {
@@ -73,6 +79,87 @@ describe("AgentSignInCard", () => {
   })
 })
 
+describe("AgentSignInCard with a message waiting", () => {
+  const claudeSignedOut = makeProviderUpdateInfo({ provider: "claude", signedIn: false })
+  const codexReady = makeProviderUpdateInfo({ provider: "codex", displayName: "Codex" })
+  let unregister: Array<() => void> = []
+
+  afterEach(() => {
+    for (const withdraw of unregister) withdraw()
+    unregister = []
+  })
+
+  it("offers to send it to another agent that is set up, with signing in second", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValue([claudeSignedOut, codexReady])
+    const carryOn = vi.fn()
+    unregister = [registerContinueWith(carryOn), registerSignInRunner(vi.fn())]
+    render(<AgentSignInCard target={DEFAULT_CLAUDE} unanswered />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Continue with Codex" }))
+
+    expect(carryOn).toHaveBeenCalledExactlyOnceWith("codex")
+    expect(screen.getByText("Your message wasn't answered. Send it to Codex instead.")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument()
+  })
+
+  it("looks again for an agent set up since the last check", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValueOnce([claudeSignedOut, { ...codexReady, signedIn: false }])
+    unregister = [registerContinueWith(vi.fn())]
+    const first = render(<AgentSignInCard target={DEFAULT_CLAUDE} unanswered />)
+    await waitFor(() => expect(mocks.fetchProviderUpdates).toHaveBeenCalledOnce())
+    expect(screen.queryByRole("button", { name: /Continue with/ })).not.toBeInTheDocument()
+    first.unmount()
+
+    mocks.fetchProviderUpdates.mockResolvedValueOnce([claudeSignedOut, codexReady])
+    render(<AgentSignInCard target={DEFAULT_CLAUDE} unanswered />)
+    expect(await screen.findByRole("button", { name: "Continue with Codex" })).toBeInTheDocument()
+  })
+
+  it("offers nothing to continue with where no message waits, or the app cannot start one", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValue([claudeSignedOut, codexReady])
+    const { unmount } = render(<AgentSignInCard target={DEFAULT_CLAUDE} unanswered />)
+    await screen.findByTitle("/usr/local/bin/claude auth login")
+    expect(screen.queryByRole("button", { name: /Continue with/ })).not.toBeInTheDocument()
+    unmount()
+
+    unregister = [registerContinueWith(vi.fn())]
+    render(<AgentSignInCard target={DEFAULT_CLAUDE} />)
+    await screen.findByTitle("/usr/local/bin/claude auth login")
+    expect(screen.queryByRole("button", { name: /Continue with/ })).not.toBeInTheDocument()
+  })
+})
+
+describe("AgentSignInCard for someone who does not run the server", () => {
+  beforeEach(() => {
+    setMe({ authenticated: true, edition: "team", user: { id: "m", username: "m", displayName: "M" }, capabilities: NO_CAPABILITIES })
+  })
+
+  it("shows neither a shell command nor the agent's raw words, and says whom to ask", async () => {
+    render(<AgentSignInCard target={DEFAULT_CLAUDE} detail="Invalid API key · Fix external API key" />)
+    await waitFor(() => expect(mocks.fetchProviderUpdates).toHaveBeenCalled())
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Claude Code isn't signed in.Ask the person who runs Cogpit to sign this account in.")
+    expect(screen.queryByText(/It said/)).not.toBeInTheDocument()
+    expect(screen.queryByTitle(/auth login/)).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Copy command/ })).not.toBeInTheDocument()
+  })
+
+  it("still carries a waiting message on with another agent", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValue([
+      makeProviderUpdateInfo({ provider: "claude", signedIn: false }),
+      makeProviderUpdateInfo({ provider: "codex", displayName: "Codex" }),
+    ])
+    const carryOn = vi.fn()
+    const unregister = registerContinueWith(carryOn)
+    render(<AgentSignInCard target={DEFAULT_CLAUDE} unanswered />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Continue with Codex" }))
+
+    expect(carryOn).toHaveBeenCalledExactlyOnceWith("codex")
+    unregister()
+  })
+})
+
 describe("AgentInstallHelp", () => {
   it("links the agent's install page and offers the command the server gave for its platform", async () => {
     render(<AgentInstallHelp kind="codex" />)
@@ -91,5 +178,12 @@ describe("AgentFailureNotice", () => {
   it("asks to sign in when that is the problem", () => {
     render(<AgentFailureNotice target={{ kind: "codex", instanceId: null }} failure={{ reason: "not_signed_in", message: "401 Unauthorized" }} />)
     expect(screen.getByRole("alert")).toHaveTextContent("Codex isn't signed in.")
+  })
+
+  it("offers another agent for the message it left unanswered", async () => {
+    const unregister = registerContinueWith(vi.fn())
+    render(<AgentFailureNotice target={{ kind: "codex", instanceId: null }} failure={{ reason: "not_signed_in", message: "401 Unauthorized" }} />)
+    expect(await screen.findByRole("button", { name: "Continue with Claude" })).toBeInTheDocument()
+    unregister()
   })
 })

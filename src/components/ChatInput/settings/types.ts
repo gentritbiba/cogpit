@@ -14,6 +14,7 @@ export interface SettingOption {
 export interface CommonSettingsControlProps {
   agentKind: AgentKind
   onAgentKindChange?: (agentKind: AgentKind) => void
+  accountAgentKind?: AgentKind | null
   selectedModel: string
   resolvedDefaultName: string
   modelOptions: readonly SettingOption[]

@@ -263,7 +263,7 @@ describe("ChatInputSettings", () => {
     })
   })
 
-  it("locks the provider column for active sessions", () => {
+  it("has no provider to choose for a running session", () => {
     render(
       <ChatInputSettings
         agentKind="claude"
@@ -276,10 +276,9 @@ describe("ChatInputSettings", () => {
     )
 
     const panel = openModelPicker(/^Claude · Default · High$/)
-    expect(within(panel).getByRole("radio", { name: "Claude" })).toBeChecked()
-    expect(within(panel).getByRole("radio", { name: "Codex" })).toHaveAttribute("aria-disabled", "true")
-    expect(within(panel).getByRole("radio", { name: "Copilot" })).toHaveAttribute("aria-disabled", "true")
-    expect(within(panel).getByText(/Fixed for this session/)).toBeInTheDocument()
+    expect(within(panel).getByRole("radiogroup", { name: "Model" })).toBeInTheDocument()
+    expect(within(panel).queryByRole("radiogroup", { name: "Provider" })).not.toBeInTheDocument()
+    expect(within(panel).queryByRole("button", { name: "Set up another" })).not.toBeInTheDocument()
   })
 
   it("offers Ultracode for capable active Claude sessions and applies the toggle", async () => {

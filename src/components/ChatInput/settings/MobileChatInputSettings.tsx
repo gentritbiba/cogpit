@@ -2,6 +2,9 @@ import { ContextWindowControl } from "./ContextWindowControl"
 import { EditionComposerControls } from "./EditionComposerControls"
 import type { ReactNode } from "react"
 import { GitBranch, RefreshCw, Settings2, X, Zap } from "lucide-react"
+import { refreshAgentAvailability } from "@/lib/agents/availability"
+import { Switch } from "@/components/ui/switch"
+import { useSimpleView } from "@/lib/simpleView"
 import { cn, type ModelOption } from "@/lib/utils"
 import type { PermissionMode } from "@/lib/permissions"
 import type { AgentKind } from "@/lib/agents"
@@ -104,6 +107,7 @@ interface MobileModelControlsProps {
   onContextWindowTokensChange?: (tokens: number | null) => void
   agentKind: AgentKind
   onAgentKindChange?: (agentKind: AgentKind) => void
+  accountAgentKind?: AgentKind | null
   selectedModel: string
   onModelChange: (model: string) => void
   modelOptions: readonly SettingOption[]
@@ -124,6 +128,7 @@ function MobileModelControls({
   onContextWindowTokensChange,
   agentKind,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   onModelChange,
   modelOptions,
@@ -138,24 +143,25 @@ function MobileModelControls({
   onPermissionModeChange,
   changeAndApply,
 }: MobileModelControlsProps) {
-  const providerOptions = useProviderOptions(agentKind)
+  const providerOptions = useProviderOptions(agentKind, accountAgentKind)
+  const [simple] = useSimpleView()
   return (
     <section aria-labelledby="mobile-model-controls" className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
         <h3 id="mobile-model-controls" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Model and behavior
         </h3>
-        {capabilitiesFor(agentKind).configurableContextWindow && onContextWindowTokensChange && (
+        {!simple && capabilitiesFor(agentKind).configurableContextWindow && onContextWindowTokensChange && (
           <ContextWindowControl value={contextWindowTokens ?? null} onChange={onContextWindowTokensChange} />
         )}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        {onAgentKindChange && (
+        {onAgentKindChange && providerOptions.length > 1 && (
           <MobileSelectControl
             label="Agent"
             ariaLabel="Agent"
             value={agentKind}
-            options={providerOptions.map((option) => ({ value: option.value, label: option.installed ? option.label : `${option.label} (not installed)` }))}
+            options={providerOptions}
             onChange={(value) => onAgentKindChange(value as AgentKind)}
           />
         )}
@@ -178,7 +184,7 @@ function MobileModelControls({
           />
         )}
 
-        {fastTier && onFastModeEnabledChange && (
+        {!simple && fastTier && onFastModeEnabledChange && (
           <MobileControl label="Speed">
             <Button
               type="button"
@@ -350,6 +356,7 @@ export function MobileChatInputSettings({
   onOpenChange,
   agentKind,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   resolvedDefaultName,
   catalogOptions,
@@ -380,6 +387,7 @@ export function MobileChatInputSettings({
   mobileExtra,
   changeAndApply,
 }: MobileChatInputSettingsProps) {
+  const [simple, setSimple] = useSimpleView()
   const permissionOptions = getPermissionModeOptions(agentKind, autoModeAvailable)
   const permissionLabel = permissionOptions.find((option) => option.value === permissionMode)?.label
   const summary = [
@@ -396,7 +404,7 @@ export function MobileChatInputSettings({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
+      <Sheet open={open} onOpenChange={(next) => { if (next) void refreshAgentAvailability(); onOpenChange(next) }}>
         <SheetTrigger
           render={(
             <Button
@@ -440,6 +448,7 @@ export function MobileChatInputSettings({
               onContextWindowTokensChange={onContextWindowTokensChange}
               agentKind={agentKind}
               onAgentKindChange={onAgentKindChange}
+              accountAgentKind={accountAgentKind}
               selectedModel={selectedModel}
               onModelChange={onModelChange}
               modelOptions={modelOptions}
@@ -455,7 +464,7 @@ export function MobileChatInputSettings({
               changeAndApply={changeAndApply}
             />
 
-            <MobileAdvancedControls
+            {!simple && <MobileAdvancedControls
               agentKind={agentKind}
               isNewSession={isNewSession}
               worktreeEnabled={worktreeEnabled}
@@ -469,7 +478,7 @@ export function MobileChatInputSettings({
               mcpLoading={mcpLoading}
               onMcpAuth={onMcpAuth}
               changeAndApply={changeAndApply}
-            />
+            />}
 
             <EditionComposerControls
               agentKind={agentKind}
@@ -478,7 +487,7 @@ export function MobileChatInputSettings({
               onLeave={() => onOpenChange(false)}
             />
 
-            {mobileExtra && (
+            {!simple && mobileExtra && (
               <section aria-labelledby="mobile-goal-controls" className="flex flex-col gap-2 pt-1">
                 <Separator className="mb-3" />
                 <h3 id="mobile-goal-controls" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -487,6 +496,11 @@ export function MobileChatInputSettings({
                 <div className="[&>*]:mx-0 [&>*]:mb-0 [&_button]:min-h-10">{mobileExtra}</div>
               </section>
             )}
+
+            <label className="flex min-h-10 items-center justify-between gap-3 text-sm">
+              Simple view
+              <Switch checked={simple} onCheckedChange={setSimple} />
+            </label>
 
             {!isNewSession && (
               <p className="text-xs text-muted-foreground">

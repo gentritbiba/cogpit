@@ -3,7 +3,7 @@ import { resolvePluginPanelPreference } from "@/plugins/panelAliases"
 import { useOpenSessionCrew } from "@/hooks/useOpenSessionCrew"
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
-import { Code2, FolderSearch, LayoutGrid, PanelLeftClose, TerminalSquare } from "lucide-react"
+import { Code2, FolderSearch, House, LayoutGrid, PanelLeftClose, TerminalSquare } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DisabledHint } from "@/components/ui/disabled-hint"
 import { AppDock } from "@/components/AppDock"
@@ -19,12 +19,13 @@ import { availableWorkspacePanels } from "@/components/workspace-panels/Workspac
 import { useAppContext } from "@/contexts/AppContext"
 import { useOpenSession, useSessionControls } from "@/contexts/SessionContext"
 import type { EditionMainView } from "@/edition/contract"
-import { useMainView } from "@/edition/hooks"
+import { useMainView, useMainViews } from "@/edition/hooks"
 import { useCan } from "@/hooks/useCapability"
 import { useIsRemoteDevice } from "@/contexts/DevicePaneContext"
 import { isBuiltInEditorEnabled, openProject, revealInFolder } from "@/lib/fileOpener"
 import { dirNameToPath } from "@/lib/format"
 import { shortcutLabel } from "@/lib/keybindings"
+import { useSimpleView } from "@/lib/simpleView"
 import { cn } from "@/lib/utils"
 import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
 import type { ProjectPromptContext, WorkspacePanelContext } from "@/plugin-api"
@@ -52,6 +53,13 @@ import type { WorktreeSessionRef } from "../../../shared/contracts/worktrees"
 const ConfigBrowser = lazy(() => import("@/components/ConfigBrowser").then((module) => ({ default: module.ConfigBrowser })))
 const PreviewPanel = lazy(() => import("@/components/PreviewPanel").then((module) => ({ default: module.PreviewPanel })))
 const PluginsDialog = lazy(() => import("@/plugins/PluginsDialog").then((module) => ({ default: module.PluginsDialog })))
+
+/** What a session is made of, rather than what it was asked for: left out of the simple view. */
+const DETAIL_PANELS: ReadonlySet<string> = new Set([
+  BUILT_IN_WORKSPACE_PANEL_IDS.worktrees,
+  BUILT_IN_WORKSPACE_PANEL_IDS.sessionInfo,
+  BUILT_IN_WORKSPACE_PANEL_IDS.automations,
+])
 
 type DesktopViewProps = Pick<
   DesktopAppShellProps,
@@ -247,6 +255,8 @@ export function DesktopWorkspace({
   chrome,
 }: DesktopAppShellProps) {
   const can = useCan()
+  const [simple] = useSimpleView()
+  const railViews = useMainViews().filter((view) => view.inRail)
   const { state, config } = useAppContext()
   const { sessionSource } = useSessionControls()
   const sessionId = useOpenSession((open) => open?.sessionId ?? null)
@@ -328,6 +338,7 @@ export function DesktopWorkspace({
     crew: openCrew,
   }
   const visiblePanels = availableWorkspacePanels(workspacePanels, panelContext)
+    .filter((panel) => !simple || !DETAIL_PANELS.has(panel.id))
   const activePanel = state.mainView === "sessions" && !isHome
     ? resolvePluginPanelPreference(navigation.panels.activeWorkspacePanel, visiblePanels)
     : null
@@ -410,11 +421,23 @@ export function DesktopWorkspace({
           {
             id: "mission-control",
             title: "Mission Control",
-            icon: LayoutGrid,
+            label: "Home",
+            icon: simple ? House : LayoutGrid,
             active: isHome,
             onSelect: navigation.panels.handleToggleMission,
           },
+          ...railViews.map((view) => {
+            const active = view.id === extensionView?.id
+            return {
+              id: `main-view-${view.id}`,
+              title: view.label,
+              icon: view.icon,
+              active,
+              onSelect: active ? navigation.panels.closeMainView : () => navigation.panels.openMainView(view.id),
+            }
+          }),
         ]}
+        labelled={simple}
         railFooter={(
           <AppDock
             killing={chrome.killing}

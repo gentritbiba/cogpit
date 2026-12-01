@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AutomationsPanel } from "../AutomationsPanel"
 import type { AutomationRun, AutomationTask } from "../../../shared/contracts/automations"
 import type { WorkspacePanelProps } from "@/plugin-api"
+import { makeProviderUpdateInfo } from "@/__tests__/fixtures"
+import { _resetAgentAvailabilityForTests, refreshAgentAvailability } from "@/lib/agents/availability"
 
 const mocks = vi.hoisted(() => ({
   allowed: true,
@@ -13,10 +15,16 @@ const mocks = vi.hoisted(() => ({
   act: vi.fn(),
   actOnRun: vi.fn(),
   fetchRuns: vi.fn(async () => [] as AutomationRun[]),
+  providerUpdates: vi.fn(),
+  instances: [] as Array<{ id: string; agent: string; label: string; retired?: boolean }>,
+}))
+vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
+  fetchProviderUpdates: mocks.providerUpdates,
 }))
 vi.mock("@/hooks/useCapability", () => ({ useCapability: () => mocks.allowed }))
 vi.mock("@/hooks/useModelOptions", () => ({ useModelOptions: () => [{ value: "sonnet", label: "Sonnet" }] }))
-vi.mock("@/lib/auth", () => ({ authFetch: async () => new Response(JSON.stringify({ instances: [] })) }))
+vi.mock("@/lib/auth", () => ({ authFetch: async () => new Response(JSON.stringify({ instances: mocks.instances })) }))
 vi.mock("@/hooks/useAutomations", () => ({
   useAutomations: () => ({
     tasks: mocks.tasks, error: null, refresh: vi.fn(), save: mocks.save, remove: vi.fn(), act: mocks.act, rotate: vi.fn(),
@@ -34,7 +42,9 @@ const task: AutomationTask = {
 }
 
 beforeEach(() => {
-  mocks.allowed = true; mocks.tasks = []; mocks.runs = []
+  mocks.allowed = true; mocks.tasks = []; mocks.runs = []; mocks.instances = []
+  mocks.providerUpdates.mockReset().mockResolvedValue([])
+  _resetAgentAvailabilityForTests()
   mocks.fetchRuns.mockReset().mockImplementation(async () => mocks.runs)
   mocks.save.mockReset().mockResolvedValue({ task, webhookSecret: "whsec_abc" })
   mocks.act.mockReset().mockResolvedValue({}); mocks.actOnRun.mockReset().mockResolvedValue({})
@@ -61,6 +71,27 @@ describe("scheduled tasks panel", () => {
     expect(state).toBe("active")
     expect(definition).toMatchObject({ project: { cwd: "/repo", dirName: expect.any(String) }, schedule: { kind: "daily", time: "09:00" }, webhook: { enabled: true, scheme: "cogpit" } })
     expect(await screen.findByText("whsec_abc")).toBeTruthy()
+  })
+
+  it("offers the agents that are set up, and those with an account of their own", async () => {
+    mocks.providerUpdates.mockResolvedValue([
+      makeProviderUpdateInfo({ provider: "claude", signedIn: false }),
+      makeProviderUpdateInfo({ provider: "codex" }),
+      makeProviderUpdateInfo({ provider: "copilot", signedIn: false }),
+      makeProviderUpdateInfo({ provider: "antigravity", installed: false }),
+    ])
+    mocks.instances = [
+      { id: "work", agent: "copilot", label: "Work" },
+      { id: "old", agent: "antigravity", label: "Old", retired: true },
+    ]
+    await refreshAgentAvailability()
+    const user = userEvent.setup()
+    render(<AutomationsPanel {...props} />)
+    await user.click(screen.getByRole("button", { name: /New task/ }))
+
+    const provider = screen.getByLabelText<HTMLSelectElement>("Provider")
+    expect(provider).toHaveValue("codex")
+    await waitFor(() => expect([...provider.options].map((option) => option.value)).toEqual(["codex", "copilot"]))
   })
 
   it("lists a task with its webhook reach, run controls and per-state run actions", async () => {

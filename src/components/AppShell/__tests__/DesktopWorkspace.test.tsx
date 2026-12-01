@@ -212,6 +212,7 @@ function makeProps(
       onStartNewSessionWith: vi.fn(),
       newSessionModel: { selectedModel: "", onModelChange: vi.fn(), selectedEffort: "", onEffortChange: vi.fn() },
       onStartNewFolder: vi.fn(),
+      onStartInStartFolder: vi.fn(),
       onSelectProject: vi.fn(),
       onOpenPaletteProject: vi.fn(),
       liveSessionsRefreshRef: { current: null },
@@ -448,6 +449,55 @@ describe("DesktopWorkspace", () => {
     expect(screen.getByRole("button", { name: "Mission Control" })).toHaveClass("bg-sidebar-primary")
     expect(screen.queryByRole("button", { name: "Agent files" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Plugins" })).not.toBeInTheDocument()
+  })
+
+  describe("the rail", () => {
+    const view = (id: string, label: string, inRail: boolean): EditionMainView => ({
+      id, label, icon: Users, keywords: id, inRail, isAvailable: () => true, Component: () => null,
+    })
+    const rail = () => screen.getByRole("complementary", { name: "Workspace panels" })
+
+    afterEach(() => {
+      __resetEditionUiForTest()
+      localStorage.clear()
+    })
+
+    it("has a button for each edition view that asks for one, which opens and closes it", () => {
+      __installEditionUiForTest({ mainViews: [view("connections", "Connections", true), view("reports", "Reports", false)] })
+      setContexts({ session: makeSession() })
+      const props = makeProps()
+      const { rerender } = render(<DesktopWorkspace {...props} />)
+      expect(within(rail()).queryByRole("button", { name: "Reports" })).not.toBeInTheDocument()
+
+      fireEvent.click(within(rail()).getByRole("button", { name: "Connections" }))
+      expect(props.navigation.panels.openMainView).toHaveBeenCalledExactlyOnceWith("connections")
+
+      setContexts({ mainView: "extension", extensionViewId: "connections" })
+      rerender(<DesktopWorkspace {...props} navigation={{ ...props.navigation }} />)
+      const open = within(rail()).getByRole("button", { name: "Connections" })
+      expect(open).toHaveAttribute("aria-pressed", "true")
+      fireEvent.click(open)
+      expect(props.navigation.panels.closeMainView).toHaveBeenCalledOnce()
+    })
+
+    it("is labelled in the simple view, without the panels about what a session is made of", () => {
+      localStorage.setItem("cogpit:simple-view", "1")
+      setContexts({ session: makeSession() })
+      const props = makeProps()
+      props.project.currentCwd = "/workspace/current"
+      props.project.hasFileChanges = true
+      // Open from before the simple view was turned on.
+      props.navigation.panels.activeWorkspacePanel = "cogpit.worktrees"
+
+      render(<DesktopWorkspace {...props} />)
+
+      expect(within(rail()).getByRole("button", { name: "Mission Control" })).toHaveTextContent("Home")
+      expect(within(rail()).getByRole("button", { name: "File changes" })).toHaveTextContent("File changes")
+      for (const name of ["Worktrees", "Session details", "Scheduled tasks"]) {
+        expect(within(rail()).queryByRole("button", { name })).not.toBeInTheDocument()
+      }
+      expect(screen.queryByTestId("worktrees-panel")).not.toBeInTheDocument()
+    })
   })
 
   it("mounts the app dock in the rail's footer and wires the terminal toggle", () => {

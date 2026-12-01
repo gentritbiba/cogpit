@@ -14,13 +14,13 @@ Cogpit drives a coding agent: Claude Code, OpenAI Codex, GitHub Copilot CLI or G
 
 ## 3. Open your project folder
 
-Choose **Open a folder…** and go to the folder your project lives in. You can also type a path, such as `~/code/my-site`. The agent works only inside the folder you choose, so pick the project's own folder: Cogpit warns you if you are about to choose your whole home folder. Then choose **Use this folder**.
+Choose **Choose a folder** and go to the folder your project lives in. You can also type a path, such as `~/code/my-site`. The agent works only inside the folder you choose, so pick the project's own folder: Cogpit warns you if you are about to choose your whole home folder. Then choose **Use this folder**.
 
 ![The folder browser, with Use this folder](images/first-session-folder.png)
 
 ## 4. Send your first task
 
-Describe what you want in the box, or click one of the examples under it. A task that only reads, such as "Explain what this project does", is a good first one. The chips in the box show which agent and model will run, and its **access**. A new install starts on **Ask** (Codex calls it **Workspace**), so the agent asks before it runs a command or changes a file. Press Enter to send.
+Describe what you want in the box, or click one of the examples under it. A task that only reads, such as "Explain what this project does", is a good first one. The chips in the box show the folder, which model will run, and its **access**. A new install starts on **Ask** (Codex calls it **Workspace**), so the agent asks before it runs a command or changes a file. Press Enter to send.
 
 ![A first task typed in, with the agent asking first](images/first-session-task.png)
 

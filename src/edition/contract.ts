@@ -33,6 +33,8 @@ export interface EditionMainView {
   isAvailable(identity: EditionIdentity): boolean
   /** Asked once per app mount, when the view first becomes available, until a view opens; true opens it. */
   openOnStart?(): boolean
+  /** A button of its own in the desktop rail, beside Mission Control. */
+  inRail?: boolean
   /** Full screen on mobile, so it swallows the tab swipe. */
   locksSwipe?: boolean
   Component: ComponentType<{ onClose(): void }>
@@ -87,6 +89,12 @@ export interface ComposerControlsProps {
   mobile?: boolean
 }
 
+/** The home's own greeting for a signed-in account: what it can set up before its first task. */
+export interface HomeWelcomeProps {
+  /** Opens one of the edition's main views by id. */
+  onOpenMainView(id: string): void
+}
+
 export interface EditionUi {
   SetupScreen?: ComponentType<SetupScreenProps>
   /** Under the sign-in form of a server with accounts. */
@@ -97,6 +105,8 @@ export interface EditionUi {
   SessionHeaderActions?: ComponentType<{ sessionId: string }>
   /** In the composer's settings, for every session the caller can message and the next one to start. */
   ComposerControls?: ComponentType<ComposerControlsProps>
+  /** On the home, under its composer; decides itself whether it has anything to say. */
+  HomeWelcome?: ComponentType<HomeWelcomeProps>
   /** Beside a session in every session list; `access` is what the row carries, which an edition may extend. */
   SessionBadges?: ComponentType<{ access: ListedAccess | undefined }>
   /** Stands for "View only" under a session the user can read but not drive. */

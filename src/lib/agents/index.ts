@@ -14,6 +14,7 @@
  * before a byte is read and is what the URL carries. `ParsedSession.agentKind`
  * is the parser's own finding and cross-checks it; it never overrides it.
  */
+import { splitInstanceDirName } from "../../../shared/session/instances"
 import {
   AGENT_KINDS,
   allDescriptors,
@@ -140,7 +141,8 @@ function normalizeProjectPath(path: string): string {
 /**
  * Find the project directory `kind` would use for `cwd` among the projects the
  * server reported. Needed because Claude's dirName encoding is lossy, so its
- * directory can only be discovered, never recomputed.
+ * directory can only be discovered, never recomputed. A directory under an
+ * account of its own is another account's, never this one's.
  */
 export function findProjectDirNameForCwd(
   projects: readonly ProjectDirEntry[],
@@ -150,6 +152,7 @@ export function findProjectDirNameForCwd(
   const normalizedCwd = normalizeProjectPath(cwd)
   return projects.find((project) =>
     descriptorForDirName(project.dirName).kind === kind
+    && splitInstanceDirName(project.dirName).instanceId === "default"
     && normalizeProjectPath(project.path) === normalizedCwd
   )?.dirName ?? null
 }

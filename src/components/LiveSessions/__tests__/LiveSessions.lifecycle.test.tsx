@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, MouseEvent, MutableRefObject, ReactElement, ReactNode } from "react"
 import { cloneElement, isValidElement } from "react"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ActiveSessionInfo } from "../types"
@@ -22,7 +22,6 @@ import {
 import { __resetSessionAccessForTest, knownSessionAccess, publishListsStale } from "@/lib/sessionAccess"
 import { __resetEditionUiForTest } from "@/edition/registry"
 import { installStubListFilter } from "@/__tests__/listFilter"
-import { onFolderBrowserRequest } from "@/lib/folders"
 
 /**
  * The inventory (fetching, aborting, caching) moved to SessionInventoryProvider
@@ -786,9 +785,10 @@ describe("LiveSessions focused on a project", () => {
       { ...session("lib-1"), dirName: "-home-me-lib", cwd: "/home/me/lib" },
     )
 
+    const onNewSession = vi.fn()
     await act(async () => {
       renderLive(
-        <LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={vi.fn()} onNewFolder={vi.fn()} defaultAgentKind="claude" />,
+        <LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={onNewSession} onNewFolder={vi.fn()} defaultAgentKind="claude" />,
       )
     })
 
@@ -796,7 +796,10 @@ describe("LiveSessions focused on a project", () => {
     expect(screen.queryByTestId("card-app-1")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Delete app-1" })).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Focused on me/lib. Change project" })).toHaveAttribute("title", "1 session")
-    expect(screen.getByRole("button", { name: "New session in me/lib" })).toBeInTheDocument()
+    const newSession = screen.getByRole("button", { name: "New session" })
+    expect(newSession.getAttribute("title")).toMatch(/^New session in me\/lib/)
+    fireEvent.click(newSession)
+    expect(onNewSession).toHaveBeenCalledExactlyOnceWith("-home-me-lib", "/home/me/lib")
   })
 
   it("loads the project's older sessions on request and merges them in", async () => {
@@ -873,54 +876,60 @@ describe("LiveSessions new session", () => {
   }
   const pickerOpen = () => screen.getByTestId("new-session-picker").closest("[data-popover-open]")?.getAttribute("data-popover-open")
 
-  it("offers a New button across every project that opens the project picker", async () => {
+  async function startAcrossProjects(rows: ActiveSessionInfo[], activeSessionKey: string | null = null) {
     window.history.replaceState(null, "", "/")
-    inventory([{ ...session("app-1"), cwd: "/home/me/app" }])
-
+    inventory(rows)
+    const props = { onNewSession: vi.fn(), onNewFolder: vi.fn() }
     await act(async () => {
-      renderLive(
-        <LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={vi.fn()} onNewFolder={vi.fn()} defaultAgentKind="claude" />,
-      )
+      renderLive(<LiveSessions activeSessionKey={activeSessionKey} onSelectSession={vi.fn()} {...props} defaultAgentKind="claude" />)
     })
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New session" }))
+    })
+    return props
+  }
+  const app = { ...session("app-1"), dirName: "-home-me-app", cwd: "/home/me/app", lastModified: "2026-09-11T10:00:00Z" }
+  const lib = { ...session("lib-1"), dirName: "-home-me-lib", cwd: "/home/me/lib", lastModified: "2026-01-01T10:00:00Z" }
 
-    const button = screen.getByRole("button", { name: "New session" })
-    expect(button).toHaveTextContent("")
-    expect(screen.queryByRole("button", { name: /^New session in/ })).not.toBeInTheDocument()
+  it("starts in the project worked in last while no session is open", async () => {
+    const { onNewSession } = await startAcrossProjects([app, lib])
+
+    expect(onNewSession).toHaveBeenCalledExactlyOnceWith("-home-me-app", "/home/me/app")
     expect(pickerOpen()).toBe("false")
   })
 
-  it("starts a session in another folder from the list options", async () => {
-    window.history.replaceState(null, "", "/")
-    inventory([{ ...session("app-1"), cwd: "/home/me/app" }])
-    const requested = vi.fn()
-    const stop = onFolderBrowserRequest(requested)
+  it("starts in the open session's project", async () => {
+    const { onNewSession } = await startAcrossProjects([app, lib], `${lib.dirName}/${lib.fileName}`)
 
-    await act(async () => {
-      renderLive(
-        <LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={vi.fn()} onNewFolder={vi.fn()} defaultAgentKind="claude" />,
-      )
-    })
-    fireEvent.click(screen.getByRole("button", { name: "Session list options" }))
-    fireEvent.click(screen.getByRole("menuitem", { name: "New session in another folder…" }))
-
-    expect(requested).toHaveBeenCalledOnce()
-    stop()
+    expect(onNewSession).toHaveBeenCalledExactlyOnceWith("-home-me-lib", "/home/me/lib")
   })
 
-  it("leaves the folder item out of the list options without the folder handlers", async () => {
-    window.history.replaceState(null, "", "/")
-    inventory([{ ...session("app-1"), cwd: "/home/me/app" }])
+  it("starts in the checkout of a worktree's session", async () => {
+    const worktree = { ...session("wt-1"), dirName: "-home-me-app--claude-worktrees-fix", cwd: "/home/me/app/.claude/worktrees/fix" }
+    const { onNewSession } = await startAcrossProjects([worktree])
 
-    await act(async () => {
-      renderLive(<LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} />)
-    })
-    fireEvent.click(screen.getByRole("button", { name: "Session list options" }))
-
-    expect(screen.queryByRole("menuitem", { name: /another folder/ })).not.toBeInTheDocument()
-    expect(screen.getByRole("menuitem", { name: "Refresh sessions" })).toBeInTheDocument()
+    expect(onNewSession).toHaveBeenCalledExactlyOnceWith("-home-me-app", "/home/me/app")
   })
 
-  it("starts from an empty list through the same picker and offers nothing older", async () => {
+  it("starts where the server says before there is any session", async () => {
+    window.history.replaceState(null, "", "/")
+    mocks.authFetch.mockImplementation((input: string) => {
+      if (input.startsWith("/api/active-sessions") || input === "/api/running-processes") return Promise.resolve(jsonResponse([]))
+      return new Promise<Response>(() => {})
+    })
+    const onNewInStartFolder = vi.fn(async () => "started" as const)
+    await act(async () => {
+      renderLive(<LiveSessions activeSessionKey={null} onSelectSession={vi.fn()} onNewSession={vi.fn()} onNewFolder={vi.fn()} onNewInStartFolder={onNewInStartFolder} defaultAgentKind="claude" />)
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "New session" })[0])
+    })
+
+    expect(onNewInStartFolder).toHaveBeenCalledOnce()
+  })
+
+  it("starts from an empty list through the project picker and offers nothing older", async () => {
     window.history.replaceState(null, "", "/")
     inventory([])
 
@@ -932,7 +941,8 @@ describe("LiveSessions new session", () => {
 
     expect(screen.getByText("No sessions yet")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Load older sessions" })).not.toBeInTheDocument()
-    const emptyStateButton = screen.getAllByRole("button", { name: "New session" }).find((button) => button.textContent === "New session")!
+    const emptyState = screen.getByText("No sessions yet").closest<HTMLElement>("[data-slot=empty]")!
+    const emptyStateButton = within(emptyState).getByRole("button", { name: "New session" })
     expect(pickerOpen()).toBe("false")
 
     fireEvent.click(emptyStateButton)

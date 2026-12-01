@@ -78,9 +78,11 @@ import { useCan } from "@/hooks/useCapability"
 import {
   agentKindForDirName,
   capabilitiesFor,
+  projectDirNameFor,
   rootSessionIdOf,
   sessionIdFromFileName,
 } from "@/lib/agents"
+import { registerContinueWith, unansweredRequest } from "@/lib/agents/continueWith"
 import { LoginScreen } from "@/components/LoginScreen"
 import { useNetworkAuth } from "@/hooks/useNetworkAuth"
 import { DefaultGateScreen } from "@/edition/DefaultGateScreen"
@@ -483,8 +485,10 @@ export default function App() {
     liveSessionsRefreshRef,
     pendingSessionInfo,
     pendingAgentKindChange,
+    pendingAccountAgent,
     handleStartNewSession,
     handleStartNewFolder,
+    handleStartInStartFolder,
   } = useProjectSessionLaunch({
     permissionsConfig: perms.config,
     dispatch,
@@ -530,7 +534,7 @@ export default function App() {
   const [queuedFirstMessage, setQueuedFirstMessage] = useState<{ message: string; images?: Array<{ data: string; mediaType: string }>; settle: (sent: boolean) => void } | null>(null)
   const setPermissionModeFor = perms.setModeFor
   const handleStartNewSessionWith = useCallback(async (dirName: string, cwd: string | undefined, message: string, images?: Array<{ data: string; mediaType: string }>, permissionMode?: PermissionMode) => {
-    await handleStartNewSession(dirName, cwd)
+    if (!await handleStartNewSession(dirName, cwd, true)) return false
     // Access chosen on the home is the new session's: stored only once the
     // session open behind the home is closed, so it never changes that one.
     if (permissionMode) setPermissionModeFor(agentKindForDirName(dirName), permissionMode)
@@ -807,6 +811,21 @@ export default function App() {
   const handleProviderHandoffOpenChange = useCallback((open: boolean) => {
     setProviderHandoffSessionId((owner) => open ? currentSessionId : owner === currentSessionId ? null : owner)
   }, [currentSessionId])
+
+  // Another agent takes the request over as its own session; one the first
+  // agent already worked on takes the conversation with it instead.
+  const hasOlderTurns = chunkedSession.hasMore
+  const drivable = readOnlyReason === null
+  useEffect(() => {
+    if (!sessionCwd || !drivable) return
+    return registerContinueWith((kind) => {
+      const request = hasOlderTurns ? null : unansweredRequest(getSession())
+      const dirName = projectDirNameFor(kind, sessionCwd)
+      if (request) void handleStartNewSessionWith(dirName, sessionCwd, request.text, request.images)
+      else if (canHandoff) handleProviderHandoff()
+      else void handleStartNewSession(dirName, sessionCwd)
+    })
+  }, [sessionCwd, drivable, hasOlderTurns, getSession, canHandoff, handleProviderHandoff, handleStartNewSession, handleStartNewSessionWith])
 
   // Collect all error messages for toast display — first non-null wins
   const activeError = actions.loadError || createError || null
@@ -1149,7 +1168,8 @@ export default function App() {
     <ChatInputSettings
       mobile={isMobile}
       agentKind={currentAgentKind}
-      onAgentKindChange={isNewSession ? pendingAgentKindChange : undefined}
+      accountAgentKind={isNewSession ? pendingAccountAgent : null}
+      onAgentKindChange={isNewSession ? (kind) => { void pendingAgentKindChange(kind) } : undefined}
       selectedModel={selectedModel}
       onModelChange={setSelectedModel}
       selectedEffort={effectiveEffort}
@@ -1289,6 +1309,7 @@ export default function App() {
             onStartNewSessionWith: handleStartNewSessionWith,
             newSessionModel,
             onStartNewFolder: handleStartNewFolder,
+            onStartInStartFolder: handleStartInStartFolder,
             onSelectProject: handleSelectProject,
             liveSessionsRefreshRef,
             onPrefetchSession: prefetchSession,
@@ -1355,6 +1376,7 @@ export default function App() {
             onStartNewSessionWith: handleStartNewSessionWith,
             newSessionModel,
             onStartNewFolder: handleStartNewFolder,
+            onStartInStartFolder: handleStartInStartFolder,
             onSelectProject: handleSelectProject,
             onOpenPaletteProject: handleOpenPaletteProject,
             liveSessionsRefreshRef,

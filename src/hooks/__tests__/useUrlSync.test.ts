@@ -23,6 +23,7 @@ const sessions: SessionController = {
   suspend: vi.fn(),
   resume: vi.fn(),
   showing: vi.fn(() => null),
+  navigation: vi.fn(() => 0),
 }
 const mockedAuthFetch = vi.mocked(authFetch)
 

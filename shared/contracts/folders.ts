@@ -1,7 +1,8 @@
 /**
  * The folder browser a remote Cogpit uses to pick where a new session starts:
  * `GET /api/folders?path=<absolute or ~/…>` lists one folder's subfolders on
- * the server, `POST /api/folders` makes a new one.
+ * the server, `POST /api/folders` makes a new one, and `POST /api/folders/start`
+ * names the one to start in.
  */
 
 /** Most subfolders one listing returns; `truncated` says the folder holds more. */
@@ -45,6 +46,14 @@ export interface CreateFolderRequest {
 /** `POST /api/folders` answer. */
 export interface CreatedFolder {
   path: string
+}
+
+/**
+ * `POST /api/folders/start`: the folder the caller's work starts in until they
+ * choose another; null where the server leaves the choice to them.
+ */
+export interface StartFolder {
+  path: string | null
 }
 
 function hasControlCharacter(name: string): boolean {

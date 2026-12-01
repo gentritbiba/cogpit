@@ -3,10 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { ConversationActions } from "../ConversationActions"
 import type { ConversationState } from "@/lib/conversationState"
+import { makeProviderUpdateInfo } from "@/__tests__/fixtures"
+import { AGENT_KINDS } from "@/lib/agents"
+import { _resetAgentAvailabilityForTests } from "@/lib/agents/availability"
 
 const animationsDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getAnimations")
-const mocks = vi.hoisted(() => ({ events: [] as string[], navigationPopups: [] as boolean[], fetch: vi.fn(), navigate: vi.fn(), state: null as ConversationState | null }))
+const mocks = vi.hoisted(() => ({ events: [] as string[], navigationPopups: [] as boolean[], fetch: vi.fn(), navigate: vi.fn(), providerUpdates: vi.fn(), state: null as ConversationState | null }))
 vi.mock("@/lib/auth", () => ({ authFetch: mocks.fetch }))
+vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
+  fetchProviderUpdates: mocks.providerUpdates,
+}))
 vi.mock("@/lib/conversationState", () => {
   const state: ConversationState = {
     conversation: { id: "conversation", revision: 1, createdAt: 1, updatedAt: 1, binding: { hostId: "local", agent: "acp", instanceId: "account", sessionId: "source", cwd: "/workspace", filePath: "/workspace/source.jsonl", nativeSessionId: "native" } },
@@ -33,6 +40,8 @@ beforeEach(() => {
   mocks.events.length = 0
   mocks.navigationPopups.length = 0
   mocks.navigate.mockReset()
+  mocks.providerUpdates.mockReset().mockResolvedValue([])
+  _resetAgentAvailabilityForTests()
   mocks.state!.pendingTransition = null
   mocks.fetch.mockReset().mockImplementation(async (url: string) => ({ ok: true, json: async () => url === "/api/provider-instances" ? { instances: [] } : { dirName: "target", fileName: "target.jsonl" } }))
 })
@@ -128,5 +137,43 @@ describe("conversation handoff navigation", () => {
     else rerender(<HandoffActions sessionId="another-session" onOpen={mocks.navigate} />)
     await act(async () => completeRequest())
     expect(mocks.navigate).not.toHaveBeenCalled()
+  })
+})
+
+describe("the handoff's target", () => {
+  const ready = (provider: "claude" | "codex" | "copilot", signedIn = true) => makeProviderUpdateInfo({ provider, signedIn })
+
+  async function handoff(agent: "claude" | "acp" = "acp") {
+    const conversation = mocks.state!.conversation
+    mocks.state!.conversation = { ...conversation!, binding: { ...conversation!.binding, agent } }
+    render(<HandoffActions sessionId="source" onOpen={mocks.navigate} />)
+    fireEvent.click(screen.getByRole("button", { name: "Open provider handoff" }))
+    await screen.findByRole("button", { name: "Start context handoff" })
+    await act(async () => {})
+    mocks.state!.conversation = conversation
+  }
+  const trigger = () => screen.getByRole("combobox", { name: "Handoff provider" })
+
+  it("is one that is set up, other than the conversation's own", async () => {
+    mocks.providerUpdates.mockResolvedValue([ready("claude"), ready("copilot"), ready("codex", false)])
+    await handoff("claude")
+
+    expect(trigger()).toHaveTextContent("GitHub Copilot")
+  })
+
+  it("offers only the agents that are set up", async () => {
+    mocks.providerUpdates.mockResolvedValue([ready("claude"), ready("copilot"), ready("codex", false)])
+    await handoff()
+    fireEvent.click(trigger())
+
+    const options = (await screen.findAllByRole("option")).map((option) => option.textContent)
+    expect(options).toEqual(["Claude Code · Default profile", expect.stringMatching(/Copilot.* · Default profile/)])
+  })
+
+  it("offers every agent while the server has named none set up", async () => {
+    await handoff()
+    fireEvent.click(trigger())
+
+    expect(await screen.findAllByRole("option")).toHaveLength(AGENT_KINDS.length)
   })
 })

@@ -1,15 +1,20 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createServer, type Server } from "node:http"
-import { access, mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises"
+import { access, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-const { mayActHostWide, reportAuthEvent } = vi.hoisted(() => ({ mayActHostWide: vi.fn(() => true), reportAuthEvent: vi.fn() }))
+const { mayActHostWide, reportAuthEvent, startFolderFor } = vi.hoisted(() => ({
+  mayActHostWide: vi.fn(() => true),
+  reportAuthEvent: vi.fn(),
+  startFolderFor: vi.fn(async (): Promise<string | null> => null),
+}))
 vi.mock("../../edition", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../edition")>(),
   mayActHostWide,
   reportAuthEvent,
+  startFolderFor,
 }))
 
 import { registerFolderRoutes } from "../../routes/folders"
@@ -23,6 +28,7 @@ beforeEach(async () => {
   process.env.COGPIT_PROJECTS_ROOT = root
   reportAuthEvent.mockReset()
   mayActHostWide.mockReturnValue(true)
+  startFolderFor.mockResolvedValue(null)
   registerFolderRoutes((_path, handler) => {
     server = createServer((req, res) => {
       // Express strips the mount path; this stand-in serves nothing else.
@@ -174,9 +180,52 @@ describe("a caller who may not act host-wide", () => {
   })
 })
 
+describe("POST /api/folders/start", () => {
+  async function start() {
+    const response = await fetch(`${base}/start`, { method: "POST" })
+    return { status: response.status, body: await response.json() }
+  }
+
+  it("answers the folder the edition names, or none where it leaves the choice open", async () => {
+    expect(await start()).toEqual({ status: 200, body: { path: null } })
+
+    startFolderFor.mockResolvedValue(root)
+    expect(await start()).toEqual({ status: 200, body: { path: root } })
+  })
+
+  it("refuses a folder that is not there, or is not a folder", async () => {
+    const missing = join(root, "missing")
+    startFolderFor.mockResolvedValue(missing)
+    expect(await start()).toEqual({ status: 404, body: { error: `The folder ${missing} does not exist`, code: "NOT_FOUND" } })
+
+    const file = join(root, "file.txt")
+    await writeFile(file, "")
+    startFolderFor.mockResolvedValue(file)
+    expect((await start()).status).toBe(400)
+  })
+
+  it("keeps a caller who may not act host-wide inside the projects root", async () => {
+    mayActHostWide.mockReturnValue(false)
+    await mkdir(join(root, "mine"))
+    startFolderFor.mockResolvedValue(join(root, "mine"))
+    expect(await start()).toEqual({ status: 200, body: { path: join(root, "mine") } })
+
+    startFolderFor.mockResolvedValue(dirname(root))
+    expect(await start()).toEqual({
+      status: 403, body: { error: `Only folders inside ${root} are open to you`, code: "FORBIDDEN" },
+    })
+  })
+
+  it("lets whoever acts host-wide start anywhere", async () => {
+    startFolderFor.mockResolvedValue(dirname(root))
+    expect(await start()).toEqual({ status: 200, body: { path: dirname(root) } })
+  })
+})
+
 describe("what the route leaves to others", () => {
   it.each([
     ["a sub-path", "GET", "/child"],
+    ["reading the start folder, which may make it", "GET", "/start"],
     ["another method", "PUT", ""],
   ])("passes on %s", async (_label, method, suffix) => {
     const response = await fetch(`${base}${suffix}`, { method })

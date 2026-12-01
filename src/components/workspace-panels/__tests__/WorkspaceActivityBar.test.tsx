@@ -104,6 +104,34 @@ describe("WorkspaceActivityBar", () => {
     expect(openConfig).toHaveBeenCalledOnce()
   })
 
+  it("names its buttons under their icons when labelled, the shorter name where there is one", () => {
+    const openHome = vi.fn()
+    const onTogglePanel = vi.fn()
+    const rail = (labelled: boolean) => (
+      <WorkspaceActivityBar
+        panels={panels}
+        context={context}
+        activePanelId="test.first"
+        onTogglePanel={onTogglePanel}
+        labelled={labelled}
+        actions={[{ id: "mission", title: "Mission Control", label: "Home", icon: Circle, active: false, onSelect: openHome }]}
+      />
+    )
+    const { rerender } = render(rail(false))
+    expect(screen.queryByText("Home")).not.toBeInTheDocument()
+    expect(screen.queryByText("Second panel")).not.toBeInTheDocument()
+
+    rerender(rail(true))
+
+    expect(screen.getByRole("button", { name: "Mission Control" })).toHaveTextContent("Home")
+    expect(screen.getByRole("button", { name: "Second panel" })).toHaveTextContent("Second panel")
+    expect(screen.getByRole("button", { name: "First panel" })).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(screen.getByText("Home"))
+    fireEvent.click(screen.getByText("Second panel"))
+    expect(openHome).toHaveBeenCalledOnce()
+    expect(onTogglePanel).toHaveBeenCalledExactlyOnceWith("test.second")
+  })
+
   it("renders the footer slot at the end of the rail, after the panel buttons", () => {
     render(
       <WorkspaceActivityBar

@@ -8,7 +8,7 @@ import { useAppContext } from "@/contexts/AppContext"
 import { useSessionControls } from "@/contexts/SessionContext"
 import type { HomeModelControls, HomeStart } from "@/components/home/HomeComposer"
 import type { EditionMainView } from "@/edition/contract"
-import type { PendingSessionInfo } from "@/components/session-browser/types"
+import type { PendingSessionInfo, StartInStartFolder } from "@/components/session-browser/types"
 import type { useAppHandlers } from "@/hooks/useAppHandlers"
 import type { useSessionActions } from "@/hooks/useSessionActions"
 
@@ -47,6 +47,7 @@ interface ShellNavigation {
   /** The model and effort a session started from the home uses. */
   newSessionModel: HomeModelControls
   onStartNewFolder: (cwd: string) => void
+  onStartInStartFolder: StartInStartFolder
   onSelectProject: (dirName: string | null) => void
   liveSessionsRefreshRef: MutableRefObject<(() => void) | null>
   onPrefetchSession: (dirName: string, fileName: string) => void
@@ -77,6 +78,7 @@ export function PrimarySessionBrowser({
       onOpenQuoteSource={actions.handleOpenQuoteSource}
       onNewSession={navigation.onStartNewSession}
       onNewFolder={navigation.onStartNewFolder}
+      onNewInStartFolder={navigation.onStartInStartFolder}
       defaultAgentKind={config.defaultAgentKind}
       creatingSession={navigation.creatingSession}
       pendingSession={navigation.pendingSession}
