@@ -48,9 +48,10 @@ export function raiseHostPrompt(prompt: HostPrompt, signal: AbortSignal): Promis
   })
 }
 
-/** Every raised prompt, as `req` may see it: one they cannot answer says whom it waits for and withholds its link. */
-export function listHostPrompts(req: IncomingMessage): MissionControlElicitation[] {
-  return Array.from(pending.values(), ({ prompt, listed }) => {
+/** Every raised prompt, or one session's, as `req` may see it: one they cannot answer says whom it waits for and withholds its link. */
+export function listHostPrompts(req: IncomingMessage, sessionId: string | null = null): MissionControlElicitation[] {
+  const asked = [...pending.values()].filter(({ listed }) => sessionId === null || listed.sessionId === sessionId)
+  return asked.map(({ prompt, listed }) => {
     const { answerableBy } = prompt
     if (answerableBy.allows(req)) return listed
     const { url: _url, ...withoutLink } = listed

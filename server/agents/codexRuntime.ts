@@ -447,11 +447,12 @@ async function startLegacy(
     const reader = createInterface({ input: child.stdout! })
     reader.on("line", (line: string) => {
       if (stdoutLines.length < MAX_INITIAL_STDOUT_LINES) stdoutLines.push(line)
-      if (settled) return
+      // Read even once its transcript was found first: the id the CLI itself reports is the one to go by.
       try {
         const event = JSON.parse(line)
         if (event.type === "thread.started" && typeof event.thread_id === "string") announce(event.thread_id)
       } catch { /* ignore non-JSON diagnostics */ }
+      if (settled) return
       const identity = identityFromMetaLine(line)
       if (!identity) return
       announce(identity.sessionId)

@@ -38,7 +38,7 @@ export function connectionEnv(connections: AgentConnections | null, onCommandLin
 interface LaunchedProcess {
   sessionId: string
   running: boolean
-  backgroundAgents: ReadonlySet<string>
+  backgroundTasks: number
   connections: AgentConnections | null
 }
 
@@ -50,7 +50,7 @@ interface LaunchedProcess {
  */
 export function hasOutdatedConnections(launched: LaunchedProcess): boolean {
   if (connectionsOf(launched.sessionId)?.revision === launched.connections?.revision) return false
-  return !launched.running && launched.backgroundAgents.size === 0
+  return !launched.running && launched.backgroundTasks === 0
 }
 
 /** The launch options that keep the host's own MCP servers and account connectors from a process that may not have them. */

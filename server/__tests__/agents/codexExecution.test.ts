@@ -317,6 +317,15 @@ describe("Codex execution mappings", () => {
     expect(runtime.call).toHaveBeenCalledTimes(3)
   })
 
+  it("reloads a thread another one may have loaded, once there is something to hold it to", async () => {
+    const runtime = client({ resumeThread: vi.fn().mockResolvedValue({ thread: thread({ id: "thread-child" }) }) })
+    edition.connectionsForAgent.mockReturnValue(connections("one"))
+    await continueCodexExecution(runtime, "thread-child", { cwd: "/work", message: "Continue" })
+    expect(runtime.call).toHaveBeenCalledExactlyOnceWith("thread/unsubscribe", { threadId: "thread-child" })
+    await continueCodexExecution(runtime, "thread-child", { cwd: "/work", message: "Again" })
+    expect(runtime.call).toHaveBeenCalledOnce()
+  })
+
   it("steers an active turn discovered while resuming", async () => {
     const runtime = client({
       resumeThread: vi.fn().mockResolvedValue({

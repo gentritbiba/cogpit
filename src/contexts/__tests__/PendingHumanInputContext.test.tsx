@@ -359,6 +359,69 @@ describe("PendingHumanInputProvider", () => {
     expect(screen.getByTestId("perms").textContent).toBe("sess-p")
   })
 
+  describe("when reads overtake each other", () => {
+    /** The agent-prompts reads, each answered when the test says so. */
+    let reads: Array<(prompts: unknown) => void>
+
+    beforeEach(() => {
+      reads = []
+      mocks.authFetch.mockImplementation((url: string) => (url.startsWith("/api/agent-prompts")
+        ? new Promise<Response>((resolve) => { reads.push((prompts) => resolve(textResponse(prompts))) })
+        : Promise.resolve(textResponse({ bySession: {} }))))
+    })
+
+    const refresh = () => act(async () => { screen.getByRole("button", { name: "refresh" }).click() })
+    const answerElicitation = () => act(async () => { screen.getByRole("button", { name: "accept elicitation" }).click() })
+    const shown = () => screen.getByTestId("elicitations").textContent
+
+    it("keeps what the newest said", async () => {
+      renderProbe()
+      await refresh()
+      expect(reads).toHaveLength(2)
+
+      await act(async () => reads[1](NO_PROMPTS))
+      await act(async () => reads[0](ONE_ELICITATION))
+
+      expect(shown()).toBe("")
+    })
+
+    it("never brings an answered request back", async () => {
+      renderProbe()
+      await act(async () => reads[0](ONE_ELICITATION))
+      expect(shown()).toBe("sess-e")
+      await refresh()
+      await answerElicitation()
+      expect(reads).toHaveLength(3)
+      expect(shown()).toBe("")
+
+      await act(async () => reads[1](ONE_ELICITATION))
+      expect(shown()).toBe("")
+      await act(async () => reads[2](NO_PROMPTS))
+      expect(shown()).toBe("")
+    })
+
+    it("shows again what the server still lists after the answer", async () => {
+      renderProbe()
+      await act(async () => reads[0](ONE_ELICITATION))
+      await answerElicitation()
+      expect(shown()).toBe("")
+
+      await act(async () => reads[1](ONE_ELICITATION))
+
+      expect(shown()).toBe("sess-e")
+    })
+
+    it("still takes an older read when the newer one failed", async () => {
+      renderProbe()
+      mocks.authFetch.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"))
+      await refresh()
+
+      await act(async () => reads[0](ONE_ELICITATION))
+
+      expect(shown()).toBe("sess-e")
+    })
+  })
+
   it("shows prompts while the server answers slower than the poll interval", async () => {
     vi.useFakeTimers()
     mocks.authFetch.mockImplementation((url: string) => new Promise<Response>((resolve) => {

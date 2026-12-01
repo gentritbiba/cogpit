@@ -2595,9 +2595,9 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
       expect(hasOutdatedConnections(state)).toBe(false)
       connections.forAgent = () => ({ ...given, revision: "two" })
       expect(hasOutdatedConnections(state)).toBe(true)
-      state.backgroundAgents = new Set(["task"])
+      state.backgroundTasks = 1
       expect(hasOutdatedConnections(state)).toBe(false)
-      state.backgroundAgents = new Set()
+      state.backgroundTasks = 0
       state.running = true
       expect(hasOutdatedConnections(state)).toBe(false)
     })

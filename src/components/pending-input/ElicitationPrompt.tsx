@@ -113,6 +113,7 @@ export function ElicitationPrompt({ request, responding, onAnswer }: Elicitation
       {choice && onAnswer ? (
         <ElicitationChoice
           field={choice}
+          includesDecline={request.choicesIncludeDecline === true}
           declineLabel={request.declineLabel ?? "Decline"}
           disabled={responding}
           onChoose={(value) => onAnswer(request.requestId, { action: "accept", content: { [choice.name]: value } })}

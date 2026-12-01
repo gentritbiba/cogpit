@@ -325,9 +325,13 @@ export const claudeRuntime: AgentRuntime = {
     }
 
     requireInstalledCli()
+    const cwd = await resolveSessionCwd(req.cwd ?? outdated?.cwd, req.filePath)
+    // Another send opened a process for this session meanwhile: this message goes to that one.
+    const opened = sdkSessions.get(sessionId)
+    if (opened !== live && isSDKQueryLive(opened)) return claudeRuntime.send(sessionId, req)
     const state = resumeSDKSession({
       sessionId,
-      cwd: await resolveSessionCwd(req.cwd, req.filePath),
+      cwd,
       message: req.message ?? "",
       images: req.images,
       ...(outdated ? keepingSettings(outdated, sdkResumeOptions(req)) : sdkResumeOptions(req)),

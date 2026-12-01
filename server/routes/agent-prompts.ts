@@ -95,11 +95,11 @@ export function registerAgentPromptRoutes(use: UseFn) {
       return
     }
     const only = new URL(req.url || "/", "http://localhost").searchParams.get("sessionId")
-    const asked = ({ sessionId }: { sessionId: string }) => only === null || sessionId === only
-    const dialogs = listAgentPromptSessionIds().flatMap((sessionId) => getSDKUserDialogs(sessionId))
+    const asked = (sessionId: string) => only === null || sessionId === only
+    const elicitations = listPendingElicitations().filter(({ sessionId }) => asked(sessionId))
     sendJson(res, 200, {
-      elicitationsBySession: await visibleBySession(req, [...listPendingElicitations(), ...listHostPrompts(req)].filter(asked)),
-      dialogsBySession: await visibleBySession(req, dialogs.filter(asked)),
+      elicitationsBySession: await visibleBySession(req, [...elicitations, ...listHostPrompts(req, only)]),
+      dialogsBySession: await visibleBySession(req, listAgentPromptSessionIds().filter(asked).flatMap((sessionId) => getSDKUserDialogs(sessionId))),
     })
   })
 

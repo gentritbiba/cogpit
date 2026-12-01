@@ -49,6 +49,8 @@ export interface MissionControlElicitation {
   declineLabel?: string
   /** Opening the link is not the answer: the prompt stays until whoever raised it settles it. */
   staysOpen?: boolean
+  /** One of the choices is the refusal, so no separate one is offered. */
+  choicesIncludeDecline?: boolean
   /** `message` is Markdown. */
   markdown?: boolean
   /** Who may answer, when the caller may not: the prompt shows without its controls. */

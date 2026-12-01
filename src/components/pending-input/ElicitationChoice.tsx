@@ -19,11 +19,13 @@ export function soleChoice(fields: readonly MissionControlElicitationField[]): C
   return { ...field, options: field.options }
 }
 
-/** An answer that refuses the request itself, so declining it would say the same; a plain "no" only answers it. */
+/** Which of the choices is the refusal, where one is. */
 const DENIAL = /^(?:deny|denied|decline)/i
 
 interface ElicitationChoiceProps {
   field: ChoiceField
+  /** One of the choices refuses the request, so declining it apart would say the same. */
+  includesDecline: boolean
   declineLabel: string
   disabled: boolean
   onChoose: (value: string) => void
@@ -31,10 +33,10 @@ interface ElicitationChoiceProps {
 }
 
 /** One answer per button: the first is the suggested one, and refusing the request stays apart. */
-export function ElicitationChoice({ field, declineLabel, disabled, onChoose, onDecline }: ElicitationChoiceProps) {
+export function ElicitationChoice({ field, includesDecline, declineLabel, disabled, onChoose, onDecline }: ElicitationChoiceProps) {
   const labelId = useId()
-  const denials = field.options.filter((option) => DENIAL.test(option.value))
-  const [first, ...others] = field.options.filter((option) => !DENIAL.test(option.value))
+  const denials = includesDecline ? field.options.filter((option) => DENIAL.test(option.value)) : []
+  const [first, ...others] = field.options.filter((option) => !denials.includes(option))
 
   return (
     <div className="mt-3 flex flex-col gap-2">
@@ -64,7 +66,7 @@ export function ElicitationChoice({ field, declineLabel, disabled, onChoose, onD
             {option.label}
           </Button>
         ))}
-        {denials.length === 0 && (
+        {!includesDecline && (
           <Button variant="ghost" size="sm" disabled={disabled} onClick={onDecline}>{declineLabel}</Button>
         )}
       </div>

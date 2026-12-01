@@ -125,6 +125,8 @@ export interface SDKSessionState {
    * is replaced, never patched, and starts empty with each process.
    */
   backgroundAgents: ReadonlySet<string>
+  /** How many background tasks of any kind the process holds: agents, commands, MCP calls. They end with it. */
+  backgroundTasks: number
   abort: AbortController | null
   /** The live SDK Query handle. It stays alive across turn results while its input queue is open. */
   activeQuery: Query | null
@@ -665,6 +667,7 @@ function processSDKEvent(state: SDKSessionState, msg: SDKMessage): void {
   }
 
   if (msg.type === "system" && msg.subtype === "background_tasks_changed") {
+    state.backgroundTasks = msg.tasks.filter((task) => !task.ambient).length
     state.backgroundAgents = new Set(
       msg.tasks
         .filter((task) => !task.ambient && BACKGROUND_AGENT_TASK_TYPES.has(task.task_type))
@@ -826,6 +829,7 @@ function runQuery(state: SDKSessionState, prompt: string, opts: {
   state.abort = preparation ?? new AbortController()
   state.running = true
   state.backgroundAgents = NO_BACKGROUND_AGENTS
+  state.backgroundTasks = 0
   state.stderr = ""
 
   state.capabilities = NO_CAPABILITIES
@@ -914,6 +918,7 @@ function runQuery(state: SDKSessionState, prompt: string, opts: {
         state.subagentWatcher = null
         state.running = false
         state.backgroundAgents = NO_BACKGROUND_AGENTS
+        state.backgroundTasks = 0
         streamBus.clear(state.sessionId)
       }
       if (state.messageStream === messageStream) state.messageStream = null
@@ -1025,6 +1030,7 @@ function initSDKSessionState(opts: SDKSessionInitOpts): SDKSessionState {
     pendingUserDialogs: new Map(),
     running: false,
     backgroundAgents: NO_BACKGROUND_AGENTS,
+    backgroundTasks: 0,
     abort: null,
     activeQuery: null,
     messageStream: null,
@@ -1750,6 +1756,7 @@ function teardownState(state: SDKSessionState): void {
   state.pluginSkillLoading = false
   state.running = false
   state.backgroundAgents = NO_BACKGROUND_AGENTS
+  state.backgroundTasks = 0
 }
 
 export function stopSDKSession(sessionId: string): boolean {

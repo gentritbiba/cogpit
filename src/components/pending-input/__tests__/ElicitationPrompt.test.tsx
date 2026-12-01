@@ -199,41 +199,42 @@ describe("ElicitationPrompt", () => {
       }])
     }
 
+    /** One whose choices already say no to the request. */
+    function ownChoice(...options: Array<[value: string, label: string]>): MissionControlElicitation {
+      return { ...choice(...options), choicesIncludeDecline: true }
+    }
+
+    function buttonsOf(group: string): Array<string | null> {
+      return within(screen.getByRole("group", { name: group })).getAllByRole("button").map((button) => button.textContent)
+    }
+
     it("answers with one click", async () => {
       const user = userEvent.setup()
-      const onAnswer = renderPrompt(choice(["ALLOW", "Send"], ["DENY", "Don't send"]))
+      const onAnswer = renderPrompt(ownChoice(["ALLOW", "Send"], ["DENY_ONCE", "Don't send"]))
 
       expect(screen.getByText("Decision")).toBeInTheDocument()
-      expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: "Send" }))
 
       expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "ALLOW" } })
     })
 
-    it("answers no with the request's own words for it", async () => {
+    it("declines with the choice that says so, where one of them does", async () => {
       const user = userEvent.setup()
-      const onAnswer = renderPrompt(choice(["deny_all", "Never"], ["ALLOW", "Send"]))
+      const onAnswer = renderPrompt(ownChoice(["deny_all", "Never"], ["ALLOW", "Send"]))
 
-      const buttons = within(screen.getByRole("group", { name: "Decision" })).getAllByRole("button")
-      expect(buttons.map((button) => button.textContent)).toEqual(["Send", "Never"])
+      expect(buttonsOf("Decision")).toEqual(["Send", "Never"])
       await user.click(screen.getByRole("button", { name: "Never" }))
 
       expect(onAnswer).toHaveBeenCalledExactlyOnceWith("req-1", { action: "accept", content: { decision: "deny_all" } })
     })
 
-    it.each(["DENY_ONCE", "denied", "decline_all"])("takes %s as declining the request, which needs no button of its own", (value) => {
-      renderPrompt(choice(["ALLOW", "Send"], [value, "Don't send"]))
-
-      expect(screen.getByRole("button", { name: "Don't send" })).toBeInTheDocument()
-      expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument()
-    })
-
-    it("takes a plain no as an answer, and still lets the request be declined", async () => {
+    it.each(["no", "deny_all", "DENY_ONCE", "decline"])("takes %s from any other service as an answer, and can still be declined", async (value) => {
       const user = userEvent.setup()
-      const onAnswer = renderPrompt(choice(["yes", "Yes"], ["no", "No"]))
+      const onAnswer = renderPrompt(choice([value, "Refuse"], ["ALLOW", "Allow"]))
 
-      await user.click(screen.getByRole("button", { name: "No" }))
-      expect(onAnswer).toHaveBeenLastCalledWith("req-1", { action: "accept", content: { decision: "no" } })
+      expect(buttonsOf("Decision")).toEqual(["Refuse", "Allow", "Decline"])
+      await user.click(screen.getByRole("button", { name: "Refuse" }))
+      expect(onAnswer).toHaveBeenLastCalledWith("req-1", { action: "accept", content: { decision: value } })
       await user.click(screen.getByRole("button", { name: "Decline" }))
       expect(onAnswer).toHaveBeenLastCalledWith("req-1", { action: "decline" })
     })
@@ -248,7 +249,7 @@ describe("ElicitationPrompt", () => {
 
     it("keeps further ways to agree in a menu", async () => {
       const user = userEvent.setup()
-      const onAnswer = renderPrompt(choice(["ALLOW", "Send"], ["ALLOW_SESSION", "For this session"], ["ALWAYS", "Always"], ["DENY", "Don't send"]))
+      const onAnswer = renderPrompt(ownChoice(["ALLOW", "Send"], ["ALLOW_SESSION", "For this session"], ["ALWAYS", "Always"], ["DENY", "Don't send"]))
 
       expect(screen.queryByText("Always")).not.toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: "More choices" }))

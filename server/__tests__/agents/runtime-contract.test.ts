@@ -383,19 +383,34 @@ describe("a follow-up to a live Claude query", () => {
 
   it("starts over with what it ran on once its connections changed, and only between turns", async () => {
     edition.connectionsForAgent.mockReturnValue({ servers: [], bearer: "b", hostAccounts: false, hostServers: true, revision: "new", bind: () => {} })
-    const launched = { sessionId: "session-1", running: false, backgroundAgents: new Set(), connections: null, permissionMode: "plan", model: "opus", effort: "high", allowedTools: ["Read"], disallowedTools: [] }
+    const launched = { sessionId: "session-1", cwd: process.cwd(), running: false, backgroundTasks: 0, connections: null, permissionMode: "plan", model: "opus", effort: "high", allowedTools: ["Read"], disallowedTools: [] }
     sdk.sdkSessions.set("session-1", launched)
     sdk.isSDKQueryLive.mockReturnValue(true)
     vi.mocked(resumeSDKSession).mockReturnValueOnce({ onResult: null } as unknown as SDKSessionState)
-    await runtimeFor("claude").send("session-1", { message: "next", effort: "low", cwd: process.cwd(), filePath: "/t.jsonl" })
+    await runtimeFor("claude").send("session-1", { message: "next", effort: "low", filePath: "/t.jsonl" })
     expect(sendSDKMessage).not.toHaveBeenCalled()
-    expect(resumeSDKSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1", permissionMode: "plan", model: "opus", effort: "low", allowedTools: ["Read"] }))
+    expect(resumeSDKSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1", cwd: process.cwd(), permissionMode: "plan", model: "opus", effort: "low", allowedTools: ["Read"] }))
 
     vi.mocked(resumeSDKSession).mockClear()
     launched.running = true
     vi.mocked(sendSDKMessage).mockReturnValueOnce(launched as unknown as SDKSessionState)
     await expect(runtimeFor("claude").send("session-1", { message: "also" })).resolves.toEqual({ delivery: "enqueued" })
     expect(resumeSDKSession).not.toHaveBeenCalled()
+  })
+
+  it("opens one process for two messages that find it outdated at once", async () => {
+    edition.connectionsForAgent.mockReturnValue({ servers: [], bearer: "b", hostAccounts: true, hostServers: true, revision: "new", bind: () => {} })
+    sdk.sdkSessions.set("session-1", { sessionId: "session-1", cwd: process.cwd(), running: false, backgroundTasks: 0, connections: null, allowedTools: [], disallowedTools: [] })
+    sdk.isSDKQueryLive.mockReturnValue(true)
+    const replacement = { onResult: null, running: true, backgroundTasks: 0, sessionId: "session-1", connections: { revision: "new" } }
+    vi.mocked(resumeSDKSession).mockImplementationOnce(() => {
+      sdk.sdkSessions.set("session-1", replacement)
+      return replacement as unknown as SDKSessionState
+    })
+    vi.mocked(sendSDKMessage).mockReturnValueOnce(replacement as unknown as SDKSessionState)
+    const sent = await Promise.all(["one", "two"].map((message) => runtimeFor("claude").send("session-1", { message, filePath: "/t.jsonl" })))
+    expect(resumeSDKSession).toHaveBeenCalledOnce()
+    expect(sent.map(({ delivery }) => delivery).sort()).toEqual(["enqueued", "started"])
   })
 
   it("joins the turn the query is running", async () => {

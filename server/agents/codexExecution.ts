@@ -280,7 +280,8 @@ export async function continueCodexExecution(
 
   const connections = connectionsForAgent("codex", threadId)
   const revision = connections?.revision ?? null
-  const connectionsChanged = loadedConnections.has(threadId) && loadedConnections.get(threadId) !== revision
+  // A thread of unknown revision may be loaded by its parent; one that is not loaded takes no harm.
+  const connectionsChanged = loadedConnections.has(threadId) ? loadedConnections.get(threadId) !== revision : revision !== null
   if (options.reloadContextWindow || connectionsChanged) {
     await client.call("thread/unsubscribe", { threadId })
   }

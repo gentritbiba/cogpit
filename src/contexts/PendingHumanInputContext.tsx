@@ -102,18 +102,30 @@ async function readBody(url: string): Promise<string | undefined> {
   }
 }
 
+/** The last body applied from one endpoint, and the earliest read that may still change it. */
+interface AppliedBody {
+  text: string
+  turn: number
+}
+
+const NOTHING_APPLIED: AppliedBody = { text: "", turn: 0 }
+
 /**
  * A body about to be applied, parsed, when it differs from the last one
  * applied from *that* endpoint — a shared dedupe key would let a stable
  * permissions payload suppress a changed questions payload. An unchanged,
- * failed or unparseable read yields undefined, leaving the previous list
- * standing: a stale blocker beats dropping one the user must still answer.
+ * failed, overtaken or unparseable read yields undefined, leaving the previous
+ * list standing: a stale blocker beats dropping one the user must still answer.
  */
-function changedBody<T>(text: string | undefined, applied: RefObject<string>): T | undefined {
-  if (text === undefined || text === applied.current) return undefined
+function changedBody<T>(text: string | undefined, turn: number, applied: RefObject<AppliedBody>): T | undefined {
+  if (text === undefined || turn < applied.current.turn) return undefined
+  if (text === applied.current.text) {
+    applied.current = { text, turn }
+    return undefined
+  }
   try {
     const body = JSON.parse(text) as T
-    applied.current = text
+    applied.current = { text, turn }
     return body
   } catch {
     return undefined
@@ -153,18 +165,21 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     useState<Map<string, MissionControlUserDialog[]>>(new Map())
   const [awaitingPlan, setAwaitingPlan] = useState<Set<string>>(new Set())
   const [responding, setResponding] = useState<Set<string>>(new Set())
-  const lastPermissionsRef = useRef("")
-  const lastQuestionsRef = useRef("")
-  const lastPromptsRef = useRef("")
+  const lastPermissionsRef = useRef(NOTHING_APPLIED)
+  const lastQuestionsRef = useRef(NOTHING_APPLIED)
+  const lastPromptsRef = useRef(NOTHING_APPLIED)
+  // Reads can overtake each other: each takes a turn, and one never changes what a later turn said.
+  const turnRef = useRef(0)
   const filter = useSessionListFilter()
   // The server refuses these reads while its gate shows; polling resumes once it lifts.
   const gated = useAppGate() !== null
-  // A poll for a filter just left never lands after it; overlapping polls for this one all do.
+  // A poll for a filter just left never lands after it.
   const filterKeyRef = useRef(filter.key)
 
   useLayoutEffect(() => { filterKeyRef.current = filter.key }, [filter.key])
 
   const fetchNow = useCallback(async () => {
+    const turn = ++turnRef.current
     const [permissionsText, questionsText, promptsText] = await Promise.all([
       readBody(listUrl("/api/permissions", filter)),
       readBody(listUrl("/api/user-questions", filter)),
@@ -174,9 +189,9 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     const permissions = changedBody<{
       bySession?: Record<string, MissionControlPermission[]>
       plansBySession?: Record<string, unknown[]>
-    }>(permissionsText, lastPermissionsRef)
-    const questions = changedBody<Partial<UserQuestionsResponse>>(questionsText, lastQuestionsRef)
-    const prompts = changedBody<Partial<AgentPromptsResponse>>(promptsText, lastPromptsRef)
+    }>(permissionsText, turn, lastPermissionsRef)
+    const questions = changedBody<Partial<UserQuestionsResponse>>(questionsText, turn, lastQuestionsRef)
+    const prompts = changedBody<Partial<AgentPromptsResponse>>(promptsText, turn, lastPromptsRef)
     if (permissions) {
       setPermissionsBySession(toMap(permissions.bySession))
       setAwaitingPlan(new Set(toMap(permissions.plansBySession).keys()))
@@ -201,6 +216,14 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
       document.removeEventListener("visibilitychange", pollWhenVisible)
     }
   }, [fetchNow, gated])
+
+  /**
+   * After an optimistic removal: the next payload applies even when it is the
+   * last one's equal, and no read from before the answer does.
+   */
+  const supersedeReads = useCallback((applied: RefObject<AppliedBody>) => {
+    applied.current = { text: "", turn: turnRef.current + 1 }
+  }, [])
 
   /**
    * Every answer shares a shape: flag the id as in flight, run the call, then
@@ -232,11 +255,10 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     const accepted = await respondToPermission(sessionId, requestId, behavior)
       .catch(() => false)
     if (!accepted) return
-    // Release the card now rather than waiting out the poll, and clear the
-    // dedupe key so the next payload re-applies over the optimistic removal.
+    // Release the card now rather than waiting out the poll.
     setPermissionsBySession((prev) => drop(prev, sessionId, (p) => p.requestId === requestId))
-    lastPermissionsRef.current = ""
-  }), [withResponding])
+    supersedeReads(lastPermissionsRef)
+  }), [withResponding, supersedeReads])
 
   const answerQuestion = useCallback((
     sessionId: string,
@@ -247,10 +269,10 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     const result = await submitUserQuestionAnswers(sessionId, toolUseId, answers, unanswered)
     if (result.ok) {
       setQuestionsBySession((prev) => drop(prev, sessionId, (q) => q.toolUseId === toolUseId))
-      lastQuestionsRef.current = ""
+      supersedeReads(lastQuestionsRef)
     }
     return result
-  }), [withResponding])
+  }), [withResponding, supersedeReads])
 
   const answerElicitation = useCallback((
     sessionId: string,
@@ -260,12 +282,12 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     const result = await submitElicitationAnswer(sessionId, requestId, answer)
     if (result.ok) {
       setElicitationsBySession((prev) => drop(prev, sessionId, (e) => e.requestId === requestId))
-      lastPromptsRef.current = ""
+      supersedeReads(lastPromptsRef)
     } else if (result.error) {
       toast.error(result.error)
     }
     return result
-  }), [withResponding])
+  }), [withResponding, supersedeReads])
 
   const answerDialog = useCallback((
     sessionId: string,
@@ -275,10 +297,10 @@ export function PendingHumanInputProvider({ children }: { children: ReactNode })
     const result = await submitUserDialogChoice(sessionId, requestId, choice)
     if (result.ok) {
       setDialogsBySession((prev) => drop(prev, sessionId, (d) => d.requestId === requestId))
-      lastPromptsRef.current = ""
+      supersedeReads(lastPromptsRef)
     }
     return result
-  }), [withResponding])
+  }), [withResponding, supersedeReads])
 
   const awaitingPermission = useMemo(
     () => new Set(permissionsBySession.keys()),
