@@ -18,7 +18,9 @@ describe("usesOwnProvider", () => {
 
   it("is a Codex that talks to a provider other than OpenAI", async () => {
     expect(await configured('model = "llama"\nmodel_provider = "ollama"\n')).toBe(true)
+    expect(await configured('"model_provider" = "ollama"\n')).toBe(true)
     expect(await configured('model_provider = "openai"\n')).toBe(false)
+    expect(await configured("not toml =")).toBe(false)
     expect(await configured('model = "gpt"\n[profiles.local]\nmodel_provider = "ollama"\n')).toBe(false)
   })
 

@@ -539,6 +539,22 @@ describe("reloadCurrent", () => {
     })
   })
 
+  it("is not a navigation; opening and leaving are", async () => {
+    const { sessions, click } = await openA()
+    const opened = sessions.navigation()
+    const reloading = sessions.reloadCurrent()
+    await flush()
+    fetchFor("a.jsonl").resolve(tail("a2"))
+    await reloading
+    expect(sessions.navigation()).toBe(opened)
+
+    void click("b.jsonl")
+    const opening = sessions.navigation()
+    expect(opening).not.toBe(opened)
+    sessions.leave()
+    expect(sessions.navigation()).not.toBe(opening)
+  })
+
   it("replaces a cache hit and its paged history cleanly when the stream resets", async () => {
     const { sessions, dispatch, click, shown } = setup()
     cacheEntry("a.jsonl")

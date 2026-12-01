@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react"
 import { ChevronDown, Loader2, Plus } from "lucide-react"
 
 import { ProjectSwitcherList, useProjectList } from "@/components/ProjectSwitcherList"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { useStartFolder } from "@/hooks/useStartFolder"
 import type { AgentKind } from "@/lib/agents"
-import { fetchStartFolder } from "@/lib/folders"
 import { shortcutLabel } from "@/lib/keybindings"
 
 /** The project New session starts in at once. */
@@ -18,8 +17,6 @@ export interface NewSessionProject {
 interface NewSessionButtonProps {
   /** Null while no project is known: the server's starting folder is used, or the picker asks. */
   project: NewSessionProject | null
-  /** What is open now: opening anything else meanwhile drops a start still looking for its folder. */
-  place?: string | null
   onNewSession: (dirName: string, cwd?: string) => void
   onNewFolder: (cwd: string) => void
   defaultAgentKind: AgentKind
@@ -36,7 +33,6 @@ interface NewSessionButtonProps {
  */
 export function NewSessionButton({
   project,
-  place = null,
   onNewSession,
   onNewFolder,
   defaultAgentKind,
@@ -45,20 +41,11 @@ export function NewSessionButton({
   onPickerOpenChange,
 }: NewSessionButtonProps) {
   const projects = useProjectList(pickerOpen)
-  const placeNow = useRef(place)
-  useEffect(() => { placeNow.current = place }, [place])
-  const [finding, setFinding] = useState(false)
-  const busy = creatingSession || finding
+  const startFolder = useStartFolder(project === null)
 
-  async function start(): Promise<void> {
-    if (project) {
-      onNewSession(project.dirName, project.cwd)
-      return
-    }
-    setFinding(true)
-    const folder = await fetchStartFolder().catch(() => null).finally(() => setFinding(false))
-    if (placeNow.current !== place) return
-    if (folder) onNewFolder(folder)
+  function start(): void {
+    if (project) onNewSession(project.dirName, project.cwd)
+    else if (startFolder) onNewFolder(startFolder)
     else onPickerOpenChange(true)
   }
   const choose = (begin: () => void) => {
@@ -73,17 +60,17 @@ export function NewSessionButton({
         variant="secondary"
         size="sm"
         className="min-w-0 flex-1 justify-start rounded-r-none"
-        disabled={busy}
-        onClick={() => void start()}
+        disabled={creatingSession}
+        onClick={start}
         title={`${project ? `New session in ${project.label}` : "Start a new session"} (${shortcutLabel("newSession")})`}
       >
-        {busy ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Plus data-icon="inline-start" />}
+        {creatingSession ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Plus data-icon="inline-start" />}
         New session
       </Button>
       <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
         <PopoverTrigger
           render={<Button type="button" variant="secondary" size="icon-sm" className="shrink-0 rounded-l-none" />}
-          disabled={busy}
+          disabled={creatingSession}
           aria-label="New session in another folder"
           title="New session in another folder"
         >

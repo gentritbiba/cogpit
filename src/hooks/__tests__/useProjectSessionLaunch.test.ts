@@ -8,7 +8,8 @@ import type { SessionAction } from "@/hooks/useSessionState"
 vi.mock("@/lib/auth", () => ({
   authFetch: vi.fn(),
 }))
-const mocks = vi.hoisted(() => ({ fetchProviderUpdates: vi.fn() }))
+const mocks = vi.hoisted(() => ({ fetchProviderUpdates: vi.fn(), toastError: vi.fn() }))
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
 vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
   fetchProviderUpdates: mocks.fetchProviderUpdates,
@@ -17,7 +18,6 @@ vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
 import { useProjectSessionLaunch } from "@/hooks/useProjectSessionLaunch"
 import { _resetAgentAvailabilityForTests, refreshAgentAvailability } from "@/lib/agents/availability"
 import { authFetch } from "@/lib/auth"
-import { onFolderBrowserRequest } from "@/lib/folders"
 import { __resetProjectsStoreForTest } from "@/lib/projectsStore"
 
 const encodeCodexDirName = (cwd: string) => descriptorFor("codex").dirName.encode(cwd)
@@ -225,13 +225,10 @@ describe("useProjectSessionLaunch", () => {
     })
 
     it("asks for the folder rather than guess it from a name several share", async () => {
-      const asked = vi.fn()
-      const stop = onFolderBrowserRequest(asked)
       const unlisted = switching("-my-app", null)
       await act(async () => unlisted.current.pendingAgentKindChange("codex"))
-      stop()
 
-      expect(asked).toHaveBeenCalledOnce()
+      expect(mocks.toastError).toHaveBeenCalledOnce()
       expect(dispatch).not.toHaveBeenCalled()
     })
 
@@ -240,6 +237,7 @@ describe("useProjectSessionLaunch", () => {
       await act(async () => result.current.handleStartNewSession("instance__work__-repo", "/repo"))
 
       rerender({ ...baseOptions, pendingDirName: "instance__work__-repo", pendingCwd: "/repo" })
+      expect(result.current.pendingAccountAgent).toBe("claude")
       await act(async () => result.current.pendingAgentKindChange("codex"))
       expect(dispatch).toHaveBeenLastCalledWith(pending(encodeCodexDirName("/repo"), "/repo"))
 

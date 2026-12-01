@@ -230,6 +230,7 @@ export function createSessionController({
   dispatch: Dispatch<SessionAction>
 }): SessionController {
   let token = 0
+  let navigations = 0
   let pending: PendingOpen | null = null
   /** The session the last committed open put on screen. */
   let shown: SessionAddress | null = null
@@ -248,6 +249,7 @@ export function createSessionController({
   const leave = () => {
     dropPending()
     token += 1
+    navigations += 1
     shown = null
     suspended = null
     sessionCache.show(screen, null)
@@ -268,6 +270,7 @@ export function createSessionController({
   ): Promise<OpenOutcome> {
     dropPending()
     suspended = null
+    if (reason !== "reload") navigations += 1
     const mine = ++token
     const self: PendingOpen = { lookup: new AbortController(), flight: null }
     pending = self
@@ -393,7 +396,7 @@ export function createSessionController({
     },
 
     navigation() {
-      return token
+      return navigations
     },
   }
 }

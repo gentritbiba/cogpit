@@ -75,20 +75,15 @@ describe("NewSessionButton", () => {
     expect(props.onPickerOpenChange).not.toHaveBeenCalled()
   })
 
-  it("starts in the server's folder while no project is known, busy until it answers", async () => {
-    let answer!: (path: string | null) => void
-    mocks.fetchStartFolder.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  it("starts in the server's folder while no project is known, once the server has named it", async () => {
+    mocks.fetchStartFolder.mockResolvedValue("/home/amanda")
     const props = renderButton()
     expect(newSession().getAttribute("title")).toMatch(/^Start a new session \(.+\)$/)
 
+    await act(async () => {})
     fireEvent.click(newSession())
-    expect(newSession()).toBeDisabled()
-    expect(anotherFolder()).toBeDisabled()
-
-    await act(async () => answer("/home/amanda"))
     expect(props.onNewFolder).toHaveBeenCalledExactlyOnceWith("/home/amanda")
     expect(props.onPickerOpenChange).not.toHaveBeenCalled()
-    expect(newSession()).toBeEnabled()
   })
 
   it.each([

@@ -26,6 +26,7 @@ interface DesktopChatInputSettingsProps extends CommonSettingsControlProps {
 export function DesktopChatInputSettings({
   agentKind,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   resolvedDefaultName,
   modelOptions,
@@ -116,6 +117,7 @@ export function DesktopChatInputSettings({
       <ModelPicker
         agentKind={agentKind}
         onAgentKindChange={onAgentKindChange}
+        accountAgentKind={accountAgentKind}
         selectedModel={selectedModel}
         resolvedDefaultName={resolvedDefaultName}
         modelOptions={modelOptions}

@@ -107,6 +107,7 @@ interface MobileModelControlsProps {
   onContextWindowTokensChange?: (tokens: number | null) => void
   agentKind: AgentKind
   onAgentKindChange?: (agentKind: AgentKind) => void
+  accountAgentKind?: AgentKind | null
   selectedModel: string
   onModelChange: (model: string) => void
   modelOptions: readonly SettingOption[]
@@ -127,6 +128,7 @@ function MobileModelControls({
   onContextWindowTokensChange,
   agentKind,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   onModelChange,
   modelOptions,
@@ -141,7 +143,7 @@ function MobileModelControls({
   onPermissionModeChange,
   changeAndApply,
 }: MobileModelControlsProps) {
-  const providerOptions = useProviderOptions(agentKind)
+  const providerOptions = useProviderOptions(agentKind, accountAgentKind)
   const [simple] = useSimpleView()
   return (
     <section aria-labelledby="mobile-model-controls" className="flex flex-col gap-2">
@@ -354,6 +356,7 @@ export function MobileChatInputSettings({
   onOpenChange,
   agentKind,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   resolvedDefaultName,
   catalogOptions,
@@ -445,6 +448,7 @@ export function MobileChatInputSettings({
               onContextWindowTokensChange={onContextWindowTokensChange}
               agentKind={agentKind}
               onAgentKindChange={onAgentKindChange}
+              accountAgentKind={accountAgentKind}
               selectedModel={selectedModel}
               onModelChange={onModelChange}
               modelOptions={modelOptions}

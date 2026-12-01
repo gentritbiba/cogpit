@@ -448,7 +448,6 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
             project={focusedProject
               ? { dirName: focusedProject.dirName, cwd: focusedProject.cwd, label: focusedProjectLabel ?? focusedProject.key }
               : projectAtHand(sessions, activeSessionKey)}
-            place={activeSessionKey}
             creatingSession={creatingSession}
             pickerOpen={newSessionPickerOpen}
             onPickerOpenChange={setNewSessionPickerOpen}

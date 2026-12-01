@@ -737,7 +737,7 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
                 )}
                 {dictation && <DictationButton dictation={dictation} onStart={() => textareaRef.current?.focus()} />}
               </>}
-              <ActionButtons hasContent={recording || hasContent && !dictating} onSubmit={recording ? () => dictation?.finish(true) : handleSubmit}
+              <ActionButtons hasContent={recording || hasContent && !dictating && !noAgent} onSubmit={recording ? () => dictation?.finish(true) : handleSubmit}
                 submitLabel={recording ? "Transcribe and send" : isSteering ? "Steer active turn" : "Send message"} />
             </div>
           </div>

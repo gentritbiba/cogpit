@@ -27,6 +27,7 @@ interface ModelPickerProps {
   agentKind: AgentKind
   /** Absent once a session exists: its provider cannot change. */
   onAgentKindChange?: (agentKind: AgentKind) => void
+  accountAgentKind?: AgentKind | null
   selectedModel: string
   resolvedDefaultName: string
   modelOptions: readonly SettingOption[]
@@ -49,6 +50,7 @@ interface ModelPickerProps {
 export function ModelPicker({
   agentKind,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   resolvedDefaultName,
   modelOptions,
@@ -66,7 +68,7 @@ export function ModelPicker({
   isNewSession,
 }: ModelPickerProps) {
   const capabilities = capabilitiesFor(agentKind)
-  const providerOptions = useProviderOptions(agentKind)
+  const providerOptions = useProviderOptions(agentKind, accountAgentKind)
   const canSetUpAgents = useCapability("configWrite")
   const provider = AGENT_OPTIONS.find((option) => option.value === agentKind)
   const ProviderIcon = provider?.Icon

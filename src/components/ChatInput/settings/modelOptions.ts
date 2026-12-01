@@ -7,13 +7,14 @@ import { AGENT_OPTIONS } from "@/lib/agents/presentation"
 export { AGENT_OPTIONS }
 
 /**
- * The providers to offer: the ones set up on this machine and the selected
- * one. Until the server has answered, every one a person installs.
+ * The providers to offer: the ones set up on this machine, the selected one,
+ * and one to return to under an account of its own. Until the server has
+ * answered, every one a person installs.
  */
-export function useProviderOptions(selected: AgentKind) {
+export function useProviderOptions(selected: AgentKind, account: AgentKind | null = null) {
   const availability = useAgentAvailability()
   const setUp = setUpAgents(availability)
-  return AGENT_OPTIONS.filter(({ value }) => value === selected
+  return AGENT_OPTIONS.filter(({ value }) => value === selected || value === account
     || (availability ? setUp.includes(value) : descriptorFor(value).cli.install !== null))
 }
 
