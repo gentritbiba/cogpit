@@ -1,5 +1,6 @@
 import { AGENT_KINDS, type AgentKind } from "../../shared/session/agent-descriptors"
 import { isRecord } from "../../shared/objects"
+import { isSyntheticModel } from "../../shared/session/claude"
 import { codexPromptText } from "../../shared/session/codex"
 
 /**
@@ -13,6 +14,8 @@ interface AgentRecordReader {
   readonly kind: AgentKind
   /** Reasoning effort a record declares for the turn it belongs to. */
   effort(record: Record<string, unknown>): string | null
+  /** The model a record says the session runs on. */
+  model(record: Record<string, unknown>): string | null
   /** Cheap substring test: only a line containing one of these can be a prompt. */
   readonly userMessageMarkers: readonly string[]
   /** Text of a prompt someone typed, or null for any other record. */
@@ -32,6 +35,11 @@ const claudeReader: AgentRecordReader = {
   kind: "claude",
   // Every assistant record is tagged with the effort that turn ran at.
   effort: (record) => record.type === "assistant" ? nonEmpty(record.effort) : null,
+  model(record) {
+    if (record.type !== "assistant" || record.isSidechain === true || !isRecord(record.message)) return null
+    const model = nonEmpty(record.message.model)
+    return model && !isSyntheticModel(model) ? model : null
+  },
   userMessageMarkers: ['"user"'],
   userMessageText(record) {
     if (record.type !== "user" || record.isMeta) return null
@@ -59,6 +67,7 @@ const codexReader: AgentRecordReader = {
     const settings = isRecord(payload.thread_settings) ? payload.thread_settings : null
     return nonEmpty(settings?.reasoning_effort)
   },
+  model: (record) => record.type === "turn_context" && isRecord(record.payload) ? nonEmpty(record.payload.model) : null,
   // Older CLIs also echo each prompt as an `event_msg` `user_message`.
   userMessageMarkers: ['"role":"user"', '"user_message"'],
   userMessageText: (record) => codexPromptText(record) || null,
@@ -74,6 +83,23 @@ const copilotReader: AgentRecordReader = {
       || !isRecord(record.data)
     ) return null
     return nonEmpty(record.data.reasoningEffort ?? record.data.effort)
+  },
+  model(record) {
+    // A sub-agent's records carry its own model, not the session's.
+    if (!isRecord(record.data) || (typeof record.agentId === "string" && record.agentId)) return null
+    const { data } = record
+    switch (record.type) {
+      case "session.start":
+      case "session.resume": return nonEmpty(data.selectedModel)
+      case "session.auto_mode_resolved": return nonEmpty(data.chosenModel)
+      case "session.model_change": return nonEmpty(data.newModel)
+      case "session.shutdown": return nonEmpty(data.currentModel)
+      case "assistant.turn_start":
+      case "assistant.turn_end":
+      case "assistant.message":
+      case "assistant.usage": return nonEmpty(data.model)
+      default: return null
+    }
   },
   userMessageMarkers: ['"user.message"'],
   userMessageText(record) {
@@ -92,6 +118,15 @@ const READERS: Readonly<Record<AgentKind, AgentRecordReader>> = Object.freeze({
   codex: codexReader,
   copilot: copilotReader,
 })
+
+/** The model a record names, whichever agent wrote it. */
+export function modelFromRecord(record: Record<string, unknown>): string | null {
+  for (const kind of AGENT_KINDS) {
+    const model = READERS[kind].model(record)
+    if (model) return model
+  }
+  return null
+}
 
 /** The effort a record declares, whichever agent wrote it. */
 export function effortFromRecord(record: Record<string, unknown>): string | null {

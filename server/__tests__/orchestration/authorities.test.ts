@@ -92,3 +92,22 @@ describe("a retried durable send", () => {
     } finally { closeCommandDispatcher() }
   })
 })
+
+describe("a queued send's client", () => {
+  it("reaches delivery from the request that queued it, and a retry from another client is the same command", async () => {
+    const contexts: Array<{ client?: string }> = []
+    installFakeEdition({ turns: { ...PERSONAL_EDITION.turns, send: async (_req, runtime, sessionId, request, context) => { contexts.push(context); return runtime.send(sessionId, request) } } })
+    const send = vi.fn(async () => ({ delivery: "started" as const }))
+    const runtime = { kind: "claude", instanceId: "default", descriptor: descriptorFor("claude"), activity: () => ({ live: false, running: false }), send } as unknown as AgentRuntime
+    const binding = { hostId: "local", agent: "claude" as const, instanceId: "default", sessionId: "cli-session" }
+    const request = (url: string, userAgent?: string) => Object.assign(new IncomingMessage(new Socket()), { url, headers: userAgent ? { "user-agent": userAgent } : {} })
+    const admit = (req: IncomingMessage) => admitSessionCommand({ sessionId: "cli-session", commandId: "cli-send-0001", request: { message: "run the tests" }, req, runtime, binding, intent: "queue" })
+    try {
+      const first = await admit(request("/api/session-cli"))
+      await expect(admit(request("/api/send-message", "Mozilla/5.0"))).resolves.toMatchObject({ id: first.id })
+      expect((await commandDispatcher().wait("local", "cli-send-0001", 2000))?.state).toBe("completed")
+      expect(contexts).toEqual([expect.objectContaining({ client: "agent" })])
+      expect(send.mock.calls[0]).not.toHaveProperty([1, "telemetryClient"])
+    } finally { closeCommandDispatcher() }
+  })
+})

@@ -17,6 +17,7 @@ import type {
 import type { NextFn, UseFn } from "../http"
 import type { SessionConfigUpdate } from "../lib/sessionConfigStore"
 import type { SessionPrincipal } from "../sessionConstants"
+import type { ClientSurface } from "../telemetry/events"
 
 // ── Session access ───────────────────────────────────────────────────
 
@@ -252,6 +253,8 @@ export interface SendContext {
   session: ActivitySessionRef
   /** The question an `answer` send answers, as `session.answer` names it. */
   toolUseId?: string
+  /** The client that asked for a queued send, which delivery's own request no longer shows. */
+  client?: ClientSurface
 }
 
 /** An item a prompt hands the agent besides its text: an image, a file, a skill. */

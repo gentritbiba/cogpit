@@ -86,14 +86,22 @@ interface TurnProperties {
   agent: string
   /** A separately configured copy of an agent; its name is the user's, so only the fact is sent. */
   instance: boolean
+  /** The model picked for this turn, else the one the session last ran on. */
   model?: string
+  /** Whether a model was picked for the turn, rather than read from the session or left unknown. */
+  modelPicked: boolean
   effort?: string
   permissionMode?: string
   fastMode?: boolean
   client: ClientSurface
 }
 
-export type ClientSurface = "desktop" | "browser" | "mobile" | "agent" | "hub" | "other"
+const CLIENT_SURFACES = ["desktop", "browser", "mobile", "agent", "hub", "other"] as const
+export type ClientSurface = typeof CLIENT_SURFACES[number]
+
+export function isClientSurface(value: unknown): value is ClientSurface {
+  return CLIENT_SURFACES.includes(value as ClientSurface)
+}
 
 export type TelemetryValue = string | number | boolean
 export type TelemetryProperties = Record<string, TelemetryValue>
