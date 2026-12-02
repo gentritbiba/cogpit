@@ -39,6 +39,24 @@ const targets: AuditTarget[] = [
       // minimatch is fixed only in 11.0.1 and 11.0.8; electron-builder, typescript-eslint and filelist pin ^3, ^5, ^9 and ^10.
       ["minimatch:1244623", "moderate"],
       ["minimatch:1251034", "moderate"],
+      // tar is fixed only in 8, which node-gyp (^7, through @electron/rebuild) cannot use, and only the
+      // build tools unpack with it: Electron and Node downloads and our own build output, never untrusted archives.
+      ["tar:1251110", "high"],
+      ["tar:1251111", "high"],
+      ["tar:1251112", "high"],
+      ["tar:1251113", "moderate"],
+      ["tar:1251114", "high"],
+      ["tar:1251100", "high"],
+      ["tar:1251101", "high"],
+      ["tar:1251102", "high"],
+      ["tar:1251103", "high"],
+      ["tar:1251105", "high"],
+      ["tar:1251106", "high"],
+      ["tar:1251115", "high"],
+      ["tar:1251116", "high"],
+      ["tar:1251118", "high"],
+      ["tar:1251319", "high"],
+      ["tar:1251320", "high"],
     ]),
   },
   {

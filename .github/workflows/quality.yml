@@ -42,7 +42,8 @@ jobs:
   # this job, so it costs them nothing.
   version-bump:
     if: "${{ github.event_name == 'push' && !inputs.edition && startsWith(github.event.head_commit.message, 'chore: release') }}"
-    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    # A minute's gh and jq on a release commit; the self-hosted image need not carry them.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # If it cannot tell, everything runs; that is no reason to fail the run.
     continue-on-error: true
