@@ -14,6 +14,11 @@ on:
       - rust
   pull_request:
   workflow_dispatch:
+    inputs:
+      linux_runs_on:
+        description: 'Where the Linux jobs run, as JSON, such as ["self-hosted","cogpit-linux"]; empty uses the CI_LINUX_RUNS_ON variable'
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -37,7 +42,7 @@ jobs:
   # this job, so it costs them nothing.
   version-bump:
     if: "${{ github.event_name == 'push' && !inputs.edition && startsWith(github.event.head_commit.message, 'chore: release') }}"
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 30
     # If it cannot tell, everything runs; that is no reason to fail the run.
     continue-on-error: true
@@ -70,7 +75,7 @@ jobs:
   checks:
     needs: [version-bump]
     if: ${{ !cancelled() && needs.version-bump.outputs.green != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 20
     environment: ${{ inputs.edition && 'release' || '' }}
 
@@ -100,7 +105,7 @@ jobs:
       # rust-toolchain.toml pins the version and components.
       - name: Install the Rust toolchain
         if: ${{ !inputs.edition }}
-        run: rustup toolchain install
+        uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ !inputs.edition }}
@@ -129,7 +134,7 @@ jobs:
     needs: [version-bump]
     if: ${{ !cancelled() && needs.version-bump.outputs.green != 'true' }}
     name: test (${{ matrix.shard }}/5)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 15
     environment: ${{ inputs.edition && 'release' || '' }}
     strategy:
@@ -176,7 +181,7 @@ jobs:
   coverage:
     if: ${{ !cancelled() && needs.test.result == 'success' && !inputs.edition }}
     needs: [test]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 10
 
     steps:
@@ -210,7 +215,7 @@ jobs:
   build:
     needs: [version-bump]
     if: ${{ !cancelled() && needs.version-bump.outputs.green != 'true' && !inputs.edition }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 15
 
     steps:
@@ -304,7 +309,7 @@ jobs:
   quality:
     if: always()
     needs: [checks, test, coverage, build, windows, rust-windows]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.linux_runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
 
     steps:

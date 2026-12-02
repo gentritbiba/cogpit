@@ -41,10 +41,9 @@ runs:
     # rust-toolchain.toml pins the version.
     - name: Install the Rust toolchain
       if: steps.cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        rustup toolchain install
-        if [ -n "${{ inputs.target }}" ]; then rustup target add "${{ inputs.target }}"; fi
+      uses: ./.github/actions/rust-toolchain
+      with:
+        target: ${{ inputs.target }}
 
     - name: Install the musl toolchain
       if: steps.cache.outputs.cache-hit != 'true' && contains(inputs.target, 'musl')
