@@ -278,7 +278,8 @@ function turnProperties(client: ClientSurface, runtime: AgentRuntime, request: {
   return {
     agent: runtime.kind,
     instance: (runtime.instanceId ?? "default") !== "default",
-    ...(model ? { model, modelPicked: true } : {}),
+    ...(model ? { model } : {}),
+    modelPicked: Boolean(model),
     ...(effort ? { effort } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(request.fastMode !== undefined ? { fastMode: request.fastMode } : {}),
@@ -297,7 +298,7 @@ function enqueueMessage(run: Running, sessionId: string, properties: TelemetryEv
     .catch(() => null)
     .then((found) => {
       const model = publicModelName(found)
-      enqueue(run, "message.sent", model ? { ...properties, model, modelPicked: false } : properties)
+      enqueue(run, "message.sent", model ? { ...properties, model } : properties)
     })
     .finally(() => { run.readingModels.delete(reading) })
   run.readingModels.add(reading)

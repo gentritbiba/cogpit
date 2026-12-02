@@ -36,7 +36,7 @@ const claudeReader: AgentRecordReader = {
   // Every assistant record is tagged with the effort that turn ran at.
   effort: (record) => record.type === "assistant" ? nonEmpty(record.effort) : null,
   model(record) {
-    if (record.type !== "assistant" || !isRecord(record.message)) return null
+    if (record.type !== "assistant" || record.isSidechain === true || !isRecord(record.message)) return null
     const model = nonEmpty(record.message.model)
     return model && !isSyntheticModel(model) ? model : null
   },
@@ -85,7 +85,8 @@ const copilotReader: AgentRecordReader = {
     return nonEmpty(record.data.reasoningEffort ?? record.data.effort)
   },
   model(record) {
-    if (!isRecord(record.data)) return null
+    // A sub-agent's records carry its own model, not the session's.
+    if (!isRecord(record.data) || (typeof record.agentId === "string" && record.agentId)) return null
     const { data } = record
     switch (record.type) {
       case "session.start":

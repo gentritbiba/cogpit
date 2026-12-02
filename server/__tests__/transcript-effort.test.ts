@@ -169,12 +169,13 @@ describe("readTranscriptEffort", () => {
 })
 
 describe("readTranscriptModel", () => {
-  it("reads the model a Claude session last ran on, past a reply Claude Code wrote itself", async () => {
+  it("reads the model a Claude session last ran on, past its own replies and sidechains", async () => {
     const file = await writeTranscript("claude-model.jsonl", [
       { type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-5" } },
       { type: "user", message: { role: "user", content: "/model opus" } },
       { type: "assistant", message: { role: "assistant", model: "claude-opus-5-5" } },
       { type: "assistant", message: { role: "assistant", model: "<synthetic>" } },
+      { type: "assistant", isSidechain: true, message: { role: "assistant", model: "claude-haiku-5-5" } },
     ])
 
     expect(await readTranscriptModel(file)).toBe("claude-opus-5-5")
@@ -189,10 +190,11 @@ describe("readTranscriptModel", () => {
     expect(await readTranscriptModel(file)).toBe("gpt-5.6-sol")
   })
 
-  it("follows a Copilot model change", async () => {
+  it("follows a Copilot model change, never a sub-agent's model", async () => {
     const file = await writeTranscript("copilot-model.jsonl", [
       { type: "session.start", data: { sessionId: "c1", selectedModel: "claude-sonnet-5" } },
       { type: "session.model_change", data: { newModel: "gpt-6.2-sol" } },
+      { type: "assistant.message", agentId: "sub-1", data: { model: "claude-haiku-5" } },
     ])
 
     expect(await readTranscriptModel(file)).toBe("gpt-6.2-sol")

@@ -88,8 +88,8 @@ interface TurnProperties {
   instance: boolean
   /** The model picked for this turn, else the one the session last ran on. */
   model?: string
-  /** Whether `model` was picked for the turn rather than read from the session. */
-  modelPicked?: boolean
+  /** Whether a model was picked for the turn, rather than read from the session or left unknown. */
+  modelPicked: boolean
   effort?: string
   permissionMode?: string
   fastMode?: boolean

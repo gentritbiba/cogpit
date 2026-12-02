@@ -147,12 +147,16 @@ describe("events", () => {
   })
 
   it("reports the model a session last ran on when the message picked none", async () => {
-    const readSessionModel = vi.fn(async (id: string) => id === "s1" ? "claude-opus-5-5" : id === "s2" ? "my-private-finetune" : null)
+    const readSessionModel = vi.fn(async (id: string) => {
+      if (id === "s4") throw new Error("transcript gone")
+      return id === "s1" ? "claude-opus-5-5" : id === "s2" ? "my-private-finetune" : null
+    })
     await start({ readSessionModel })
     recordMessageSent(browserRequest, runtime, "s1", { message: "go" }, { delivery: "started" }, "send-message")
     recordMessageSent(browserRequest, runtime, "s1", { model: "gpt-6.2-sol", message: "go" }, { delivery: "started" }, "send-message")
     recordMessageSent(browserRequest, runtime, "s2", { message: "go" }, { delivery: "started" }, "send-message")
     recordMessageSent(browserRequest, runtime, "s3", { message: "go" }, { delivery: "started" }, "send-message")
+    recordMessageSent(browserRequest, runtime, "s4", { message: "go" }, { delivery: "started" }, "send-message")
 
     const messages = (await sent()).events.filter((event) => event.event === "message.sent").map((event) => event.properties)
     expect(messages).toEqual(expect.arrayContaining([
@@ -160,9 +164,12 @@ describe("events", () => {
       expect.objectContaining({ model: "gpt-6.2-sol", modelPicked: true }),
       expect.objectContaining({ model: "other", modelPicked: false }),
     ]))
-    expect(messages).toHaveLength(4)
-    expect(messages.filter((message) => message.model === undefined)).toHaveLength(1)
-    expect(readSessionModel).toHaveBeenCalledTimes(3)
+    expect(messages).toHaveLength(5)
+    expect(messages.filter((message) => message.model === undefined)).toEqual([
+      expect.objectContaining({ modelPicked: false }),
+      expect.objectContaining({ modelPicked: false }),
+    ])
+    expect(readSessionModel).toHaveBeenCalledTimes(4)
   })
 
   it("labels a message with the client its queued send came from", async () => {
