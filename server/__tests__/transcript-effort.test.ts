@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
-import { readTranscriptEffort } from "../sessionMetadata"
+import { readTranscriptEffort, readTranscriptModel } from "../sessionMetadata"
 
 let tempDir: string
 
@@ -165,5 +165,42 @@ describe("readTranscriptEffort", () => {
 
     const file = await writeTranscript("large.jsonl", lines)
     expect(await readTranscriptEffort(file)).toBe("xhigh")
+  })
+})
+
+describe("readTranscriptModel", () => {
+  it("reads the model a Claude session last ran on, past a reply Claude Code wrote itself", async () => {
+    const file = await writeTranscript("claude-model.jsonl", [
+      { type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-5" } },
+      { type: "user", message: { role: "user", content: "/model opus" } },
+      { type: "assistant", message: { role: "assistant", model: "claude-opus-5-5" } },
+      { type: "assistant", message: { role: "assistant", model: "<synthetic>" } },
+    ])
+
+    expect(await readTranscriptModel(file)).toBe("claude-opus-5-5")
+  })
+
+  it("reads the model from a Codex turn_context", async () => {
+    const file = await writeTranscript("codex-model.jsonl", [
+      { type: "session_meta", payload: { id: "abc", cwd: "/repo" } },
+      codexTurn("high"),
+    ])
+
+    expect(await readTranscriptModel(file)).toBe("gpt-5.6-sol")
+  })
+
+  it("follows a Copilot model change", async () => {
+    const file = await writeTranscript("copilot-model.jsonl", [
+      { type: "session.start", data: { sessionId: "c1", selectedModel: "claude-sonnet-5" } },
+      { type: "session.model_change", data: { newModel: "gpt-6.2-sol" } },
+    ])
+
+    expect(await readTranscriptModel(file)).toBe("gpt-6.2-sol")
+  })
+
+  it("returns null before the session ran a turn", async () => {
+    const file = await writeTranscript("new.jsonl", [{ type: "user", message: { role: "user", content: "hi" } }])
+
+    expect(await readTranscriptModel(file)).toBeNull()
   })
 })

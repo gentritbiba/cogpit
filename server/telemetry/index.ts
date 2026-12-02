@@ -5,6 +5,7 @@ import { commonProperties, telemetryEnabled, type TelemetryDistribution, type Te
 import { TelemetryDelivery } from "./delivery"
 import {
   clientSurface,
+  type ClientSurface,
   sanitizeProperties,
   settingToken,
   type TelemetryEventName,
@@ -48,6 +49,8 @@ export interface TelemetryOptions {
   /** Reads one UTC day of usage for the given sessions; passed in so this module stays a leaf. */
   readDailyUsage: ReadDailyUsage
   readSessionTurns?: ReadSessionTurns
+  /** The model a session last ran on, for a message that picked none. */
+  readSessionModel?: (sessionId: string) => Promise<string | null>
   readAgentStatus?: () => Promise<TelemetryEvents["agent.status"][]>
   env?: NodeJS.ProcessEnv
   fetch?: typeof fetch
@@ -66,6 +69,8 @@ interface Running {
   checkingTurns: Promise<void> | null
   /** Transcript times already read, so an unchanged session is not parsed again. */
   transcriptTimes: Map<string, number>
+  /** Messages waiting for their session's model before they are queued. */
+  readingModels: Set<Promise<void>>
   now: () => number
 }
 
@@ -232,6 +237,7 @@ export async function startTelemetry(options: TelemetryOptions): Promise<void> {
     checkingUsage: null,
     checkingTurns: null,
     transcriptTimes: new Map(),
+    readingModels: new Set(),
     now,
   }
   running = run
@@ -247,7 +253,7 @@ export async function stopTelemetry(): Promise<void> {
   running = null
   for (const timer of run.timers) clearTimeout(timer)
   await Promise.race([
-    run.delivery.flush(),
+    Promise.allSettled([...run.readingModels]).then(() => run.delivery.flush()),
     new Promise((resolve) => setTimeout(resolve, SHUTDOWN_FLUSH_MS).unref?.()),
   ])
   await save(run)
@@ -265,19 +271,36 @@ function noteSession(run: Running, sessionId: string): void {
   saveSoon(run)
 }
 
-function turnProperties(req: IncomingMessage | undefined, runtime: AgentRuntime, request: { model?: string; effort?: string; fastMode?: boolean; permissions?: { mode?: string } }) {
+function turnProperties(client: ClientSurface, runtime: AgentRuntime, request: { model?: string; effort?: string; fastMode?: boolean; permissions?: { mode?: string } }) {
   const model = publicModelName(request.model)
   const effort = settingToken(request.effort)
   const permissionMode = settingToken(request.permissions?.mode)
   return {
     agent: runtime.kind,
     instance: (runtime.instanceId ?? "default") !== "default",
-    ...(model ? { model } : {}),
+    ...(model ? { model, modelPicked: true } : {}),
     ...(effort ? { effort } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(request.fastMode !== undefined ? { fastMode: request.fastMode } : {}),
-    client: clientSurface(req),
+    client,
   }
+}
+
+/** Queue a message, first reading its session's model when the message picked none. */
+function enqueueMessage(run: Running, sessionId: string, properties: TelemetryEvents["message.sent"]): void {
+  const read = run.options.readSessionModel
+  if (properties.model || !read) {
+    enqueue(run, "message.sent", properties)
+    return
+  }
+  const reading = read(sessionId)
+    .catch(() => null)
+    .then((found) => {
+      const model = publicModelName(found)
+      enqueue(run, "message.sent", model ? { ...properties, model, modelPicked: false } : properties)
+    })
+    .finally(() => { run.readingModels.delete(reading) })
+  run.readingModels.add(reading)
 }
 
 /** Usage counting runs after the agent took the turn, so it must never turn a delivered message into a failed one. */
@@ -290,21 +313,21 @@ export function recordSessionStarted(req: IncomingMessage | undefined, runtime: 
   if (!run) return
   safely(() => {
     noteSession(run, started.sessionId)
-    const properties = turnProperties(req, runtime, { ...request, permissions: { mode: started.permissionMode ?? request.permissions?.mode } })
+    const properties = turnProperties(clientSurface(req), runtime, { ...request, permissions: { mode: started.permissionMode ?? request.permissions?.mode } })
     enqueue(run, "session.started", { ...properties, worktree: Boolean(request.worktreeName) } satisfies TelemetryEvents["session.started"])
   })
 }
 
-export function recordMessageSent(req: IncomingMessage | undefined, runtime: AgentRuntime, sessionId: string, request: SendRequest, outcome: SendOutcome, route: string): void {
+export function recordMessageSent(req: IncomingMessage | undefined, runtime: AgentRuntime, sessionId: string, request: SendRequest, outcome: SendOutcome, route: string, client?: ClientSurface): void {
   const run = running
   if (!run || outcome.delivery === "busy") return
   safely(() => {
     noteSession(run, sessionId)
-    enqueue(run, "message.sent", {
-      ...turnProperties(req, runtime, request),
+    enqueueMessage(run, sessionId, {
+      ...turnProperties(client ?? clientSurface(req), runtime, request),
       delivery: outcome.delivery,
       route,
-    } satisfies TelemetryEvents["message.sent"])
+    })
   })
 }
 
@@ -325,5 +348,6 @@ export async function __checkTurnsForTest(): Promise<void> {
 
 /** For tests: send what is queued now. */
 export async function __flushTelemetryForTest(): Promise<void> {
+  await Promise.allSettled([...running?.readingModels ?? []])
   await running?.delivery.flush()
 }

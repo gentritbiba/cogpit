@@ -3,6 +3,7 @@ import { parseSession } from "../../shared/session/parser"
 import { sharedAgentCheck } from "../agents/agentCheck"
 import { allRuntimes } from "../agents/runtimes"
 import { readTranscriptText } from "../agents/transcriptFile"
+import { readTranscriptModel } from "../sessionMetadata"
 import { findJsonlPath } from "../sessionPaths"
 import type { TelemetryEvents } from "./events"
 import type { ReadSessionTurns } from "./turns"
@@ -20,6 +21,12 @@ export const readSessionTurns: ReadSessionTurns = async (sessionId, knownMtimeMs
     running: allRuntimes().some((runtime) => runtime.activity(sessionId).running),
     turns: parsed.turns,
   }
+}
+
+/** The model a session's transcript says it last ran on. */
+export async function readSessionModel(sessionId: string): Promise<string | null> {
+  const filePath = await findJsonlPath(sessionId)
+  return filePath ? readTranscriptModel(filePath) : null
 }
 
 export async function readAgentStatus(): Promise<TelemetryEvents["agent.status"][]> {

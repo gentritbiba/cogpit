@@ -2,7 +2,7 @@ import { formatForRecords, isAnyAgentNoiseLine } from "../shared/session/agents"
 import { deriveSessionStatus, type SessionStatusInfo } from "../shared/session/sessionStatus"
 import type { RawRecord } from "../shared/session/types"
 import { storeFor } from "./agents"
-import { effortFromRecord, userMessageTextFromLine } from "./agents/recordReaders"
+import { effortFromRecord, modelFromRecord, userMessageTextFromLine } from "./agents/recordReaders"
 import {
   classifyTailRecord,
   type AgentTailFormat,
@@ -40,7 +40,7 @@ export function sessionMetaTitle(meta: SessionMeta): string {
   return meta.customTitle || meta.aiTitle || meta.firstUserMessage || meta.slug || ""
 }
 
-const EFFORT_CHUNK = 65536
+const SCAN_CHUNK = 65536
 const NEWLINE_BYTE = 0x0a
 
 /**
@@ -52,7 +52,21 @@ const NEWLINE_BYTE = 0x0a
  * session id because findJsonlPath lives in sessionPaths, which imports this
  * module — resolving here would make the cycle.
  */
-export async function readTranscriptEffort(filePath: string): Promise<string | null> {
+export function readTranscriptEffort(filePath: string): Promise<string | null> {
+  return readLatestSetting(filePath, (line) => line.includes("effort") || line.includes("Effort"), effortFromRecord)
+}
+
+/** The model a session most recently ran on, scanning newest → oldest like `readTranscriptEffort`. */
+export function readTranscriptModel(filePath: string): Promise<string | null> {
+  return readLatestSetting(filePath, (line) => line.includes("odel"), modelFromRecord)
+}
+
+/** The newest value `read` finds on a line that passes the cheap `mayHold` test. */
+async function readLatestSetting(
+  filePath: string,
+  mayHold: (line: string) => boolean,
+  read: (record: Record<string, unknown>) => string | null,
+): Promise<string | null> {
   let fileStat: { size: number }
   try {
     fileStat = await statTranscript(filePath)
@@ -67,11 +81,11 @@ export async function readTranscriptEffort(filePath: string): Promise<string | n
     // character, so only whole lines are ever decoded.
     let leftover = Buffer.alloc(0)
 
-    // No scan cap. An agent that records effort once per turn can push the
-    // only effort record megabytes away from the end of a long turn; any
-    // fixed budget silently returns null on exactly those sessions.
+    // No scan cap. An agent that records a setting once per turn can push the
+    // only such record megabytes away from the end of a long turn; any fixed
+    // budget silently returns null on exactly those sessions.
     while (cursor > 0) {
-      const readSize = Math.min(EFFORT_CHUNK, cursor)
+      const readSize = Math.min(SCAN_CHUNK, cursor)
       cursor -= readSize
       const buf = Buffer.alloc(readSize)
       const { bytesRead } = await fh.read(buf, 0, readSize, cursor)
@@ -90,7 +104,7 @@ export async function readTranscriptEffort(filePath: string): Promise<string | n
       const lines = body.toString("utf-8").split("\n")
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]
-        if (!line || (!line.includes("effort") && !line.includes("Effort"))) continue
+        if (!line || !mayHold(line)) continue
         let record: unknown
         try {
           record = JSON.parse(line)
@@ -98,8 +112,8 @@ export async function readTranscriptEffort(filePath: string): Promise<string | n
           continue
         }
         if (typeof record !== "object" || record === null) continue
-        const effort = effortFromRecord(record as Record<string, unknown>)
-        if (effort) return effort
+        const value = read(record as Record<string, unknown>)
+        if (value) return value
       }
     }
   } finally {

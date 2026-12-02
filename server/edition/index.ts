@@ -309,7 +309,7 @@ export async function sendTurn(
   context: SendContext,
 ): Promise<SendOutcome> {
   const outcome = await editionModule().turns.send(req, runtime, sessionId, request, context)
-  recordMessageSent(req, runtime, sessionId, request, outcome, context.route)
+  recordMessageSent(req, runtime, sessionId, request, outcome, context.route, context.client)
   return outcome
 }
 
