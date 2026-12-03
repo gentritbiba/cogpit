@@ -13,7 +13,9 @@ import type { ActiveSessionInfo } from "@/components/LiveSessions/types"
 import { usePendingHumanInput } from "@/contexts/PendingHumanInputContext"
 import { useSessionInventory } from "@/contexts/SessionInventoryContext"
 import { useAppContextOptional } from "@/contexts/AppContext"
-import { useEditionIdentity, useEditionUi } from "@/edition/hooks"
+import { ConnectToolsCard } from "@/components/connections/ConnectToolsCard"
+import { CONNECTIONS_VIEW_ID } from "@/components/connections/registration"
+import { useEditionIdentity } from "@/edition/hooks"
 import { useAgentCheck } from "@/hooks/useAgentCheck"
 import { useListedPermissions } from "@/hooks/useListedPermissions"
 import { useProjectNames } from "@/hooks/useProjectNames"
@@ -123,7 +125,6 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
   // Agents of the sessions listed here; the machine's other agent processes are not the user's work in Cogpit.
   const running = inventory.processes.filter((process) => process.sessionId && byId.has(process.sessionId)).length
   const { user, can } = useEditionIdentity()
-  const { HomeWelcome } = useEditionUi()
   const dispatch = useAppContextOptional()?.dispatch
   const [simple] = useSimpleView()
   const startFolder = useStartFolder(Boolean(start) && !inventory.loading && recent.length === 0)
@@ -172,9 +173,9 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-6 pb-10 pt-8 lg:h-full lg:px-10">
-          {HomeWelcome && dispatch && (
+          {dispatch && (
             <div className="shrink-0 empty:hidden">
-              <HomeWelcome onOpenMainView={(id) => dispatch({ type: "OPEN_EXTENSION_VIEW", id })} />
+              <ConnectToolsCard onOpenConnections={() => dispatch({ type: "OPEN_EXTENSION_VIEW", id: CONNECTIONS_VIEW_ID })} />
             </div>
           )}
           <div

@@ -43,6 +43,7 @@ import { registerProjectIconRoutes } from "./routes/project-icon"
 import { registerHelloRoutes, type HubMode } from "./routes/hello"
 import { registerAppearanceRoutes } from "./routes/appearance"
 import { registerMcpRoutes } from "./routes/mcp"
+import { registerConnectionRoutes } from "./routes/connections"
 import { registerMemoryEmbeddingRoutes } from "./routes/memory-embeddings"
 import { registerMissionControlRoutes } from "./routes/mission-control"
 import { registerModelRoutes } from "./routes/models"
@@ -171,6 +172,7 @@ export const API_ROUTE_REGISTRY = [
   apiRoute("project-icon", registerProjectIconRoutes),
   apiRoute("git-diff", registerGitDiffRoutes),
   apiRoute("mcp", registerMcpRoutes),
+  apiRoute("connections", registerConnectionRoutes),
   apiRoute("notifications", registerNotificationRoutes),
   apiRoute("slack", registerSlackRoutes),
   apiRoute("scripts", registerScriptRoutes),

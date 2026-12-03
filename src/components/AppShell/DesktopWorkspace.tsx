@@ -19,7 +19,7 @@ import { availableWorkspacePanels } from "@/components/workspace-panels/Workspac
 import { useAppContext } from "@/contexts/AppContext"
 import { useOpenSession, useSessionControls } from "@/contexts/SessionContext"
 import type { EditionMainView } from "@/edition/contract"
-import { useMainView, useMainViews } from "@/edition/hooks"
+import { useCoreMainViews, useMainView } from "@/hooks/useMainViews"
 import { useCan } from "@/hooks/useCapability"
 import { useIsRemoteDevice } from "@/contexts/DevicePaneContext"
 import { isBuiltInEditorEnabled, openProject, revealInFolder } from "@/lib/fileOpener"
@@ -256,7 +256,7 @@ export function DesktopWorkspace({
 }: DesktopAppShellProps) {
   const can = useCan()
   const [simple] = useSimpleView()
-  const railViews = useMainViews().filter((view) => view.inRail)
+  const railViews = useCoreMainViews()
   const { state, config } = useAppContext()
   const { sessionSource } = useSessionControls()
   const sessionId = useOpenSession((open) => open?.sessionId ?? null)

@@ -1,18 +1,18 @@
 import type { McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk"
-import { connectionsForAgent, type AgentConnections } from "../edition"
+import { connectionsForAgent, type AgentConnections } from "../connections/launches"
 
 /** Long enough for someone to sign in or approve before the tool call goes on. */
 const TOOL_TIMEOUT_MS = 15 * 60_000
 const BEARER_ENV = "COGPIT_CONNECTIONS_BEARER"
 
-/** The edition's connections for a session's process. */
+/** Cogpit's connections for a session's process. */
 export function connectionsOf(sessionId: string): AgentConnections | null {
   return connectionsForAgent("claude", sessionId)
 }
 
 /**
  * The MCP servers a process is handed: the ones picked for the session, unless
- * it may only have the edition's, then the edition's, which win a shared name.
+ * it may only have Cogpit's, then Cogpit's, which win a shared name.
  * `onCommandLine`: the process gets them as an argument, which anyone on the
  * host can read, so the bearer goes in its environment instead.
  */
@@ -43,7 +43,7 @@ interface LaunchedProcess {
 }
 
 /**
- * Whether the next message should start a fresh process: the edition's
+ * Whether the next message should start a fresh process: Cogpit's
  * connections changed since this one was launched, and nothing is at work in
  * it. A process can neither be given new host limits nor be counted on to have
  * connected new servers before it reads the message.

@@ -136,6 +136,8 @@ Claude Code and Codex sessions can be shared with a guest through a passphrase-p
 
 ## Configuration, integrations, and shortcuts
 
+**Connections** in the rail connects your accounts on other services, such as Gmail, ClickUp, Notion or Slack, so Claude and Codex sessions can use them. See [Connections](connections.md).
+
 **Agent files** in the rail beside the workspace browses and edits the installed CLIs' instruction files, settings, and skills at global and project scope. Commands, agents, themes, and MCP configuration appear for CLIs that support them. Cogpit writes changes to disk when you save.
 
 GitHub, ClickUp, Vercel, and Cloudflare panels are read-only integrations. GitHub uses your authenticated `gh` CLI for Actions, pull requests, and issues. ClickUp uses a personal API token and supports a linked list per project. Vercel uses CLI 50.5.1 or newer and the project linked at the exact session root. Cloudflare uses Wrangler 4.65.0 or newer and the nearest Wrangler configuration in the workspace. The [plugin guide](plugins.md) covers setup, installation from signed `.cogpit-plugin` files, and the SDK for building custom panels. Runtime plugins can be installed through Plugins → Install from file without rebuilding Cogpit.

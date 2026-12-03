@@ -11,7 +11,7 @@ import { binDir, shimPath } from "../../browser/paths"
 import { resetServerPortForTest, setServerPort } from "../../lib/portFile"
 
 const edition = vi.hoisted(() => ({ connectionsForAgent: vi.fn((..._args: unknown[]): unknown => null) }))
-vi.mock("../../edition", async (importOriginal) => ({ ...await importOriginal<typeof import("../../edition")>(), ...edition }))
+vi.mock("../../connections/launches", async (importOriginal) => ({ ...await importOriginal<typeof import("../../connections/launches")>(), ...edition }))
 
 let root: string
 beforeEach(() => {

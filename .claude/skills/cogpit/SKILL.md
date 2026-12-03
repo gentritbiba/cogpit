@@ -32,6 +32,7 @@ Read only the guide your task needs:
 | Chat with your crew, or reply in a linked Slack thread | [Messaging](references/messaging.md) |
 | Find or read earlier sessions, turns and tool calls | [Memory](references/memory.md) |
 | Use a browser the user can watch or take over | [Browser](references/browser.md) |
+| Use the user's accounts on other services (Gmail, ClickUp, Slack, …) | [Connections](references/connections.md) |
 | Show progress, decisions or a checklist as interface blocks | [Structured replies](references/structure.md) |
 
 Inside Cogpit, `~/.cogpit/bin` is first on PATH (`cogpit-session` and the
@@ -54,5 +55,4 @@ Images open in a viewer; videos play inline. Show useful evidence and milestones
 For a remote child, its local paths belong to that device; a text result sent to
 the parent does not copy arbitrary media to the parent's machine.
 
-Cogpit refreshes this skill on every launch, including after an update, so the
-commands here describe the version that is running.
+Cogpit refreshes this skill on every launch, so it describes the running version.

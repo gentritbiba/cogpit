@@ -452,8 +452,8 @@ describe("DesktopWorkspace", () => {
   })
 
   describe("the rail", () => {
-    const view = (id: string, label: string, inRail: boolean): EditionMainView => ({
-      id, label, icon: Users, keywords: id, inRail, isAvailable: () => true, Component: () => null,
+    const view = (id: string, label: string): EditionMainView => ({
+      id, label, icon: Users, keywords: id, isAvailable: () => true, Component: () => null,
     })
     const rail = () => screen.getByRole("complementary", { name: "Workspace panels" })
 
@@ -462,8 +462,8 @@ describe("DesktopWorkspace", () => {
       localStorage.clear()
     })
 
-    it("has a button for each edition view that asks for one, which opens and closes it", () => {
-      __installEditionUiForTest({ mainViews: [view("connections", "Connections", true), view("reports", "Reports", false)] })
+    it("has a button for core's Connections, which opens and closes it, and none for an edition's views", () => {
+      __installEditionUiForTest({ mainViews: [view("reports", "Reports")] })
       setContexts({ session: makeSession() })
       const props = makeProps()
       const { rerender } = render(<DesktopWorkspace {...props} />)
@@ -492,6 +492,7 @@ describe("DesktopWorkspace", () => {
       render(<DesktopWorkspace {...props} />)
 
       expect(within(rail()).getByRole("button", { name: "Mission Control" })).toHaveTextContent("Home")
+      expect(within(rail()).getByRole("button", { name: "Connections" })).toHaveTextContent("Connections")
       expect(within(rail()).getByRole("button", { name: "File changes" })).toHaveTextContent("File changes")
       for (const name of ["Worktrees", "Session details", "Scheduled tasks"]) {
         expect(within(rail()).queryByRole("button", { name })).not.toBeInTheDocument()

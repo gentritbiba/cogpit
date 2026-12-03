@@ -4,6 +4,7 @@ import { orchestrationStore } from "../../orchestration/storage"
 import { agentKindForDirName } from "../../../shared/session/agent-descriptors"
 import { storeForPath } from "../../agents"
 import { runtimeFor } from "../../agents/runtimes"
+import { forgetSessionConnections } from "../../connections/launches"
 import { keepDeletedTranscript, reportSessionEvent, removeSessionAccess } from "../../edition"
 import { authorizeTranscript } from "../../edition/transcript"
 import { sendJson, type UseFn } from "../../http"
@@ -121,8 +122,11 @@ export function registerDeleteSessionRoute(use: UseFn): void {
         orchestrationStore().forgetSession(sessionId)
         forgetSessions([sessionId]).catch(() => {})
         forgetSessionOrigins([sessionId]).catch(() => {})
-        // Deleting a sub-agent's transcript leaves its session, and the session's access, in place.
-        if (isRootTranscript) await removeSessionAccess(transcript.sessionId)
+        // Deleting a sub-agent's transcript leaves its session, its access and its connections in place.
+        if (isRootTranscript) {
+          forgetSessionConnections(transcript.sessionId)
+          await removeSessionAccess(transcript.sessionId)
+        }
         reportSessionEvent(
           req,
           "session.delete",

@@ -412,6 +412,33 @@ describe("app-server initialization and proxy failures", () => {
     })
   })
 
+  it("starts when its connections cannot be read, says so on their routes, and leaves the file as it was", async () => {
+    await writeFile(join(userDataDir, "config.local.json"), JSON.stringify({ claudeDir: fixtureRoot }))
+    const store = join(userDataDir, "connections", "connections.json")
+    await mkdir(join(userDataDir, "connections"), { recursive: true })
+    await writeFile(store, "{ half a file")
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    try {
+      const appServer = await createStandaloneAppServer(staticDir, userDataDir)
+      const baseUrl = await listen(appServer.httpServer)
+
+      const connections = await fetch(`${baseUrl}/api/connections`)
+      expect(connections.status).toBe(503)
+      await expect(connections.json()).resolves.toEqual({
+        error: "Connections could not open. Your sign-ins are kept; see the log.",
+        code: "CONNECTIONS_UNAVAILABLE",
+      })
+      expect((await fetch(`${baseUrl}/api/me`)).status).toBe(200)
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("Connections could not open"), expect.any(Error))
+
+      await appServer.dispose()
+      openServers.delete(appServer.httpServer)
+      await expect(readFile(store, "utf8")).resolves.toBe("{ half a file")
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
   it("returns 502 when the configured Vite development server is unavailable", async () => {
     const unavailable = createServer()
     const unavailableUrl = await listen(unavailable)

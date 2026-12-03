@@ -1,8 +1,8 @@
-import { connectionsForAgent, type AgentConnections } from "../edition"
+import { connectionsForAgent, type AgentConnections } from "../connections/launches"
 import type { JsonObject } from "./codexAppServerProtocol"
 import { AgentRuntimeError } from "./runtimeTypes"
 
-/** The edition's connections as Codex takes them: a thread's config overrides, or a process's `-c` flags. */
+/** Cogpit's connections as Codex takes them: a thread's config overrides, or a process's `-c` flags. */
 
 /** Codex gives up on a tool call after a minute unless told; a connection's may wait for someone to sign in or approve. */
 const TOOL_TIMEOUT_SECONDS = 15 * 60

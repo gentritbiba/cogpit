@@ -4,7 +4,7 @@
 
 import { useState, useCallback, useEffect, useRef, startTransition } from "react"
 import { useLocalStorage } from "./useLocalStorage"
-import { useMainViews } from "@/edition/hooks"
+import { useMainViews } from "@/hooks/useMainViews"
 import type { MainView, SessionShellState, SessionAction } from "./useSessionState"
 import { canonicalPluginPanelId } from "@/plugins/panelAliases"
 import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
@@ -45,7 +45,7 @@ interface PanelState {
   closeWorkspacePanel: () => void
   handleToggleConfig: () => void
   handleToggleMission: () => void
-  /** Opens the edition main view `id` names. */
+  /** Opens the main view `id` names: core's Connections, or an edition's. */
   openMainView: (id: string) => void
   closeMainView: () => void
   handleEditConfig: (filePath: string) => void

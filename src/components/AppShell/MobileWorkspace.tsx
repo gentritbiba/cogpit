@@ -14,6 +14,7 @@ import { RuntimePluginContributions } from "@/plugins/RuntimePluginContributions
 import { useRuntimeWorkspacePanels } from "@/plugins/runtimeWorkspacePanels"
 import { canonicalPluginPanelId, resolvePluginPanelPreference } from "@/plugins/panelAliases"
 import { useCapability } from "@/hooks/useCapability"
+import { useCoreMainViews } from "@/hooks/useMainViews"
 import { projectContextItem } from "./desktopView"
 import type { ComposerAttachment, ComposerContextItem } from "../../../shared/session/composerContext"
 import { LazyViewFallback, MissionControlView } from "./SharedAppViews"
@@ -30,6 +31,7 @@ export function MobileWorkspace({ navigation, sessionView, project, active }: Mo
   const canAccessHostFiles = useCapability("hostFiles")
   const canUseBrowser = useCapability("browser")
   const canConfigure = useCapability("configWrite")
+  const coreViews = useCoreMainViews()
   const [pluginsOpen, setPluginsOpen] = useState(() => new URLSearchParams(window.location.search).get("pluginSafeMode") === "1")
   const [pluginSettingsId, setPluginSettingsId] = useState<string>()
   const openPluginSettings = useCallback((pluginId: string) => { setPluginSettingsId(pluginId); setPluginsOpen(true) }, [])
@@ -126,6 +128,7 @@ export function MobileWorkspace({ navigation, sessionView, project, active }: Mo
         actions={[
           ...(canConfigure ? [{ id: "plugins", title: "Plugins", icon: Puzzle, active: false, onSelect: () => setPluginsOpen(true) }] : []),
           { id: "mission", title: "Mission Control", icon: LayoutGrid, active: selectedUtility === "mission", onSelect: () => openUtility("mission") },
+          ...coreViews.map((view) => ({ id: `main-view-${view.id}`, title: view.label, icon: view.icon, active: false, onSelect: () => panels.openMainView(view.id) })),
           ...(canConfigure ? [{ id: "config", title: "Agent files", icon: SlidersHorizontal, active: selectedUtility === "config", onSelect: () => openUtility("config") }] : []),
         ]}
         actionContent={selectedUtility === "mission" ? (
