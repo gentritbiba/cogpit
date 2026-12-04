@@ -170,23 +170,27 @@ function foldChunk(entry: CacheEntry, chunk: Buffer): void {
 }
 
 /**
- * Whether the file at the path is still the one a poll folded, holding the
- * bytes the poll read from `from` to `to` and the anchor before them. When it
- * changed while the poll read, that range is read again and compared, so an
- * append is kept and a rewrite is not; an archive's handle reads the archive
- * as it was opened, so any change to it drops the fold.
+ * Whether the file a poll folded still holds the bytes the poll read from
+ * `from` to `to` and the anchor before them. A file opened for reading is
+ * asked through its own handle, since a path and a handle report device and
+ * inode from different sources on Windows; when it changed while the poll
+ * read, that range is read again and compared, so an append is kept and a
+ * rewrite is not. An archive's handle reads it as it was opened, so only an
+ * archive whose size and mtime at its path are as they were backs the fold.
  */
 async function foldStillHolds(
   filePath: string,
   handle: TranscriptHandle,
-  opened: { size: number; mtimeMs: number; ino: number; dev: number },
-  fold: { from: number; to: number; anchor: Buffer; digest: Buffer },
+  opened: { size: number; mtimeMs: number },
+  fold: { from: number; to: number; anchor: Buffer; digest: Buffer; archive: { size: number; mtimeMs: number } | null },
 ): Promise<boolean> {
-  const now = await stat(filePath).catch(() => null)
-  if (!now || now.dev !== opened.dev || now.ino !== opened.ino) return false
-  const compressed = isCompressedTranscript(filePath)
-  if (now.mtimeMs === opened.mtimeMs && (compressed || now.size === opened.size)) return true
-  if (compressed || now.size < fold.to) return false
+  if (isCompressedTranscript(filePath)) {
+    const now = await stat(filePath).catch(() => null)
+    return now !== null && fold.archive !== null && now.size === fold.archive.size && now.mtimeMs === fold.archive.mtimeMs
+  }
+  const now = await handle.stat()
+  if (now.mtimeMs === opened.mtimeMs && now.size === opened.size) return true
+  if (now.size < fold.to) return false
   if (!fold.anchor.equals(await readAt(handle, fold.from - fold.anchor.length, fold.from))) return false
   const again = createHash("sha1")
   for (let at = fold.from; at < fold.to; at += FOLD_CHUNK_BYTES) again.update(await readAt(handle, at, Math.min(fold.to, at + FOLD_CHUNK_BYTES)))
@@ -225,6 +229,7 @@ async function summarizeNow(sessionId: string, filePath: string): Promise<Missio
   try {
     // The size and the bytes come from the one file opened, never a newer one at the same path.
     const opened = await handle.stat()
+    const archive = isCompressedTranscript(filePath) ? await stat(filePath).catch(() => null) : null
     const { size, dev, ino } = opened
     const fileId = `${dev}:${ino}`
     let entry = cache.get(filePath)
@@ -248,7 +253,7 @@ async function summarizeNow(sessionId: string, filePath: string): Promise<Missio
     }
     // A rewrite made while this poll read can leave a fold of two contents
     // that no later anchor catches, so a fold the file no longer backs goes.
-    if (!await foldStillHolds(filePath, handle, opened, { from, to: entry.parsedBytes, anchor, digest: read.digest() })) {
+    if (!await foldStillHolds(filePath, handle, opened, { from, to: entry.parsedBytes, anchor, digest: read.digest(), archive })) {
       cache.delete(filePath)
       return null
     }

@@ -66,7 +66,8 @@ describe("a transcript changing while it is read", () => {
     })
   })
 
-  it("reads a compressed transcript whole from the archive it measured, not one put in its place", async () => {
+  // Windows refuses to rename over a file that is open, so the race cannot happen there.
+  it.skipIf(process.platform === "win32")("reads a compressed transcript whole from the archive it measured, not one put in its place", async () => {
     const filePath = join(dir, "rollout.jsonl.zst")
     const replacement = join(dir, "replacement.jsonl.zst")
     await writeFile(filePath, zstdCompressSync(Buffer.from("first version\n")))

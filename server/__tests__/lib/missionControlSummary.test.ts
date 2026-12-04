@@ -6,6 +6,17 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { resetMissionControlCache, summarizeSession } from "../../lib/missionControlSummary"
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>()
+  return {
+    ...actual,
+    stat: async (path: string) => {
+      const stat = await actual.stat(path)
+      return reads.skewIdentity ? { ...stat, dev: stat.dev + 1, ino: stat.ino + 1 } : stat
+    },
+  }
+})
+
 // The real transcript handles, logging each read by the handle that made it,
 // with the largest single read, and able to hold one read until released.
 const reads = vi.hoisted(() => ({
@@ -17,6 +28,8 @@ const reads = vi.hoisted(() => ({
   failReadAt: null as number | null,
   /** The most any one read gives. */
   maxRead: Number.POSITIVE_INFINITY,
+  /** Paths and handles report devices and inodes that never agree, as on Windows, and a handle a new pair each time. */
+  skewIdentity: 0,
 }))
 vi.mock("../../agents/transcriptFile", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/transcriptFile")>()
@@ -42,7 +55,10 @@ vi.mock("../../agents/transcriptFile", async (importOriginal) => {
           }
           return handle.read(buffer, offset, Math.min(length, reads.maxRead), position)
         },
-        stat: () => handle.stat(),
+        stat: async () => {
+          const stat = await handle.stat()
+          return reads.skewIdentity ? { ...stat, dev: stat.dev + 1000, ino: stat.ino + ++reads.skewIdentity } : stat
+        },
         close: async () => {
           await handle.close()
           if (reads.closeFails) throw new Error("close failed")
@@ -129,6 +145,7 @@ beforeEach(() => {
   reads.closeFails = false
   reads.failReadAt = null
   reads.maxRead = Number.POSITIVE_INFINITY
+  reads.skewIdentity = 0
 })
 
 afterEach(() => {
@@ -769,6 +786,23 @@ describe("summarizeSession — a file changed while it is folded", () => {
       reads.closeFails = false
       process.off("unhandledRejection", unhandled)
     }
+  })
+})
+
+describe("summarizeSession — devices and inodes that do not agree", () => {
+  it.each([
+    ["a plain file", "session.jsonl", (text: string) => text],
+    ["an archive", "session.jsonl.zst", (text: string) => zstdCompressSync(Buffer.from(text))],
+  ])("summarizes %s that did not change, however its device and inode are reported", async (_label, name, encode) => {
+    reads.skewIdentity = 1
+    const path = join(dir, name)
+    const lines = [userText("one"), assistant([{ type: "text", text: "a" }], { output_tokens: 3 })]
+    writeFileSync(path, encode(lines.join("\n") + "\n"))
+    expect(await summarizeSession("s", path)).toMatchObject({ turnCount: 1, tokens: { output: 3 } })
+
+    lines.push(assistant([{ type: "text", text: "b" }], { output_tokens: 4 }))
+    writeFileSync(path, encode(lines.join("\n") + "\n"))
+    expect(await summarizeSession("s", path)).toMatchObject({ turnCount: 1, tokens: { output: 7 } })
   })
 })
 
