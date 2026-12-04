@@ -39,6 +39,8 @@ const VITE_DENIED = [".env", ".env.*", "*.{crt,pem}", "**/.git/**"]
 
 /** `connectionsRoot` moves the dev shell's connections elsewhere than `devConnectionsRoot`, as tests do. */
 export function sessionApiPlugin({ connectionsRoot }: { connectionsRoot?: string } = {}): Plugin {
+  /** Each dev server's connections stop, by its client environment, which `closeBundle` runs in. */
+  const connectionStops = new WeakMap<object, () => Promise<void>>()
   return {
     name: "session-api",
     // Vite refuses the files a leftover checkout vault holds, however a request spells their path.
@@ -81,11 +83,11 @@ export function sessionApiPlugin({ connectionsRoot }: { connectionsRoot?: string
       await loadEdition({ shell: "dev", configEdition })
       const suppression = describeEditionSuppression(process.env, configEdition, "dev")
       if (suppression) console.warn(suppression)
-      const stopConnections = await startConnections(connectionsRoot ?? devConnectionsRoot(dataDir), editionModule().connectionsDirectory)
+      connectionStops.set(server.environments.client, await startConnections(connectionsRoot ?? devConnectionsRoot(dataDir), editionModule().connectionsDirectory))
       const pluginManager = await initializeAppPlugins(dataDir, { legacyHost, legacyClickUpPath: CLICKUP_CONFIG_FILE })
       const core = await startCore({ dataDir })
       server.httpServer?.on("close", () => {
-        void Promise.all([pluginManager.close(), disposeHubPluginRelay(), flushSessionCatalog(), core.release(), stopConnections()])
+        void Promise.all([pluginManager.close(), disposeHubPluginRelay(), flushSessionCatalog(), core.release()])
       })
 
       // Security middleware (before all routes)
@@ -118,6 +120,10 @@ export function sessionApiPlugin({ connectionsRoot }: { connectionsRoot?: string
       const use = server.middlewares.use.bind(server.middlewares)
       registerApiRoutes(use, { mode: "dev" })
       use("/api", apiNotFound)
+    },
+    // Vite awaits this as it closes, listened or not; the HTTP server's close event is neither.
+    closeBundle() {
+      return connectionStops.get(this.environment)?.()
     },
   }
 }
