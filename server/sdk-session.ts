@@ -33,7 +33,7 @@ import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from
 import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
 import { connectionEnv, connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
-import type { AgentConnections } from "./edition"
+import type { AgentConnections } from "./connections/launches"
 import * as streamBus from "./lib/streamBus"
 import { sessionConfigKey, updateSessionConfig } from "./lib/sessionConfigStore"
 import { projectElicitationSchema } from "./lib/elicitationSchema"
@@ -155,7 +155,7 @@ export interface SDKSessionState {
    * when a later call leaves it out.
    */
   launchMcpServers: Record<string, McpServerConfig> | null
-  /** The edition's connections the process was launched with; it keeps them until it ends. */
+  /** The connections the process was launched with; it keeps them until it ends. */
   connections: AgentConnections | null
   allowedTools: string[]
   disallowedTools: string[]

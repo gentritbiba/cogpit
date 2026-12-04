@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { join, resolve } from "node:path"
 import { CodexAppServerError, type CodexThread } from "../../agents/codexAppServer"
 import { codexSessionConfig } from "../../agents/codexSessionConfig"
-import type { AgentConnections } from "../../edition"
+import type { AgentConnections } from "../../connections/launches"
 
 vi.mock("../../agents/codexSessionConfig", () => ({ codexSessionConfig: vi.fn(async () => ({})) }))
 const edition = vi.hoisted(() => ({ connectionsForAgent: vi.fn((..._args: unknown[]): AgentConnections | null => null) }))
-vi.mock("../../edition", () => edition)
+vi.mock("../../connections/launches", () => edition)
 
 beforeEach(() => {
   vi.mocked(codexSessionConfig).mockReset().mockResolvedValue({})

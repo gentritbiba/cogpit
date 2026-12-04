@@ -249,17 +249,17 @@ describe("DesktopOverlays", () => {
     expect(clipboardWrites).toEqual(["claude --resume abc-123"])
   })
 
-  describe("edition main views", () => {
+  describe("main views", () => {
     function view(id: string, label: string, available = true): EditionMainView {
       return { id, label, icon: Users, keywords: id, isAvailable: () => available, Component: () => null }
     }
 
     afterEach(() => __resetEditionUiForTest())
 
-    it("adds nothing to the palette without an edition", () => {
+    it("adds only core's Connections to the palette without an edition", () => {
       render(<DesktopOverlays {...makeProps()} />)
 
-      expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument()
+      expect(screen.getAllByRole("button", { name: /^Open / }).map((button) => button.textContent?.trim())).toEqual(["Open Connections"])
     })
 
     it("offers only the views the caller may open", () => {

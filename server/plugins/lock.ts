@@ -19,7 +19,21 @@ const ownerSchema = z.discriminatedUnion("formatVersion", [
 ])
 const newerOwnerSchema = z.object({ formatVersion: z.number().int().gt(2) })
 type OwnerRecord = z.infer<typeof ownerSchema>
-export interface PluginStoreLock { assertOwned(): Promise<void>; release(): Promise<void> }
+export interface DirectoryLock { assertOwned(): Promise<void>; release(): Promise<void> }
+export type PluginStoreLock = DirectoryLock
+
+/** A directory one process at a time keeps a store in: what errors call it, and the names of its lock and owner record there. */
+export interface LockedDirectory {
+  /** "Plugin store", as errors name it. */
+  name: string
+  lockName: string
+  ownerName: string
+}
+
+const PLUGIN_STORE: LockedDirectory = { name: "Plugin store", lockName: ".store.lock", ownerName: "owner.json" }
+
+/** Another live process holds the directory: the only refusal that is not about the directory itself. */
+export class DirectoryHeldError extends Error {}
 
 interface HostIdentity { machine: string; boot?: string }
 const run = promisify(execFile)
@@ -63,30 +77,65 @@ function ownerRunning(owner: OwnerRecord, host: HostIdentity): boolean {
   if (owner.formatVersion === 2 && owner.boot && host.boot && owner.boot !== host.boot) return false
   return alive(owner.pid)
 }
-async function readOwner(ownerPath: string): Promise<OwnerRecord> {
+function malformedOwnership(name: string): Error {
+  return new Error(`${name} lock has missing or malformed ownership; recovery requires operator inspection`)
+}
+/** Null while there is no record, such as one its owner removed as it let go. */
+async function readOwner(ownerPath: string, name: string): Promise<OwnerRecord | null> {
   let value: unknown
-  try { value = parseJsonText(await regularFile(ownerPath), 4096) } catch { value = undefined }
+  try {
+    value = parseJsonText(await regularFile(ownerPath), 4096)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+    value = undefined
+  }
   const owner = ownerSchema.safeParse(value)
   if (owner.success) return owner.data
-  if (newerOwnerSchema.safeParse(value).success) throw new Error("Plugin store ownership uses a newer format")
-  throw new Error("Plugin store lock has missing or malformed ownership; recovery requires operator inspection")
+  if (newerOwnerSchema.safeParse(value).success) throw new Error(`${name} ownership uses a newer format`)
+  throw malformedOwnership(name)
 }
 
-export async function acquirePluginStoreLock(root: string, onCompromised: (reason: string) => void): Promise<PluginStoreLock> {
-  const lockPath = join(root, ".store.lock")
-  const ownerPath = join(root, "owner.json")
+export function acquirePluginStoreLock(root: string, onCompromised: (reason: string) => void): Promise<PluginStoreLock> {
+  return acquireDirectoryLock(root, PLUGIN_STORE, onCompromised)
+}
+
+/** How long a lock without its owner record is watched: an owner writes the record just after taking the lock, and removes it just before letting go. */
+const OWNERLESS_GRACE_MS = 1_000
+
+/**
+ * Whether the lock exists, and its owner record once a lock without one has
+ * gained one, gone, or stayed so through the grace, which throws. A record
+ * that disappears while it is read counts as one not there yet.
+ */
+async function settledOwnership(lockPath: string, ownerPath: string, name: string): Promise<{ lockExists: boolean; owner: OwnerRecord | null }> {
+  const until = Date.now() + OWNERLESS_GRACE_MS
+  for (;;) {
+    const lockExists = await exists(lockPath)
+    const owner = await readOwner(ownerPath, name)
+    if (owner || !lockExists) return { lockExists, owner }
+    if (Date.now() >= until) throw malformedOwnership(name)
+    await delay(25)
+  }
+}
+
+/**
+ * Hold `root` for this process alone, or throw: while another live process
+ * holds it, and for an owner record that cannot be read. One left by a process
+ * that is gone, from this boot or an earlier one, is taken over.
+ */
+export async function acquireDirectoryLock(root: string, { name, lockName, ownerName }: LockedDirectory, onCompromised: (reason: string) => void): Promise<DirectoryLock> {
+  const lockPath = join(root, lockName)
+  const ownerPath = join(root, ownerName)
   const host = await hostIdentity()
   for (let attempt = 0; attempt < 2; attempt++) {
-    const lockExists = await exists(lockPath)
-    const ownerExists = await exists(ownerPath)
-    if (!lockExists && !ownerExists) break
-    const owner = await readOwner(ownerPath)
+    const { lockExists, owner } = await settledOwnership(lockPath, ownerPath, name)
+    if (!owner) break
     const sameMachine = owner.formatVersion === 2 ? owner.machine === host.machine : owner.hostname === hostname()
-    if (sameMachine && ownerRunning(owner, host)) throw new Error(`Plugin store already has a live owner process ${owner.pid}`)
+    if (sameMachine && ownerRunning(owner, host)) throw new DirectoryHeldError(`${name} already has a live owner process ${owner.pid}`)
     if (!lockExists) break
-    if (!sameMachine) throw new Error("Plugin store belongs to another host; network filesystems are unsupported")
+    if (!sameMachine) throw new Error(`${name} belongs to another host; network filesystems are unsupported`)
     const lockStat = await lstat(lockPath)
-    if (!lockStat.isDirectory() || lockStat.isSymbolicLink()) throw new Error("Plugin store lock is not a real directory")
+    if (!lockStat.isDirectory() || lockStat.isSymbolicLink()) throw new Error(`${name} lock is not a real directory`)
     if (attempt > 0) break
     const remaining = lockStat.mtimeMs + 10100 - Date.now()
     if (remaining <= 0) break
@@ -100,7 +149,10 @@ export async function acquirePluginStoreLock(root: string, onCompromised: (reaso
   }
   const releaseLock = await lockfile.lock(root, {
     realpath: false, lockfilePath: lockPath, stale: 10000, update: 2000, retries: 0,
-    onCompromised: error => markCompromised(`Plugin store ownership was compromised: ${error.message}`),
+    onCompromised: error => markCompromised(`${name} ownership was compromised: ${error.message}`),
+  }).catch((error: unknown) => {
+    // A lock another process keeps fresh, taken between the checks above and now.
+    throw (error as NodeJS.ErrnoException).code === "ELOCKED" ? new DirectoryHeldError(`${name} is held by another process`, { cause: error }) : error
   })
   const token = randomUUID()
   const identity = await lstat(lockPath)
@@ -116,12 +168,12 @@ export async function acquirePluginStoreLock(root: string, onCompromised: (reaso
   })
   let released = false
   const assertOwned = async () => {
-    if (released || compromised) throw new Error(compromised ?? "Plugin store lock is closed")
+    if (released || compromised) throw new Error(compromised ?? `${name} lock is closed`)
     try {
       const current = ownerSchema.parse(parseJsonText(await regularFile(ownerPath), 4096))
       const stat = await lstat(lockPath)
-      if (current.token !== token || current.pid !== process.pid || !stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== identity.dev || stat.ino !== identity.ino) throw new Error("Plugin store owner changed")
-    } catch (error) { markCompromised(error instanceof Error ? error.message : "Plugin store owner changed"); throw error }
+      if (current.token !== token || current.pid !== process.pid || !stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== identity.dev || stat.ino !== identity.ino) throw new Error(`${name} owner changed`)
+    } catch (error) { markCompromised(error instanceof Error ? error.message : `${name} owner changed`); throw error }
   }
   return {
     assertOwned,

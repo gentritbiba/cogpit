@@ -253,11 +253,19 @@ that default to nothing, loaded lazily when a server reports another edition).
 `bun run check:architecture` keeps every other file from naming the package. Edition packages
 document themselves.
 
-Through the optional `connections` hook an edition gives an agent MCP servers of its own as it
-starts or resumes (`connectionsForAgent`), and may keep the host's MCP servers and account
-connectors from it. Agents whose descriptor has the `connections` capability take them:
+Connections (`server/connections/`) give an agent the accounts its person signed in to on other
+services, as MCP servers on Cogpit's own gateway, as it starts or resumes (`connectionsForAgent`),
+and may keep the host's MCP servers and account connectors from it. Core keeps the store, the
+vault and the routes (`/api/connections`) for every edition and asks the running edition's
+`connectionsDirectory` who is who; without one, personal Cogpit's owner holds every login, and a
+sign-in comes back to the address the browser reached the server at unless `COGPIT_PUBLIC_URL` is
+set. A store that cannot be read stops boot only where the directory's `storage.required` says so;
+personal Cogpit starts with connections closed instead. Agents whose descriptor has the `connections` capability take them:
 `server/agents/launchConnections.ts` for SDK sessions, `codexSessionConfig.ts` for app-server
-threads, which are reloaded once their connections change. `server/agents/hostPrompts.ts`
+threads, which are reloaded once their connections change. The UI is core's too (`src/components/connections/`:
+the Connections main view, the home card, the composer's chip); `manage` on `/api/connections`
+says who sees Manage, and an edition adds who may use a connection through the
+`connectionSharing` UI slot. `server/agents/hostPrompts.ts`
 raises a prompt on a session from the server itself; it travels and is answered like an agent's
 elicitation, and may name who alone can answer it.
 

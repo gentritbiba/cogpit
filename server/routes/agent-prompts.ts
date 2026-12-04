@@ -9,6 +9,7 @@ import { answerElicitation, listPendingElicitations } from "../agents/elicitatio
 import { answerHostPrompt, listHostPrompts } from "../agents/hostPrompts"
 import { sendJson, type UseFn, withJsonBody } from "../http"
 import { resolveSessionAgent, runtimeForSession } from "../agents/runtimes"
+import { answeringTurn } from "../connections/actors"
 import { authorizeSession, reportSessionEvent, type ActivityData } from "../edition"
 import type {
   ElicitationAction,
@@ -58,18 +59,23 @@ async function answerPrompt(
   const authorized = await authorizeSession(req, res, { sessionId }, "interact")
   if (authorized === null) return
   const runtime = runtimeForSession(sessionId)
+  // In the turn before the agent can act on the answer, and out again if it was not theirs to give or no longer waited.
+  const refused = answeringTurn(req, authorized.sessionId, "question")
   try {
     if (!resolveOwn(sessionId, requestId)) {
       if (!runtime) {
+        refused()
         sendJson(res, 404, { error: "Session not found or not live" })
         return
       }
       if (!await resolve(sessionId, requestId)) {
+        refused()
         sendJson(res, 404, { error: notFound })
         return
       }
     }
   } catch (error) {
+    refused()
     sendAgentError(res, error, "Failed to answer the prompt")
     return
   }

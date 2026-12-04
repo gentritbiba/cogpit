@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest"
 import { PERSONAL_EDITION } from "../../edition"
 import { missingEditionMembers } from "../../edition/moduleShape"
+import { PERSONAL_CONNECTIONS } from "../../connections/personalDirectory"
 
 describe("an edition's unattended hook", () => {
   it("is optional, but checked member by member when present", () => {
@@ -11,10 +12,13 @@ describe("an edition's unattended hook", () => {
   })
 })
 
-describe("an edition's connections hook", () => {
+describe("an edition's connections directory", () => {
   it("is optional, but checked member by member when present", () => {
-    expect(missingEditionMembers({ ...PERSONAL_EDITION, connections: {} })).toEqual(["connections.forAgent"])
-    expect(missingEditionMembers({ ...PERSONAL_EDITION, connections: { forAgent: () => null } })).toEqual([])
+    expect(missingEditionMembers({ ...PERSONAL_EDITION, connectionsDirectory: PERSONAL_CONNECTIONS })).toEqual([])
+    const { person: _person, ...withoutPerson } = PERSONAL_CONNECTIONS
+    expect(missingEditionMembers({ ...PERSONAL_EDITION, connectionsDirectory: withoutPerson })).toEqual(["connectionsDirectory.person"])
+    expect(missingEditionMembers({ ...PERSONAL_EDITION, connectionsDirectory: { ...PERSONAL_CONNECTIONS, shared: "no", callback: { path: 1, fromBrowser: true } } }))
+      .toEqual(["connectionsDirectory.shared", "connectionsDirectory.callback.path"])
   })
 })
 

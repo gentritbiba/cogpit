@@ -70,6 +70,7 @@ const CANONICAL_ROUTE_IDS = [
   "project-icon",
   "git-diff",
   "mcp",
+  "connections",
   "notifications",
   "slack",
   "scripts",

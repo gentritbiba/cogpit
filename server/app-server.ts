@@ -43,6 +43,8 @@ import { resumeLocalCrewChat } from "./lib/crewChat"
 import { startTriggerScheduler, triggerExecutionsSettled } from "./lib/triggers/runner"
 import { attachSocketTransports, type UpgradeHandler } from "./socketTransports"
 import { startCore } from "./core"
+import { startConnections } from "./connections/lifecycle"
+import { hideConnectionsStorage } from "./connections/storageGuard"
 import type { HubMode } from "./routes/hello"
 
 /** How long shutdown still waits on its other steps once one has failed. */
@@ -51,13 +53,13 @@ const FAILED_SHUTDOWN_GRACE_MS = 10_000
 const OPEN_RESPONSE_GRACE_MS = 1_000
 
 /**
- * Wait for every shutdown step, flush the edition's durable state whether or
- * not one failed, then report the first failure. Once a step fails, a step
- * that never settles holds the flush and the failure back for
- * FAILED_SHUTDOWN_GRACE_MS at most. The grace timer stays ref'd: a hung step
+ * Wait for every shutdown step, flush the edition's durable state and close
+ * connections whether or not one failed, then report the first failure. Once
+ * a step fails, a step that never settles holds the flush and the failure back
+ * for FAILED_SHUTDOWN_GRACE_MS at most. The grace timer stays ref'd: a hung step
  * with no handle of its own must not let the process exit before the flush.
  */
-async function settleThenFlushEdition(steps: readonly Promise<unknown>[]): Promise<void> {
+async function settleThenFlushEdition(steps: readonly Promise<unknown>[], stopConnections: () => Promise<void>): Promise<void> {
   let failure: { reason: unknown } | undefined
   let grace: ReturnType<typeof setTimeout> | undefined
   const graceOver = new Promise<void>((resolve) => {
@@ -71,10 +73,12 @@ async function settleThenFlushEdition(steps: readonly Promise<unknown>[]): Promi
   })
   await Promise.race([Promise.allSettled(steps), graceOver])
   clearTimeout(grace)
-  try {
-    await editionModule().flush()
-  } catch (error) {
-    failure ??= { reason: error }
+  for (const flush of [() => editionModule().flush(), stopConnections]) {
+    try {
+      await flush()
+    } catch (error) {
+      failure ??= { reason: error }
+    }
   }
   if (failure) throw failure.reason
 }
@@ -121,6 +125,8 @@ export async function createServerComposition(
   // Before any request can authenticate and before anything below can spawn a
   // process: the edition's own stores must open first.
   await editionModule().boot({ dataRoot: getDataRoot() })
+  // After the edition, whose people they belong to; before any route or agent can reach them.
+  const stopConnections = await startConnections(getDataRoot(), editionModule().connectionsDirectory)
 
   await initDeviceRegistry(userDataDir)
   refreshDirs()
@@ -158,6 +164,8 @@ export async function createServerComposition(
   const use = app.use.bind(app)
   registerApiRoutes(use, { mode: environment.mode })
   app.use("/api", apiNotFound)
+  // Whatever serves the app below never hands out what connections keep.
+  app.use(hideConnectionsStorage)
 
   const viteUrl = environment.viteDevUrl
     ? new URL(environment.viteDevUrl)
@@ -264,7 +272,7 @@ export async function createServerComposition(
         ...allRuntimes().map((runtime) => runtime.shutdown()),
         core.release(),
         stopTelemetry(),
-      ])
+      ], stopConnections)
     })()
     return cleanupPromise
   }
@@ -292,7 +300,7 @@ export async function createServerComposition(
     // httpServer.close() drains active requests. Flush once more afterwards so
     // a login/config mutation that completed during runtime cleanup cannot be
     // acknowledged without its durable session state reaching disk.
-    await settleThenFlushEdition([cleanupRuntime(), serverClosed])
+    await settleThenFlushEdition([cleanupRuntime(), serverClosed], stopConnections)
     await triggerExecutionsSettled()
     closeOrchestrationStore()
   }

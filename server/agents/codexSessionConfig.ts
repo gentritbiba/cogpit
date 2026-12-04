@@ -1,7 +1,7 @@
 import { BROWSER_CONTEXT_APPEND } from "../browser/agentContext"
 import { agentBinInstalled, cogpitAgentEnv, browserShimInstalled } from "../browser/agentEnv"
 import { NO_COGPIT_SESSION } from "../browser/paths"
-import type { AgentConnections } from "../edition"
+import type { AgentConnections } from "../connections/launches"
 import type { JsonObject } from "./codexAppServerProtocol"
 import { threadConnections } from "./codexConnections"
 import { MEDIA_CONTEXT_APPEND } from "./replyContext"
@@ -22,7 +22,7 @@ export async function configuredMcpServers(client: SessionConfigClient, cwd: str
   return Object.keys(config.mcp_servers ?? {})
 }
 
-/** Config overrides that give a Codex thread Cogpit's tools and guidance, and the edition's connections. */
+/** Config overrides that give a Codex thread Cogpit's tools and guidance, and its connections. */
 export async function codexSessionConfig(
   client: SessionConfigClient,
   cwd: string,

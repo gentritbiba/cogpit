@@ -117,15 +117,24 @@ describe("personal edition", () => {
     expect(mayActHostWide(req)).toBe(true)
   })
 
-  it("hands every turn straight to the agent", async () => {
+  it("hands every turn straight to the agent, noting the new session's id for whoever asked for it", async () => {
     const session = { sessionId: SESSION, agent: "claude" as const }
     const started = { sessionId: SESSION, dirName: "-d", fileName: `${SESSION}.jsonl`, filePath: "/f" }
     const outcome = { delivery: "started" as const }
-    const runtime = { start: vi.fn(async () => started), send: vi.fn(async () => outcome) } as unknown as AgentRuntime
-    const start = { dirName: "-d", cwd: "/w", message: "hi" }
+    const runtime = {
+      start: vi.fn(async ({ onSessionId }: { onSessionId?: (sessionId: string) => void }) => {
+        onSessionId?.(SESSION)
+        return started
+      }),
+      send: vi.fn(async () => outcome),
+      activity: () => ({ live: true, running: false, agentsRunning: false }),
+    } as unknown as AgentRuntime
+    const onSessionId = vi.fn()
+    const start = { dirName: "-d", cwd: "/w", message: "hi", onSessionId }
 
     await expect(startTurn(req, 0, runtime, start)).resolves.toBe(started)
-    expect(runtime.start).toHaveBeenCalledWith(start)
+    expect(runtime.start).toHaveBeenCalledWith({ ...start, onSessionId: expect.any(Function) })
+    expect(onSessionId).toHaveBeenCalledWith(SESSION)
     await expect(sendTurn(req, runtime, SESSION, { message: "hi" }, { receivedAt: 0, route: "send-message", session }))
       .resolves.toBe(outcome)
     expect(runtime.send).toHaveBeenCalledWith(SESSION, { message: "hi" })

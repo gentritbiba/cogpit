@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { AgentKind } from "../../../shared/session/agent-descriptors"
 
 const edition = vi.hoisted(() => ({ connectionsForAgent: vi.fn((..._args: unknown[]): unknown => null) }))
-vi.mock("../../edition", async (importOriginal) => ({ ...await importOriginal<typeof import("../../edition")>(), ...edition }))
+vi.mock("../../connections/launches", async (importOriginal) => ({ ...await importOriginal<typeof import("../../connections/launches")>(), ...edition }))
 
 const { sdk, codex, copilot, registry } = vi.hoisted(() => ({
   sdk: {

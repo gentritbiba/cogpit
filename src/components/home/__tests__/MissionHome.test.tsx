@@ -56,7 +56,8 @@ import { MissionHome } from "../MissionHome"
 import { _resetAgentAvailabilityForTests } from "@/lib/agents/availability"
 import { projectDirNameFor } from "@/lib/agents"
 import { AppProvider, type AppContextValue } from "@/contexts/AppContext"
-import { __installEditionUiForTest, __resetEditionUiForTest } from "@/edition/registry"
+import { connection } from "@/components/connections/__tests__/connectionsUi"
+import { __resetEditionUiForTest } from "@/edition/registry"
 import { __resetCapabilitiesForTest, setMe } from "@/lib/capabilities"
 import { resetDynamicModelOptions, setDynamicModelOptions } from "@/lib/utils"
 import { ALL_CAPABILITIES, NO_CAPABILITIES } from "../../../../shared/contracts/identity"
@@ -562,16 +563,24 @@ describe("MissionHome", () => {
     })
   })
 
-  it("renders the edition's welcome, which can open one of its views", () => {
-    __installEditionUiForTest({ HomeWelcome: ({ onOpenMainView }) => <button onClick={() => onOpenMainView("connections")}>Connect your tools</button> })
-    const dispatch = vi.fn()
-    render(
-      <AppProvider value={{ dispatch } as unknown as AppContextValue}>
-        <MissionHome onOpenSession={vi.fn()} start={start()} />
-      </AppProvider>,
-    )
-    fireEvent.click(screen.getByRole("button", { name: "Connect your tools" }))
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "OPEN_EXTENSION_VIEW", id: "connections" })
+  it("asks the person to connect their tools, and opens Connections", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/connections"
+      ? new Response(JSON.stringify({ connections: [connection("clickup", "ClickUp")], manage: true }), { status: 200 })
+      : new Response("Not found", { status: 404 })))
+    try {
+      const dispatch = vi.fn()
+      render(
+        <AppProvider value={{ dispatch } as unknown as AppContextValue}>
+          <MissionHome onOpenSession={vi.fn()} start={start()} />
+        </AppProvider>,
+      )
+      const card = within(await screen.findByRole("region", { name: "Connect the tools you use" }))
+      expect(card.getByRole("button", { name: "Connect ClickUp" })).toBeInTheDocument()
+      fireEvent.click(card.getByRole("button", { name: "All connections" }))
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "OPEN_EXTENSION_VIEW", id: "connections" })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("leaves the shortcuts and the project list out of the simple view", () => {

@@ -1,5 +1,5 @@
 import { ContextWindowControl } from "./ContextWindowControl"
-import { EditionComposerControls } from "./EditionComposerControls"
+import { ComposerConnections } from "./ComposerConnections"
 import type { ReactNode } from "react"
 import { GitBranch, RefreshCw, Settings2, X, Zap } from "lucide-react"
 import { refreshAgentAvailability } from "@/lib/agents/availability"
@@ -480,7 +480,7 @@ export function MobileChatInputSettings({
               changeAndApply={changeAndApply}
             />}
 
-            <EditionComposerControls
+            <ComposerConnections
               agentKind={agentKind}
               isNewSession={isNewSession}
               mobile

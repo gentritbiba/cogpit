@@ -1,8 +1,8 @@
+import type { ConnectionsDirectory } from "../connections/directory"
 import type {
   EditionActivity,
   EditionAuth,
   EditionBrowsers,
-  EditionConnections,
   EditionDeletions,
   EditionModule,
   EditionSessionAccess,
@@ -19,7 +19,7 @@ import type {
  * before a request or shutdown would reach the member it lacks.
  */
 
-type Member = "function" | "strings" | "number" | { readonly [name: string]: Member }
+type Member = "function" | "strings" | "string" | "number" | "boolean" | { readonly [name: string]: Member }
 
 const SESSION_STORE = {
   persist: "function",
@@ -93,11 +93,26 @@ const UNATTENDED = {
   revoke: "function",
 } as const satisfies Record<keyof EditionUnattended, Member>
 
-const CONNECTIONS = {
-  forAgent: "function",
-} as const satisfies Record<keyof EditionConnections, Member>
+const CONNECTIONS_DIRECTORY = {
+  shared: "boolean",
+  callback: { path: "string", fromBrowser: "boolean" },
+  storage: { dir: "function", required: "boolean" },
+  person: "function",
+  people: "function",
+  nameOf: "function",
+  caller: "function",
+  signedIn: "function",
+  administers: "function",
+  lockedOut: "function",
+  session: "function",
+  viewers: "function",
+  knownViewers: "function",
+  mayWrite: "function",
+  recordEvent: "function",
+  recordCall: "function",
+} as const satisfies Record<keyof ConnectionsDirectory, Member>
 
-/** `edition` is how the loader picks a module, `auth` may be null, and `unattended`, `connections` and `startFolder` may be absent. */
+/** `edition` is how the loader picks a module, `auth` may be null, and `unattended`, `connectionsDirectory` and `startFolder` may be absent. */
 const MODULE = {
   boot: "function",
   flush: "function",
@@ -115,7 +130,7 @@ const MODULE = {
   deletions: DELETIONS,
   sessionSettings: SESSION_SETTINGS,
   notificationRetention: NOTIFICATION_RETENTION,
-} as const satisfies Record<Exclude<keyof EditionModule, "edition" | "auth" | "unattended" | "connections" | "startFolder">, Member>
+} as const satisfies Record<Exclude<keyof EditionModule, "edition" | "auth" | "unattended" | "connectionsDirectory" | "startFolder">, Member>
 
 function isStringList(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -129,6 +144,7 @@ function missingMembers(value: unknown, shape: { readonly [name: string]: Member
     if (member === "function") return typeof members[name] === "function" ? [] : [at]
     if (member === "strings") return isStringList(members[name]) ? [] : [at]
     if (member === "number") return Number.isFinite(members[name]) ? [] : [at]
+    if (member === "string" || member === "boolean") return typeof members[name] === member ? [] : [at]
     return missingMembers(members[name], member, at)
   })
 }
@@ -139,7 +155,9 @@ export function missingEditionMembers(candidate: object): string[] {
   if (!("auth" in candidate)) return [...missing, "auth"]
   const optional = [
     ...("unattended" in candidate && candidate.unattended !== undefined ? missingMembers(candidate.unattended, UNATTENDED, "unattended") : []),
-    ...("connections" in candidate && candidate.connections !== undefined ? missingMembers(candidate.connections, CONNECTIONS, "connections") : []),
+    ...("connectionsDirectory" in candidate && candidate.connectionsDirectory !== undefined
+      ? missingMembers(candidate.connectionsDirectory, CONNECTIONS_DIRECTORY, "connectionsDirectory")
+      : []),
     ...("startFolder" in candidate && !["function", "undefined"].includes(typeof candidate.startFolder) ? ["startFolder"] : []),
   ]
   if (candidate.auth === null) return [...missing, ...optional]

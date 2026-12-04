@@ -107,10 +107,13 @@ describe("share registry initialization parity", () => {
   })
 
   it("initializes the share registry from the Vite dev plugin", async () => {
-    const configureServer = sessionApiPlugin().configureServer
-    if (typeof configureServer !== "function") {
-      throw new Error("Expected a configureServer hook")
+    const plugin = sessionApiPlugin({ connectionsRoot: join(userDataDir, "dev-connections") })
+    const configureServer = plugin.configureServer
+    const closeBundle = plugin.closeBundle
+    if (typeof configureServer !== "function" || typeof closeBundle !== "function") {
+      throw new Error("Expected configureServer and closeBundle hooks")
     }
+    const client = {}
 
     // The dev shell's data root is the checkout; here, the fixture's folder.
     setDataRoot(userDataDir)
@@ -119,6 +122,7 @@ describe("share registry initialization parity", () => {
       httpServer.address = () => ({ port: 5200 })
       await configureServer({
         httpServer,
+        environments: { client },
         middlewares: { use: () => {} },
       } as unknown as ViteDevServer)
       httpServer.emit("listening")
@@ -128,6 +132,8 @@ describe("share registry initialization parity", () => {
       expect(shareRegistryDirs[0]).toBe(deviceRegistryDirs[0])
       expect(shareRegistryDirs[0]).toBe(userDataDir)
     } finally {
+      // Lets go of the connections folder the way Vite does when it closes.
+      await (closeBundle as (this: { environment: object }) => Promise<void>).call({ environment: client })
       await Promise.all([cleanupProcesses(), codexAppServer.shutdown()])
     }
   })

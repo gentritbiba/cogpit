@@ -12,8 +12,10 @@ import {
   refreshServerHello,
   __resetServerHelloForTest,
 } from "@/lib/auth"
+import { __resetDeviceRevisionsForTest, LOCAL_DEVICE_ID, recordDeviceConnectionRevision } from "@/lib/device"
 import { onGate } from "@/lib/gateEvents"
-import { GATE_HEADER } from "../../../shared/contracts/identity"
+import { EXPECTED_DEVICE_REVISION_HEADER } from "../../../shared/contracts/hub"
+import { EXPECTED_ACCOUNT_HEADER, GATE_HEADER } from "../../../shared/contracts/identity"
 import { SESSION_ACCESS_CHANGED_EVENT, SESSION_ACCESS_LOST_EVENT } from "@/lib/sessionAccessEvents"
 
 function setHostname(hostname: string) {
@@ -248,6 +250,24 @@ describe("auth", () => {
       await authFetch("/api/hub/devices")
       expect(fetchSpy.mock.calls[0][0]).toBe("/hub/dev_x/api/data")
       expect(fetchSpy.mock.calls[1][0]).toBe("/api/hub/devices")
+    })
+
+    it("sends a pinned request to its machine, with the hub revision or the account it was pinned at", async () => {
+      setLocation("example.com", "/d/dev_x/")
+      recordDeviceConnectionRevision("dev_y", 3)
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"))
+      const pin = { deviceId: "dev_y", revision: 3, account: "u_alice", current: () => true }
+
+      await authFetch("/api/connections/x/key", { method: "POST", pin })
+      await authFetch("/api/connections/x/key", { method: "POST", pin: { ...pin, deviceId: LOCAL_DEVICE_ID, revision: 0 } })
+      await authFetch("/api/connections/x/key", { method: "POST", pin: { ...pin, deviceId: LOCAL_DEVICE_ID, revision: 0, account: null } })
+
+      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(["/hub/dev_y/api/connections/x/key", "/api/connections/x/key", "/api/connections/x/key"])
+      const sent = (name: string) => fetchSpy.mock.calls.map(([, init]) => (init?.headers as Headers).get(name))
+      // The hub checks the revision; this machine's own server checks the account its session cookie is now.
+      expect(sent(EXPECTED_DEVICE_REVISION_HEADER)).toEqual(["3", null, null])
+      expect(sent(EXPECTED_ACCOUNT_HEADER)).toEqual([null, "u_alice", null])
+      __resetDeviceRevisionsForTest()
     })
 
     it("does not prefix local-device API calls", async () => {

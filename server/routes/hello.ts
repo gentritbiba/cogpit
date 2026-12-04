@@ -4,6 +4,7 @@ import { hostname } from "node:os"
 import { join } from "node:path"
 import { randomBytes } from "node:crypto"
 import type { UseFn } from "../http"
+import { CONNECTIONS_API } from "../../shared/contracts/connections"
 import type { SignInMode } from "../../shared/contracts/identity"
 import { getConfig } from "../config"
 import { editionModule } from "../edition"
@@ -80,6 +81,8 @@ export function registerHelloRoutes(use: UseFn, opts: { mode: HubMode }) {
       sessionApi: 2,
       crewChat: 1,
       workspaceEnvironment: 1,
+      // The connections routes the renderer calls on a machine.
+      connectionsApi: CONNECTIONS_API,
       mode: opts.mode,
       edition: running.edition,
       signIn,

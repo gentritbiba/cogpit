@@ -139,7 +139,7 @@ export function MissionControlView({ navigation, showProjectHistory = false }: {
   )
 }
 
-/** A main view an edition registers, shared by desktop and mobile shells. Callers check it is available. */
+/** A main view core or an edition registers, shared by desktop and mobile shells. Callers check it is available. */
 export function ExtensionMainView({ view, onClose }: { view: EditionMainView; onClose: () => void }) {
   const { Component } = view
   return (

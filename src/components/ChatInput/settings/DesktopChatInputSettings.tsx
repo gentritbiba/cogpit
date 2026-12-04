@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { GitBranch } from "lucide-react"
-import { EditionComposerControls } from "./EditionComposerControls"
+import { ComposerConnections } from "./ComposerConnections"
 import { McpPicker } from "./McpPicker"
 import { ModelPicker } from "./ModelPicker"
 import { PermissionPicker } from "./PermissionPicker"
@@ -108,7 +108,7 @@ export function DesktopChatInputSettings({
             isNewSession={isNewSession}
           />
         )}
-        <EditionComposerControls agentKind={agentKind} isNewSession={isNewSession} />
+        <ComposerConnections agentKind={agentKind} isNewSession={isNewSession} />
         {!simple && trailingExtra}
       </div>
 

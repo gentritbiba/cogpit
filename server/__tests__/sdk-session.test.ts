@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { hasOutdatedConnections } from "../agents/launchConnections"
-import type { AgentConnections } from "../edition"
+import type { AgentConnections } from "../connections/launches"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
@@ -176,8 +176,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => {
 const failureLog = vi.hoisted(() => ({ logAgentFailure: vi.fn() }))
 vi.mock("../agents/failureLog", () => failureLog)
 const connections = vi.hoisted(() => ({ forAgent: (): AgentConnections | null => null }))
-vi.mock("../edition", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../edition")>(),
+vi.mock("../connections/launches", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../connections/launches")>(),
   connectionsForAgent: () => connections.forAgent(),
 }))
 // claudeRuntime.start refuses to spawn without a Claude binary on this machine,
@@ -2550,7 +2550,7 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     releaseQueryAfterMessages?.()
   })
 
-  describe("the edition's connections", () => {
+  describe("Cogpit's connections", () => {
     const given = { servers: [{ name: "mail", url: "http://127.0.0.1:1/mail" }], bearer: "launch", hostAccounts: true, hostServers: true, revision: "one", bind: () => {} }
     const picked = { mail: { command: "host" }, a: { command: "a" } }
     const launched = { type: "http", url: "http://127.0.0.1:1/mail", headers: { Authorization: "Bearer launch" }, timeout: 900_000 }

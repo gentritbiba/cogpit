@@ -12,7 +12,7 @@ import {
 import { descriptorFor, type PermissionsConfig } from "../../shared/session/agent-descriptors"
 import { storeFor } from "."
 import { codexSessionConfig } from "./codexSessionConfig"
-import { connectionsForAgent, type AgentConnections } from "../edition"
+import { connectionsForAgent, type AgentConnections } from "../connections/launches"
 import { pluginSkillContext } from "../plugins/skillContext"
 import { uncompressedTranscriptName } from "./transcriptFile"
 
