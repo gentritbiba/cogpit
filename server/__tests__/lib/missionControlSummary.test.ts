@@ -1,9 +1,77 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { mkdtempSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, appendFileSync } from "node:fs"
+import { zstdCompressSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { resetMissionControlCache, summarizeSession } from "../../lib/missionControlSummary"
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>()
+  return {
+    ...actual,
+    stat: async (path: string) => {
+      const stat = await actual.stat(path)
+      return reads.skewIdentity ? { ...stat, dev: stat.dev + 1, ino: stat.ino + 1 } : stat
+    },
+  }
+})
+
+// The real transcript handles, logging each read by the handle that made it,
+// with the largest single read, and able to hold one read until released.
+const reads = vi.hoisted(() => ({
+  largest: 0,
+  log: [] as number[],
+  hold: null as { reached: () => void; release: Promise<void>; from?: number } | null,
+  closeFails: false,
+  /** Fails the next read at this position, once. */
+  failReadAt: null as number | null,
+  /** The most any one read gives. */
+  maxRead: Number.POSITIVE_INFINITY,
+  /** Paths and handles report devices and inodes that never agree, as on Windows, and a handle a new pair each time. */
+  skewIdentity: 0,
+  /** Runs once, right after the next transcript is opened. */
+  afterOpen: null as (() => void) | null,
+}))
+vi.mock("../../agents/transcriptFile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/transcriptFile")>()
+  let opened = 0
+  return {
+    ...actual,
+    openTranscript: async (filePath: string) => {
+      const handle = await actual.openTranscript(filePath)
+      const afterOpen = reads.afterOpen
+      reads.afterOpen = null
+      afterOpen?.()
+      const id = ++opened
+      return {
+        read: async (buffer: Buffer, offset: number, length: number, position: number) => {
+          reads.largest = Math.max(reads.largest, length)
+          reads.log.push(id)
+          const hold = reads.hold
+          if (hold && position >= (hold.from ?? 0)) {
+            reads.hold = null
+            hold.reached()
+            await hold.release
+          }
+          if (reads.failReadAt === position) {
+            reads.failReadAt = null
+            throw Object.assign(new Error("read failed"), { code: "EIO" })
+          }
+          return handle.read(buffer, offset, Math.min(length, reads.maxRead), position)
+        },
+        stat: async () => {
+          const stat = await handle.stat()
+          return reads.skewIdentity ? { ...stat, dev: stat.dev + 1000, ino: stat.ino + ++reads.skewIdentity } : stat
+        },
+        close: async () => {
+          await handle.close()
+          if (reads.closeFails) throw new Error("close failed")
+        },
+      }
+    },
+  }
+})
 
 let dir: string
 let file: string
@@ -76,6 +144,14 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "mc-summary-"))
   file = join(dir, "session.jsonl")
   resetMissionControlCache()
+  reads.largest = 0
+  reads.log = []
+  reads.hold = null
+  reads.closeFails = false
+  reads.failReadAt = null
+  reads.maxRead = Number.POSITIVE_INFINITY
+  reads.skewIdentity = 0
+  reads.afterOpen = null
 })
 
 afterEach(() => {
@@ -519,6 +595,287 @@ describe("summarizeSession — incremental reads", () => {
     write([assistant([{ type: "text", text: "only" }], { output_tokens: 3 })])
     const s = await summarizeSession("s", file)
     expect(s!.tokens.output).toBe(3)
+  })
+})
+
+describe("summarizeSession — a transcript larger than one read", () => {
+  /** Bytes the summary folds per read. */
+  const FOLD_CHUNK = 4 * 1024 * 1024
+
+  it("folds it in bounded reads and keeps a character split across them whole", async () => {
+    const filler = assistant([{ type: "text", text: "y".repeat(8000) }], { output_tokens: 1 })
+    const fillers = Math.floor((FOLD_CHUNK - 20_000) / (filler.length + 1))
+    // A rocket whose four bytes sit across the first read boundary.
+    const tool = (padding: string) => assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { padding, command: "echo 🚀 done" } }])
+    const rocketAt = fillers * (filler.length + 1) + tool("").indexOf("🚀")
+    write([...Array<string>(fillers).fill(filler), tool("p".repeat(FOLD_CHUNK - 2 - rocketAt)), ...Array<string>(10).fill(filler)])
+    expect(readFileSync(file).subarray(FOLD_CHUNK - 2, FOLD_CHUNK + 2).toString()).toBe("🚀")
+
+    const s = await summarizeSession("s", file)
+    expect(s!.tokens.output).toBe(fillers + 10)
+    expect(s!.currentTool).toEqual({ name: "Bash", summary: "echo 🚀 done" })
+    expect(reads.largest).toBeLessThanOrEqual(FOLD_CHUNK)
+  })
+})
+
+describe("summarizeSession — one long line", () => {
+  it("joins a line longer than one read once, not again with every read", async () => {
+    const long = assistant([{ type: "text", text: "z".repeat(20 * 1024 * 1024) }], { output_tokens: 3 })
+    write([long, assistant([{ type: "text", text: "after" }], { output_tokens: 4 })])
+    const joins = vi.spyOn(Buffer, "concat")
+    try {
+      const s = await summarizeSession("s", file)
+      expect(s!.tokens.output).toBe(7)
+      const joined = joins.mock.calls.reduce((total, [list]) => total + list.reduce((sum, part) => sum + part.length, 0), 0)
+      expect(joined).toBeLessThan(long.length * 1.5)
+    } finally {
+      joins.mockRestore()
+    }
+  })
+})
+
+describe("summarizeSession — overlapping polls and replaced files", () => {
+  it("lets one poll of a path fold at a time", async () => {
+    write([userText("one"), assistant([{ type: "text", text: "done" }], { output_tokens: 2 })])
+    let reached!: () => void
+    let release!: () => void
+    const atRead = new Promise<void>((resolve) => { reached = resolve })
+    reads.hold = { reached, release: new Promise<void>((resolve) => { release = resolve }) }
+
+    const first = summarizeSession("s", file)
+    await atRead
+    const second = summarizeSession("s", file)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // The second poll has not read while the first one is still folding.
+    expect(new Set(reads.log).size).toBe(1)
+    release()
+    const [a, b] = await Promise.all([first, second])
+    expect(b).toEqual(a)
+    expect(b!.tokens.output).toBe(2)
+  })
+
+  it("starts over on a file replaced under the same path, even where the bytes it resumes after match", async () => {
+    const pad = (line: string, length: number) => line.replace('"text":"', `"text":"${" ".repeat(length - line.length)}`)
+    const width = 400
+    const prompt = pad(userText("alpha"), width)
+    const reply = assistant([{ type: "text", text: "same end" }], { output_tokens: 5 })
+    write([prompt, reply])
+    expect((await summarizeSession("s", file))!.turnCount).toBe(1)
+
+    // The same length up to the old end, the same bytes just before it, but no prompt in it, then one new prompt.
+    const notPrompt = pad(assistant([{ type: "text", text: "x" }]), width)
+    expect(notPrompt.length).toBe(prompt.length)
+    const next = join(dir, "next.jsonl")
+    writeFileSync(next, [notPrompt, reply, userText("beta")].join("\n") + "\n")
+    renameSync(next, file)
+
+    const replaced = await summarizeSession("s", file)
+    resetMissionControlCache()
+    expect(replaced).toEqual(await summarizeSession("s", file))
+    expect(replaced!.turnCount).toBe(1)
+  })
+})
+
+describe("summarizeSession — a file rewritten while it is folded", () => {
+  it("throws away a fold a same-size rewrite in place raced, and folds the new content next", async () => {
+    const pad = (line: string, length: number) => line.replace('"text":"', `"text":"${" ".repeat(length - line.length)}`)
+    const width = 400
+    const filler = assistant([{ type: "text", text: "y".repeat(4.5 * 1024 * 1024) }], { output_tokens: 1 })
+    const modelA = assistant([{ type: "text", text: "end" }], { output_tokens: 2 })
+    const modelB = modelA.replace('"model":"claude-opus-5"', '"model":"claude-opus-6"')
+    write([pad(userText("alpha"), width), filler, modelA])
+
+    let reached!: () => void
+    let release!: () => void
+    const pastFirstRead = new Promise<void>((resolve) => { reached = resolve })
+    reads.hold = { from: 4 * 1024 * 1024, reached, release: new Promise<void>((resolve) => { release = resolve }) }
+    const raced = summarizeSession("s", file)
+    await pastFirstRead
+    // Same inode, same length: no prompt any more, and a different model at the end.
+    const notPrompt = pad(assistant([{ type: "text", text: "x" }]), width)
+    writeFileSync(file, [notPrompt, filler, modelB].join("\n") + "\n")
+    utimesSync(file, new Date(), new Date(Date.now() + 5_000))
+    release()
+
+    expect(await raced).toBeNull()
+    const next = await summarizeSession("s", file)
+    resetMissionControlCache()
+    expect(next).toEqual(await summarizeSession("s", file))
+    expect(next).toMatchObject({ turnCount: 0, model: "claude-opus-6" })
+  })
+})
+
+describe("summarizeSession — a file changed while it is folded", () => {
+  const width = 400
+  const pad = (line: string, length: number) => line.replace('"text":"', `"text":"${" ".repeat(length - line.length)}`)
+  const filler = () => assistant([{ type: "text", text: "y".repeat(4.5 * 1024 * 1024) }], { output_tokens: 1 })
+  const end = (model: string) => assistant([{ type: "text", text: "end" }], { output_tokens: 2 }).replace('"model":"claude-opus-5"', `"model":"${model}"`)
+
+  /** Starts a poll of `path` and runs `change` once the poll has read its first 4 MiB. */
+  async function pollChangedMidway(path: string, change: () => void) {
+    let reached!: () => void
+    let release!: () => void
+    const pastFirstRead = new Promise<void>((resolve) => { reached = resolve })
+    reads.hold = { from: 4 * 1024 * 1024, reached, release: new Promise<void>((resolve) => { release = resolve }) }
+    const poll = summarizeSession("s", path)
+    await pastFirstRead
+    change()
+    release()
+    return poll
+  }
+
+  it("drops a fold a rewrite that grew the file raced, and folds the new content next", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    const raced = await pollChangedMidway(file, () => {
+      writeFileSync(file, [pad(assistant([{ type: "text", text: "x" }]), width + 3), filler(), end("claude-opus-6")].join("\n") + "\n")
+    })
+
+    expect(raced).toBeNull()
+    const next = await summarizeSession("s", file)
+    resetMissionControlCache()
+    expect(next).toEqual(await summarizeSession("s", file))
+    expect(next).toMatchObject({ turnCount: 0, model: "claude-opus-6" })
+  })
+
+  it("keeps a fold the file only grew under, and folds the appended record next", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    const kept = await pollChangedMidway(file, () => appendFileSync(file, `${userText("beta")}\n`))
+
+    expect(kept).toMatchObject({ turnCount: 1 })
+    expect(await summarizeSession("s", file)).toMatchObject({ turnCount: 2 })
+  })
+
+  it("drops a fold of an archive that changed while it was read", async () => {
+    const archive = join(dir, "session.jsonl.zst")
+    writeFileSync(archive, zstdCompressSync(Buffer.from([pad(userText("alpha"), width), filler(), end("claude-opus-5")].join("\n") + "\n")))
+    const raced = await pollChangedMidway(archive, () => utimesSync(archive, new Date(), new Date(Date.now() + 5_000)))
+
+    expect(raced).toBeNull()
+    expect(await summarizeSession("s", archive)).toMatchObject({ turnCount: 1, model: "claude-opus-5" })
+  })
+
+  // Windows refuses to rename over or unlink a file that is open, so these races cannot happen there.
+  it.skipIf(process.platform === "win32")("drops a fold of a file replaced at its path while it was read", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    const next = join(dir, "next.jsonl")
+    const raced = await pollChangedMidway(file, () => {
+      writeFileSync(next, [userText("beta"), userText("gamma"), end("claude-opus-6")].join("\n") + "\n")
+      renameSync(next, file)
+    })
+
+    expect(raced).toBeNull()
+    const following = await summarizeSession("s", file)
+    resetMissionControlCache()
+    expect(following).toEqual(await summarizeSession("s", file))
+    expect(following).toMatchObject({ turnCount: 2, model: "claude-opus-6" })
+  })
+
+  it.skipIf(process.platform === "win32")("drops a fold of a file unlinked while it was read", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    expect(await pollChangedMidway(file, () => unlinkSync(file))).toBeNull()
+    expect(await summarizeSession("s", file)).toBeNull()
+  })
+
+  /** Two archives of the same length, the shorter padded with a skippable frame, with the same mtime. */
+  function sameSizedArchives(a: string, b: string): [Buffer, Buffer] {
+    const [first, second] = [zstdCompressSync(Buffer.from(a)), zstdCompressSync(Buffer.from(b))]
+    const length = Math.max(first.length, second.length) + 16
+    const padded = (frame: Buffer) => {
+      const skippable = Buffer.alloc(length - frame.length)
+      skippable.writeUInt32LE(0x184d2a50, 0)
+      skippable.writeUInt32LE(skippable.length - 8, 4)
+      return Buffer.concat([frame, skippable])
+    }
+    return [padded(first), padded(second)]
+  }
+
+  it.skipIf(process.platform === "win32")("drops a fold of an archive replaced after it was opened, its size and mtime kept", async () => {
+    const archive = join(dir, "session.jsonl.zst")
+    const replacement = join(dir, "replacement.jsonl.zst")
+    const when = new Date(Date.UTC(2026, 11, 1, 12))
+    const [first, second] = sameSizedArchives(
+      [userText("alpha"), end("claude-opus-5")].join("\n") + "\n",
+      [userText("beta"), userText("gamma"), end("claude-opus-6")].join("\n") + "\n",
+    )
+    writeFileSync(archive, first)
+    utimesSync(archive, when, when)
+    reads.afterOpen = () => {
+      writeFileSync(replacement, second)
+      utimesSync(replacement, when, when)
+      renameSync(replacement, archive)
+    }
+
+    expect(await summarizeSession("s", archive)).toBeNull()
+    expect(await summarizeSession("s", archive)).toMatchObject({ turnCount: 2, model: "claude-opus-6" })
+  })
+
+  it("drops a fold of an archive rewritten in place after it was opened", async () => {
+    const archive = join(dir, "session.jsonl.zst")
+    writeFileSync(archive, zstdCompressSync(Buffer.from([userText("alpha"), end("claude-opus-5")].join("\n") + "\n")))
+    reads.afterOpen = () => {
+      writeFileSync(archive, zstdCompressSync(Buffer.from([userText("beta"), userText("gamma"), end("claude-opus-6")].join("\n") + "\n")))
+      utimesSync(archive, new Date(), new Date(Date.now() + 5_000))
+    }
+
+    expect(await summarizeSession("s", archive)).toBeNull()
+    expect(await summarizeSession("s", archive)).toMatchObject({ turnCount: 2, model: "claude-opus-6" })
+  })
+
+  it("keeps no part of a fold whose check against the file failed", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    const raced = await pollChangedMidway(file, () => {
+      writeFileSync(file, [pad(assistant([{ type: "text", text: "x" }]), width), filler(), end("claude-opus-6")].join("\n") + "\n")
+      utimesSync(file, new Date(), new Date(Date.now() + 5_000))
+      // The read that checks the fold against the file, from its start.
+      reads.failReadAt = 0
+    })
+
+    expect(raced).toBeNull()
+    const next = await summarizeSession("s", file)
+    resetMissionControlCache()
+    expect(next).toEqual(await summarizeSession("s", file))
+    expect(next).toMatchObject({ turnCount: 0, model: "claude-opus-6" })
+  })
+
+  it("keeps a fold the file only grew under when reads come back short", async () => {
+    reads.maxRead = 1024 * 1024
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    const kept = await pollChangedMidway(file, () => appendFileSync(file, `${userText("beta")}\n`))
+
+    expect(kept).toMatchObject({ turnCount: 1 })
+    expect(await summarizeSession("s", file)).toMatchObject({ turnCount: 2 })
+  })
+
+  it("leaves no unhandled rejection when closing the transcript fails", async () => {
+    write([userText("one")])
+    const unhandled = vi.fn()
+    process.on("unhandledRejection", unhandled)
+    reads.closeFails = true
+    try {
+      await expect(summarizeSession("s", file)).rejects.toThrow("close failed")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      reads.closeFails = false
+      process.off("unhandledRejection", unhandled)
+    }
+  })
+})
+
+describe("summarizeSession — devices and inodes that do not agree", () => {
+  it.each([
+    ["a plain file", "session.jsonl", (text: string) => text],
+    ["an archive", "session.jsonl.zst", (text: string) => zstdCompressSync(Buffer.from(text))],
+  ])("summarizes %s that did not change, however its device and inode are reported", async (_label, name, encode) => {
+    reads.skewIdentity = 1
+    const path = join(dir, name)
+    const lines = [userText("one"), assistant([{ type: "text", text: "a" }], { output_tokens: 3 })]
+    writeFileSync(path, encode(lines.join("\n") + "\n"))
+    expect(await summarizeSession("s", path)).toMatchObject({ turnCount: 1, tokens: { output: 3 } })
+
+    lines.push(assistant([{ type: "text", text: "b" }], { output_tokens: 4 }))
+    writeFileSync(path, encode(lines.join("\n") + "\n"))
+    expect(await summarizeSession("s", path)).toMatchObject({ turnCount: 1, tokens: { output: 7 } })
   })
 })
 

@@ -2,17 +2,35 @@ import { formatForRecords, isAnyAgentNoiseLine } from "../shared/session/agents"
 import { deriveSessionStatus, type SessionStatusInfo } from "../shared/session/sessionStatus"
 import type { RawRecord } from "../shared/session/types"
 import { storeFor } from "./agents"
-import { effortFromRecord, modelFromRecord, userMessageTextFromLine } from "./agents/recordReaders"
+import { effortFromRecord, modelFromRecord, promptMayBeJoined, userMessageTextFromLine } from "./agents/recordReaders"
 import {
   classifyTailRecord,
   type AgentTailFormat,
   type TailMatch,
 } from "./agents/tailRecords"
-import { openTranscript, readTranscriptBuffer, statTranscript } from "./agents/transcriptFile"
-import { readTranscriptHead } from "./agents/transcriptHead"
+import {
+  isCompressedTranscript,
+  LineBuilder,
+  openTranscript,
+  readFully,
+  statTranscript,
+  transcriptLineBuffers,
+  type TranscriptHandle,
+} from "./agents/transcriptFile"
+import { ARCHIVE_TAIL_BYTES } from "./agents/transcriptArchive"
+import { readFirstLine, readTranscriptHead } from "./agents/transcriptHead"
 import type { SessionMeta } from "./agents/types"
 
 // ── Session metadata extraction ─────────────────────────────────────
+
+function parseRecord(line: string | undefined): { type?: unknown } | null {
+  if (line === undefined) return null
+  try {
+    return JSON.parse(line) as { type?: unknown }
+  } catch {
+    return null
+  }
+}
 
 /**
  * Metadata for the session at `filePath`. The first record's shape names the
@@ -21,15 +39,9 @@ import type { SessionMeta } from "./agents/types"
  */
 export async function getSessionMeta(filePath: string): Promise<SessionMeta> {
   const head = await readTranscriptHead(filePath)
-
-  let firstParsed: { type?: unknown } | null = null
-  if (head.lines.length > 0) {
-    try {
-      firstParsed = JSON.parse(head.lines[0]) as { type?: unknown }
-    } catch {
-      firstParsed = null
-    }
-  }
+  // A first record longer than the head reaches it cut short; read it whole.
+  let firstParsed = parseRecord(head.lines[0])
+  if (!firstParsed && head.isPartialRead) firstParsed = parseRecord(await readFirstLine(filePath))
 
   const format = formatForRecords(firstParsed ? [firstParsed] : [])
   return storeFor(format.kind).readSessionMeta(filePath, head)
@@ -61,66 +73,91 @@ export function readTranscriptModel(filePath: string): Promise<string | null> {
   return readLatestSetting(filePath, (line) => line.includes("odel"), modelFromRecord)
 }
 
-/** The newest value `read` finds on a line that passes the cheap `mayHold` test. */
+type SettingReader = (line: Buffer) => string | null
+
+/** The value `read` finds on one line that passes the cheap `mayHold` test. */
+function settingReader(
+  mayHold: (line: string) => boolean,
+  read: (record: Record<string, unknown>) => string | null,
+): SettingReader {
+  return (line) => {
+    const text = line.toString("utf-8")
+    if (!mayHold(text)) return null
+    let record: unknown
+    try {
+      record = JSON.parse(text)
+    } catch {
+      return null
+    }
+    return typeof record === "object" && record !== null ? read(record as Record<string, unknown>) : null
+  }
+}
+
+/**
+ * The newest value `setting` finds reading lines from the end of the file back
+ * to `floor`; undefined when none holds one. Held as bytes, not text: a chunk
+ * boundary can fall inside a multi-byte character, so only whole lines are
+ * ever decoded, and a line past the line limit is skipped uncopied.
+ */
+async function newestSettingBackTo(handle: TranscriptHandle, floor: number, setting: SettingReader): Promise<string | undefined> {
+  let cursor = (await handle.stat()).size
+  const line = new LineBuilder()
+  while (cursor > floor) {
+    const readSize = Math.min(SCAN_CHUNK, cursor - floor)
+    cursor -= readSize
+    const chunk = await readFully(handle, cursor, readSize)
+    // Each newline, right to left, ends the line that follows it.
+    let end = chunk.length
+    for (let newline = chunk.lastIndexOf(NEWLINE_BYTE, end - 1); end > 0 && newline !== -1; newline = end > 0 ? chunk.lastIndexOf(NEWLINE_BYTE, end - 1) : -1) {
+      const whole = line.end(chunk.subarray(newline + 1, end), true)
+      end = newline
+      const value = whole && setting(whole)
+      if (value) return value
+    }
+    line.add(chunk.subarray(0, end), true)
+  }
+  // Only the file's own start ends its first line; above `floor` the line runs on.
+  if (floor > 0) return undefined
+  const first = line.end(Buffer.alloc(0), true)
+  return (first && setting(first)) || undefined
+}
+
+/**
+ * The newest value `read` finds on a line that passes the cheap `mayHold`
+ * test. An archive reads only its end backward; past that it is read forward
+ * once, keeping the last value, since every step back would inflate it again
+ * from the start.
+ */
 async function readLatestSetting(
   filePath: string,
   mayHold: (line: string) => boolean,
   read: (record: Record<string, unknown>) => string | null,
 ): Promise<string | null> {
-  let fileStat: { size: number }
+  const setting = settingReader(mayHold, read)
+  let handle: TranscriptHandle
   try {
-    fileStat = await statTranscript(filePath)
+    handle = await openTranscript(filePath)
   } catch {
     return null
   }
-
-  const fh = await openTranscript(filePath)
+  let floor = 0
   try {
-    let cursor = fileStat.size
-    // Held as bytes, not text: a chunk boundary can fall inside a multi-byte
-    // character, so only whole lines are ever decoded.
-    let leftover = Buffer.alloc(0)
-
+    if (isCompressedTranscript(filePath)) floor = Math.max(0, (await handle.stat()).size - ARCHIVE_TAIL_BYTES)
     // No scan cap. An agent that records a setting once per turn can push the
     // only such record megabytes away from the end of a long turn; any fixed
     // budget silently returns null on exactly those sessions.
-    while (cursor > 0) {
-      const readSize = Math.min(SCAN_CHUNK, cursor)
-      cursor -= readSize
-      const buf = Buffer.alloc(readSize)
-      const { bytesRead } = await fh.read(buf, 0, readSize, cursor)
-      const chunk = Buffer.concat([buf.subarray(0, bytesRead), leftover])
-
-      const firstNewline = chunk.indexOf(NEWLINE_BYTE)
-      if (cursor > 0 && firstNewline === -1) {
-        // One line longer than a chunk; keep accumulating toward its start.
-        leftover = chunk
-        continue
-      }
-      // Below the first newline is a partial line until we reach the head.
-      leftover = cursor > 0 ? chunk.subarray(0, firstNewline) : Buffer.alloc(0)
-
-      const body = cursor > 0 ? chunk.subarray(firstNewline + 1) : chunk
-      const lines = body.toString("utf-8").split("\n")
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i]
-        if (!line || !mayHold(line)) continue
-        let record: unknown
-        try {
-          record = JSON.parse(line)
-        } catch {
-          continue
-        }
-        if (typeof record !== "object" || record === null) continue
-        const value = read(record as Record<string, unknown>)
-        if (value) return value
-      }
-    }
+    const newest = await newestSettingBackTo(handle, floor, setting)
+    if (newest !== undefined || floor === 0) return newest ?? null
   } finally {
-    await fh.close()
+    await handle.close()
   }
-
-  return null
+  let latest: string | null = null
+  try {
+    for await (const line of transcriptLineBuffers(filePath)) latest = setting(line) ?? latest
+  } catch {
+    return null
+  }
+  return latest
 }
 
 /**
@@ -252,51 +289,52 @@ function snippetAround(text: string, query: string): string {
 function verbatimInJson(query: string): boolean {
   return /^[\x20-\x7e]+$/.test(query) && !/["\\/<>&']/.test(query)
 }
+/**
+ * A `\u` escape of a character that can match a printable query, which the
+ * line's bytes do not show as itself: printable ASCII, or İ and the Kelvin
+ * sign, which lower into it.
+ */
+const ESCAPED_MATCHABLE = /\\u(?:00[2-7][0-9a-f]|0130|212a)/i
 /** The only characters whose lower case holds ASCII letters (İ, the Kelvin sign). */
 const LOWERING_INTO_ASCII = [Buffer.from("\u0130"), Buffer.from("\u212a")]
 
-function firstMatchingPrompt(lines: Iterable<string>, query: string): string | null {
-  const q = query.toLowerCase()
-  for (const line of lines) {
-    const text = userMessageTextFromLine(line)
-    if (text !== null && text.toLowerCase().includes(q)) return snippetAround(text, query)
-  }
-  return null
-}
-
-/** The lines holding `query` in any case, found in the raw bytes: one latin1 character per byte keeps offsets. */
-function* linesHolding(content: Buffer, query: string): Generator<string> {
-  const bytes = content.toString("latin1")
-  const global = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
-  let match: RegExpExecArray | null
-  while ((match = global.exec(bytes)) !== null) {
-    const start = bytes.lastIndexOf("\n", match.index) + 1
-    const newline = bytes.indexOf("\n", match.index)
-    const end = newline < 0 ? bytes.length : newline
-    yield content.toString("utf-8", start, end)
-    global.lastIndex = end + 1
+/**
+ * A cheap test on a line's raw bytes that passes every line whose user message
+ * could hold `query`. A printable query is found verbatim in some letter case,
+ * and one latin1 character per byte keeps multi-byte text from matching it;
+ * a prompt put together from pieces is always decoded, since the phrase can
+ * span them.
+ */
+function mayHoldQuery(query: string): (line: Buffer) => boolean {
+  if (!verbatimInJson(query)) return () => true
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+  return (line) => {
+    const bytes = line.toString("latin1")
+    return pattern.test(bytes) || promptMayBeJoined(bytes) || ESCAPED_MATCHABLE.test(bytes)
+      || LOWERING_INTO_ASCII.some((character) => line.includes(character))
   }
 }
 
 /**
- * Search all user messages in a session file for a query string.
+ * Search all user messages in a session file for a query string, a line at a
+ * time so a transcript of any size is never held whole.
  * Returns the first matching message snippet, or null if no match.
  */
 export async function searchSessionMessages(
   filePath: string,
   query: string
 ): Promise<string | null> {
-  let content: Buffer
+  const q = query.toLowerCase()
+  // Only lines that may hold the query are decoded and parsed.
+  const mayHold = mayHoldQuery(q)
   try {
-    content = await readTranscriptBuffer(filePath)
+    for await (const line of transcriptLineBuffers(filePath)) {
+      if (!mayHold(line)) continue
+      const text = userMessageTextFromLine(line.toString("utf-8"))
+      if (text !== null && text.toLowerCase().includes(q)) return snippetAround(text, query)
+    }
   } catch {
     return null
   }
-
-  // Only lines holding the query are decoded and parsed.
-  const q = query.toLowerCase()
-  if (verbatimInJson(q) && !LOWERING_INTO_ASCII.some((bytes) => content.includes(bytes))) {
-    return firstMatchingPrompt(linesHolding(content, q), query)
-  }
-  return firstMatchingPrompt(content.toString("utf-8").split("\n"), query)
+  return null
 }

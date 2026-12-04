@@ -5,9 +5,9 @@ import {
   dirs,
   join,
   randomUUID,
-  readFile,
   unlink,
 } from "../helpers"
+import { readInitialContent } from "./transcriptFile"
 import { existsSync } from "node:fs"
 import { fetchClaudeModels } from "./claudeModels"
 import { claudeCliPath } from "./claudeExecutable"
@@ -164,7 +164,7 @@ function startInteractive(req: StartSessionRequest): Promise<StartedSession> {
       watchSubagentsFor(state, filePath)
       let initialContent: string | undefined
       try {
-        initialContent = await readFile(filePath, "utf-8")
+        initialContent = await readInitialContent(filePath)
       } catch {
         // The client polls for it; an unreadable file is not a failed spawn.
       }

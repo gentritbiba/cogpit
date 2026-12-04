@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import { extractCopilotMetadataFromLines } from "../../shared/session/copilot"
+import { extractCopilotMetadataFromLineStream } from "../../shared/session/copilot"
 import { isRecord } from "../../shared/objects"
-import { HEAD_BYTES, readHeadLines, readWholeTranscript } from "./transcriptHead"
+import { allTranscriptLines, HEAD_BYTES, readHeadLines } from "./transcriptHead"
 import type { SessionIdentity, SessionMeta, TranscriptHead } from "./types"
 
 function parseSimpleYamlValue(raw: string): string {
@@ -61,18 +61,18 @@ export async function readCopilotSessionIdentity(filePath: string): Promise<Sess
   return { sessionId, cwd, gitBranch, isSubagent: false, parentSessionId: null }
 }
 
-/** Metadata is extracted from whole events, so a partial head read is completed first. */
+/** Metadata settles only at the end, so a partial head read is completed by streaming the rest. */
 export async function readCopilotSessionMeta(
   filePath: string,
   head: TranscriptHead,
 ): Promise<SessionMeta> {
-  const lines = await readWholeTranscript(filePath, head)
-  const meta = extractCopilotMetadataFromLines(lines)
+  let lineCount = 0
+  const meta = await extractCopilotMetadataFromLineStream(allTranscriptLines(filePath, head, () => lineCount++))
   return {
     ...meta,
     aiTitle: "",
     customTitle: "",
-    lineCount: lines.length,
+    lineCount,
     teamName: "",
     agentName: "",
   }

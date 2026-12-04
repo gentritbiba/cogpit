@@ -1,9 +1,24 @@
 // @vitest-environment node
-import { afterEach, beforeEach, expect, it } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { createWriteStream } from "node:fs"
 import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { recoveryIdentity } from "../../agents/recoveryIdentity"
+import { MAX_LINE_BYTES } from "../../agents/transcriptFile"
+
+// The real prompt reader, with the longest line it was handed.
+const seen = vi.hoisted(() => ({ longest: 0 }))
+vi.mock("../../agents/recordReaders", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/recordReaders")>()
+  return {
+    ...actual,
+    userMessageTextFromLine: (line: string) => {
+      seen.longest = Math.max(seen.longest, line.length)
+      return actual.userMessageTextFromLine(line)
+    },
+  }
+})
 import type { AgentKind } from "../../../shared/session/agent-descriptors"
 
 let root: string
@@ -101,4 +116,65 @@ it.each([
   const before = await recoveryIdentity(file, "codex")
   await appendFile(file, lines({ type: "event_msg", payload: { type: "user_message", message: "", ...attachments } }))
   expect(await recoveryIdentity(file, "codex")).not.toBe(before)
+})
+
+/** Appends one record of `size` bytes whose body is `filler`, written in pieces so it is never held whole. */
+async function appendHuge(prefix: string, filler: string, suffix: string, megabytes = 129): Promise<void> {
+  const out = createWriteStream(file, { flags: "a" })
+  const write = (text: string) => new Promise<void>((resolve, reject) => out.write(text, (error) => (error ? reject(error) : resolve())))
+  await write(prefix)
+  const megabyte = filler.repeat(1024 * 1024)
+  for (let written = 0; written < megabytes; written++) await write(megabyte)
+  await write(suffix)
+  await new Promise<void>((resolve) => out.end(resolve))
+}
+
+it("can't vouch for a history with a record too long to read: any change to the file changes the identity", async () => {
+  await writeFile(file, lines(user("Task"), user("Next", "prompt-2")))
+  const before = await recoveryIdentity(file, "claude")
+  await appendHuge('{"type":"user","message":{"role":"user","content":"', "x", '"}}\n')
+  seen.longest = 0
+
+  const after = await recoveryIdentity(file, "claude")
+  expect(after).not.toBe(before)
+  expect(seen.longest).toBeLessThan(MAX_LINE_BYTES)
+  // Unchanged file, same identity.
+  expect(await recoveryIdentity(file, "claude")).toBe(after)
+  // Another huge user record in its place, then even a quiet assistant reply, still reads as changed.
+  await writeFile(file, lines(user("Task"), user("Next", "prompt-2")))
+  await appendHuge('{"type":"user","message":{"role":"user","content":"', "y", '"}}\n')
+  const replaced = await recoveryIdentity(file, "claude")
+  expect(replaced).not.toBe(after)
+  await appendFile(file, lines({ type: "assistant", message: { role: "assistant", content: "Done" } }))
+  expect(await recoveryIdentity(file, "claude")).not.toBe(replaced)
+})
+
+it("keeps an unchanged file's unverifiable identity after other transcripts push it out of the cache", async () => {
+  await writeFile(file, lines(user("Task")))
+  await appendHuge('{"type":"user","message":{"role":"user","content":"', "x", '"}}\n')
+  const first = await recoveryIdentity(file, "claude")
+  for (let other = 0; other < 40; other++) {
+    const path = join(root, `other-${other}.jsonl`)
+    await writeFile(path, lines(user(`Other ${other}`)))
+    await recoveryIdentity(path, "claude")
+  }
+  expect(await recoveryIdentity(file, "claude")).toBe(first)
+})
+
+it("treats a Codex prompt after a response too long to read as new work", async () => {
+  const prompt = (text: string) => ({ type: "event_msg", payload: { type: "user_message", message: text } })
+  // The prompt as the model saw it, still waiting for its echo when the response arrives.
+  const asked = { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Task" }] } }
+  await writeFile(file, lines(asked))
+  const before = await recoveryIdentity(file, "codex")
+  await appendHuge('{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"', "z", '"}]}}\n')
+  await appendFile(file, lines(prompt("Another task")))
+  expect(await recoveryIdentity(file, "codex")).not.toBe(before)
+})
+
+it("gives a transcript with CRLF line ends the identity it has with LF ones", async () => {
+  await writeFile(file, lines(user("Task"), user("Next", "prompt-2")))
+  const expected = await recoveryIdentity(file, "claude")
+  await writeFile(file, lines(user("Task"), user("Next", "prompt-2")).replaceAll("\n", "\r\n"))
+  expect(await recoveryIdentity(file, "claude")).toBe(expected)
 })

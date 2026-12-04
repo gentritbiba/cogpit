@@ -5,10 +5,18 @@ import { MemoryStoreUnavailableError } from "../../../shared/memory/schema"
 import type { MemoryStore } from "../../../shared/memory/store"
 import type { SourceFile } from "../../../shared/memory/types"
 import type { ParsedSession } from "../../../shared/session/types"
-import { embedderFor } from "../../memory"
+import { TranscriptTooLargeError } from "../../agents/transcriptFile"
+import { embedderFor, parseTranscript } from "../../memory"
 import { createMemoryIndexer, type Embedder, type EmbeddingConfigFile, type MemoryIndexer, type MemoryIndexerOptions } from "../../memory/indexer"
 import { FAKE_DIMENSIONS, fakeEndpoint } from "./fakeEmbeddings"
 import { makeSession, openMemoryStore, sourceFile } from "./helpers"
+
+// Transcripts read through a stand-in, so one can be refused as too large.
+const transcripts = vi.hoisted(() => ({ read: vi.fn() }))
+vi.mock("../../agents/transcriptFile", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../agents/transcriptFile")>(),
+  readTranscriptText: transcripts.read,
+}))
 
 const EMBEDDINGS_CONFIG = JSON.stringify({ embeddings: { url: "http://embed.test/v1/embeddings", model: "fake", dimensions: FAKE_DIMENSIONS } })
 
@@ -186,6 +194,33 @@ describe("memory indexer", () => {
     expect(attempts()).toBe(2)
     await vi.advanceTimersByTimeAsync(2_000)
     expect(attempts()).toBe(3)
+  })
+
+  it("files a transcript too large to read as empty: its older text leaves the index and it waits for a change", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+    const line = (type: string, content: string) => JSON.stringify({ type, sessionId: "root", cwd: "/t", timestamp: "2026-06-10T10:00:00Z", message: { role: type, content } })
+    transcripts.read.mockResolvedValue(`${line("user", "where is the unicorn")}\n${line("assistant", "in the meadow")}\n`)
+    const h = harness({
+      parse: async (file) => {
+        h.parsed.push(file.path)
+        return parseTranscript(file)
+      },
+      backstopMs: 1_000,
+    })
+    await firstPass(h)
+    const texts = () => (h.store.db.prepare("SELECT c.text FROM chunks c JOIN source_files f ON f.id = c.file_id WHERE f.path = ?").all(ROOT.path) as Array<{ text: string }>).map((row) => row.text).join(" ")
+    expect(texts()).toContain("unicorn")
+
+    transcripts.read.mockRejectedValue(new TranscriptTooLargeError(2 ** 29))
+    h.files[0] = { ...ROOT, mtimeMs: ROOT.mtimeMs + 1, size: ROOT.size + 1 }
+    await vi.advanceTimersByTimeAsync(10_000)
+    const attempts = () => h.parsed.filter((path) => path === ROOT.path).length
+    expect(attempts()).toBe(2)
+    expect(texts()).not.toContain("unicorn")
+    // An open search stops waiting on it, and it is not read again until it changes.
+    expect(h.indexer.counts().pendingFiles).toBe(0)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(attempts()).toBe(2)
   })
 
   it("runs sooner after a hint, waiting for the pass in flight", async () => {

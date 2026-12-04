@@ -1,6 +1,6 @@
-import { codexParentId, extractCodexMetadataFromLines } from "../../shared/session/codex"
+import { codexParentId, extractCodexMetadataFromLineStream } from "../../shared/session/codex"
 import { isRecord } from "../../shared/objects"
-import { HEAD_BYTES, readHeadLines, readWholeTranscript } from "./transcriptHead"
+import { allTranscriptLines, HEAD_BYTES, readHeadLines } from "./transcriptHead"
 import type { SessionIdentity, SessionMeta, TranscriptHead } from "./types"
 
 /**
@@ -45,19 +45,23 @@ export async function readCodexSessionIdentity(filePath: string): Promise<Sessio
 
 /**
  * A rollout's header carries no turn count and no last prompt — both only
- * settle at the end of the file — so the whole transcript is read.
+ * settle at the end of the file — so the whole transcript is read, a line at
+ * a time: a rollout can pass 2 GiB.
  */
 export async function readCodexSessionMeta(
   filePath: string,
   head: TranscriptHead,
 ): Promise<SessionMeta> {
-  const lines = await readWholeTranscript(filePath, head)
-  const meta = extractCodexMetadataFromLines(lines)
+  let lineCount = 0
+  const meta = await extractCodexMetadataFromLineStream(() => {
+    lineCount = 0
+    return allTranscriptLines(filePath, head, () => lineCount++)
+  })
   return {
     ...meta,
     aiTitle: "",
     customTitle: "",
-    lineCount: lines.length,
+    lineCount,
     teamName: "",
     agentName: "",
   }

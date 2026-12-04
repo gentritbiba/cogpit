@@ -17,10 +17,10 @@ import {
 import {
   createInterface,
   join,
-  readFile,
   spawn,
   unlink,
 } from "../helpers"
+import { INITIAL_CONTENT_LIMIT, readInitialContent } from "./transcriptFile"
 import { readTerminalInput } from "./codexApprovalCodec"
 import { fetchCodexModels } from "./codexModels"
 import { codexQuestions, type CodexAsyncQuestion } from "./codexQuestions"
@@ -407,6 +407,8 @@ async function startLegacy(
       () => settled,
     )
     const stdoutLines: string[] = []
+    // Stdout past the initial-content cap is never sent; the transcript, read under the same cap, is sent instead.
+    let stdoutBytes = 0
 
     const succeed = async (identity: CodexIdentity, initialContent?: string) => {
       if (settled) return
@@ -418,7 +420,7 @@ async function startLegacy(
       let content = initialContent?.trim() ? initialContent : undefined
       if (!content) {
         try {
-          content = await readFile(identity.filePath, "utf-8")
+          content = await readInitialContent(identity.filePath)
         } catch {
           // The client polls for it.
         }
@@ -447,7 +449,11 @@ async function startLegacy(
 
     const reader = createInterface({ input: child.stdout! })
     reader.on("line", (line: string) => {
-      if (stdoutLines.length < MAX_INITIAL_STDOUT_LINES) stdoutLines.push(line)
+      if (stdoutLines.length < MAX_INITIAL_STDOUT_LINES && stdoutBytes <= INITIAL_CONTENT_LIMIT) {
+        stdoutBytes += Buffer.byteLength(line) + 1
+        if (stdoutBytes > INITIAL_CONTENT_LIMIT) stdoutLines.length = 0
+        else stdoutLines.push(line)
+      }
       // Read even once its transcript was found first: the id the CLI itself reports is the one to go by.
       try {
         const event = JSON.parse(line)
@@ -456,7 +462,7 @@ async function startLegacy(
       const identity = identityFromMetaLine(line)
       if (identity) announce(identity.sessionId)
       if (!identity || settled) return
-      void succeed(identity, stdoutLines.join("\n"))
+      void succeed(identity, stdoutBytes > INITIAL_CONTENT_LIMIT ? undefined : stdoutLines.join("\n"))
     })
 
     void discovery.then((match) => {
@@ -885,7 +891,7 @@ export const codexRuntime: AgentRuntime = {
       watchTurn(identity.sessionId, started.turnId, started.turnModel)
       let initialContent: string | undefined
       try {
-        initialContent = await readFile(identity.filePath, "utf-8")
+        initialContent = await readInitialContent(identity.filePath)
       } catch {
         // The rollout can be materialized just after turn/start is accepted.
       }

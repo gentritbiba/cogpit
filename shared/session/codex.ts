@@ -123,10 +123,23 @@ export function codexParentId(payload: Record<string, unknown>): string | null {
  */
 function inheritedHistoryFilter(records: readonly CodexRecord[]): ((record: CodexRecord) => boolean) | null {
   const meta = records.find((record) => record?.type === "session_meta")
+  const start = historyStart(meta)
+  if (start === null) return null
+  if (!reachesPast(meta?.rolloutLastOrdinal, start) && !records.some((record) => reachesPast(record?.ordinal, start))) return null
+  return copiedBefore(start)
+}
+
+/** The ordinal a sub-agent's own history starts at, from its `session_meta`. */
+function historyStart(meta: CodexRecord | null | undefined): number | null {
   const start = meta?.payload?.subagent_history_start_ordinal
-  if (typeof start !== "number") return null
-  const reachesPast = (ordinal: unknown) => typeof ordinal === "number" && ordinal >= start
-  if (!reachesPast(meta?.rolloutLastOrdinal) && !records.some((record) => reachesPast(record?.ordinal))) return null
+  return typeof start === "number" ? start : null
+}
+
+function reachesPast(ordinal: unknown, start: number): boolean {
+  return typeof ordinal === "number" && ordinal >= start
+}
+
+function copiedBefore(start: number): (record: CodexRecord) => boolean {
   return (record) => typeof record.ordinal === "number" && record.ordinal > 0 && record.ordinal < start
 }
 
@@ -594,7 +607,13 @@ function recordOpensTurn(record: CodexRecord, payload: Record<string, unknown> |
   return true
 }
 
-function extractMetadataFromRecords(records: CodexRecord[]): CodexMetadata {
+interface CodexMetadataReader {
+  add(record: CodexRecord): void
+  result(): CodexMetadata
+}
+
+/** Folds a rollout's records into its metadata one at a time, skipping those `isInherited` names. */
+function codexMetadataReader(isInherited: ((record: CodexRecord) => boolean) | null): CodexMetadataReader {
   let sessionId = ""
   let version = ""
   let gitBranch = ""
@@ -611,10 +630,9 @@ function extractMetadataFromRecords(records: CodexRecord[]): CodexMetadata {
   let agentPath = "/root"
 
   const readPrompt = createCodexPromptReader()
-  const isInherited = inheritedHistoryFilter(records)
 
-  for (const record of records) {
-    if (!isObject(record.payload) || isInherited?.(record)) continue
+  function add(record: CodexRecord): void {
+    if (!isObject(record.payload) || isInherited?.(record)) return
     if (record.type === "session_meta") {
       sessionId ||= typeof record.payload.id === "string" ? record.payload.id : ""
       version ||= typeof record.payload.cli_version === "string" ? record.payload.cli_version : ""
@@ -651,7 +669,7 @@ function extractMetadataFromRecords(records: CodexRecord[]): CodexMetadata {
     }
 
     const prompt = composerPromptText(readPrompt(record))
-    if (!prompt) continue
+    if (!prompt) return
 
     if (!firstUserMessage) firstUserMessage = prompt
     lastUserMessage = prompt
@@ -660,26 +678,33 @@ function extractMetadataFromRecords(records: CodexRecord[]): CodexMetadata {
     lastTimestamp = record.timestamp ?? lastTimestamp
   }
 
-  if (lastTimestamp === "") lastTimestamp = timestamp
-
   return {
-    sessionId,
-    version,
-    gitBranch,
-    cwd,
-    model,
-    slug: "",
-    name: "",
-    branchedFrom,
-    firstUserMessage,
-    lastUserMessage,
-    timestamp,
-    lastTimestamp,
-    turnCount,
-    isSubagent,
-    parentSessionId,
-    agentPath,
+    add,
+    result: () => ({
+      sessionId,
+      version,
+      gitBranch,
+      cwd,
+      model,
+      slug: "",
+      name: "",
+      branchedFrom,
+      firstUserMessage,
+      lastUserMessage,
+      timestamp,
+      lastTimestamp: lastTimestamp || timestamp,
+      turnCount,
+      isSubagent,
+      parentSessionId,
+      agentPath,
+    }),
   }
+}
+
+function extractMetadataFromRecords(records: CodexRecord[]): CodexMetadata {
+  const reader = codexMetadataReader(inheritedHistoryFilter(records))
+  for (const record of records) reader.add(record)
+  return reader.result()
 }
 
 export function isCodexSessionText(jsonlText: string): boolean {
@@ -723,6 +748,46 @@ export function isCodexRawRecords(records: readonly { type?: unknown }[]): boole
 export function extractCodexMetadataFromLines(lines: string[]) {
   const records = lines.map(safeParseLine).filter(isCodexRecord)
   return extractMetadataFromRecords(records)
+}
+
+/**
+ * `extractCodexMetadataFromLines` for a rollout read a line at a time, so no
+ * reader holds it whole. History a sub-agent copied from its parent is told
+ * apart from its header onward, so `readLines` is called a second time only
+ * when the header comes after other records and the rollout runs past its
+ * history boundary.
+ */
+export async function extractCodexMetadataFromLineStream(
+  readLines: () => AsyncIterable<string> | Iterable<string>,
+): Promise<CodexMetadata> {
+  const whole = codexMetadataReader(null)
+  let own: CodexMetadataReader | null = null
+  let meta: CodexRecord | null = null
+  let sawRecord = false
+  let highestOrdinal = -Infinity
+  for await (const line of readLines()) {
+    const record = safeParseLine(line)
+    if (!isCodexRecord(record)) continue
+    if (!meta && record.type === "session_meta") {
+      meta = record
+      const start = historyStart(meta)
+      if (start !== null && !sawRecord) own = codexMetadataReader(copiedBefore(start))
+    }
+    sawRecord = true
+    if (typeof record.ordinal === "number") highestOrdinal = Math.max(highestOrdinal, record.ordinal)
+    whole.add(record)
+    own?.add(record)
+  }
+
+  const start = historyStart(meta)
+  if (start === null || (!reachesPast(meta?.rolloutLastOrdinal, start) && highestOrdinal < start)) return whole.result()
+  if (own) return own.result()
+  const again = codexMetadataReader(copiedBefore(start))
+  for await (const line of readLines()) {
+    const record = safeParseLine(line)
+    if (isCodexRecord(record)) again.add(record)
+  }
+  return again.result()
 }
 
 interface CodexWalk extends ParsedSession {

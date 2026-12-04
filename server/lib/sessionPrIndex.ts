@@ -1,19 +1,22 @@
-import { StringDecoder } from "node:string_decoder"
 import {
   createPullRequestScanner,
   type PullRequestScanner,
   type SessionPullRequest,
   type SessionPullRequestReference,
 } from "../../shared/session/prLinks"
-import { isCompressedTranscript, openTranscript, statTranscript } from "../agents/transcriptFile"
+import { isCompressedTranscript, LineBuilder, openTranscript, statTranscript } from "../agents/transcriptFile"
 import { recencyCache } from "./recencyCache"
 
 interface IndexEntry {
   /** Bytes already folded into the scanner. */
   parsedBytes: number
   scanner: PullRequestScanner
-  /** Keeps a multi-byte character whole when it straddles an append boundary. */
-  decoder: StringDecoder
+  /**
+   * The line still being written, as bytes up to the line limit, so a
+   * multi-byte character straddling an append stays whole and a record too
+   * long to hold is skipped through its newline across appends.
+   */
+  line: LineBuilder
 }
 
 /**
@@ -31,7 +34,7 @@ export interface SessionPullRequestData {
 }
 
 function freshEntry(): IndexEntry {
-  return { parsedBytes: 0, scanner: createPullRequestScanner(), decoder: new StringDecoder("utf8") }
+  return { parsedBytes: 0, scanner: createPullRequestScanner(), line: new LineBuilder() }
 }
 
 /**
@@ -67,7 +70,7 @@ export async function getCompleteSessionPullRequestData(
           const want = Math.min(remaining, buffer.length)
           const { bytesRead } = await handle.read(buffer, 0, want, entry.parsedBytes)
           if (bytesRead <= 0) break
-          entry.scanner.scan(entry.decoder.write(buffer.subarray(0, bytesRead)))
+          entry.line.feed(buffer.subarray(0, bytesRead), (line) => entry.scanner.scanLine(line.toString("utf8")))
           entry.parsedBytes += bytesRead
           remaining -= bytesRead
           if (remaining > 0) await new Promise((resolve) => setImmediate(resolve))
