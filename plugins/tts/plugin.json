@@ -3,7 +3,7 @@
   "id": "cogpit.tts",
   "publisher": "cogpit",
   "name": "Text to speech",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "runtime": "browser-iife-v1",
   "entry": "plugin.js",
   "style": "plugin.css",
