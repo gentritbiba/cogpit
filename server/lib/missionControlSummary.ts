@@ -169,25 +169,28 @@ function foldChunk(entry: CacheEntry, chunk: Buffer): void {
   entry.summary = null
 }
 
+type PathStamp = { dev: number; ino: number; size: number; mtimeMs: number }
+
 /**
  * Whether the file a poll folded still holds the bytes the poll read from
- * `from` to `to` and the anchor before them. A file opened for reading is
- * asked through its own handle, since a path and a handle report device and
- * inode from different sources on Windows; when it changed while the poll
- * read, that range is read again and compared, so an append is kept and a
- * rewrite is not. An archive's handle reads it as it was opened, so only an
- * archive whose size and mtime at its path are as they were backs the fold.
+ * `from` to `to` and the anchor before them. The path must still name the
+ * file it named before the poll opened it, compared path against path, since
+ * a path and a handle report device and inode from different sources on
+ * Windows. An archive's handle reads it as it was opened, so its size and
+ * mtime must be as they were too. A plain file that changed in place while
+ * the poll read is asked through its own handle and that range read again
+ * and compared, so an append is kept and a rewrite is not.
  */
 async function foldStillHolds(
   filePath: string,
   handle: TranscriptHandle,
   opened: { size: number; mtimeMs: number },
-  fold: { from: number; to: number; anchor: Buffer; digest: Buffer; archive: { size: number; mtimeMs: number } | null },
+  fold: { from: number; to: number; anchor: Buffer; digest: Buffer; before: PathStamp | null },
 ): Promise<boolean> {
-  if (isCompressedTranscript(filePath)) {
-    const now = await stat(filePath).catch(() => null)
-    return now !== null && fold.archive !== null && now.size === fold.archive.size && now.mtimeMs === fold.archive.mtimeMs
-  }
+  const atPath = await stat(filePath).catch(() => null)
+  const { before } = fold
+  if (!atPath || !before || atPath.dev !== before.dev || atPath.ino !== before.ino) return false
+  if (isCompressedTranscript(filePath)) return atPath.size === before.size && atPath.mtimeMs === before.mtimeMs
   const now = await handle.stat()
   if (now.mtimeMs === opened.mtimeMs && now.size === opened.size) return true
   if (now.size < fold.to) return false
@@ -219,6 +222,8 @@ export function summarizeSession(
 }
 
 async function summarizeNow(sessionId: string, filePath: string): Promise<MissionControlSummary | null> {
+  // What the path names before it is opened, so a file replaced or rewritten from here on is seen.
+  const before: PathStamp | null = await stat(filePath).catch(() => null)
   let handle: TranscriptHandle
   try {
     handle = await openTranscript(filePath)
@@ -229,7 +234,6 @@ async function summarizeNow(sessionId: string, filePath: string): Promise<Missio
   try {
     // The size and the bytes come from the one file opened, never a newer one at the same path.
     const opened = await handle.stat()
-    const archive = isCompressedTranscript(filePath) ? await stat(filePath).catch(() => null) : null
     const { size, dev, ino } = opened
     const fileId = `${dev}:${ino}`
     let entry = cache.get(filePath)
@@ -253,7 +257,7 @@ async function summarizeNow(sessionId: string, filePath: string): Promise<Missio
     }
     // A rewrite made while this poll read can leave a fold of two contents
     // that no later anchor catches, so a fold the file no longer backs goes.
-    if (!await foldStillHolds(filePath, handle, opened, { from, to: entry.parsedBytes, anchor, digest: read.digest(), archive })) {
+    if (!await foldStillHolds(filePath, handle, opened, { from, to: entry.parsedBytes, anchor, digest: read.digest(), before })) {
       cache.delete(filePath)
       return null
     }

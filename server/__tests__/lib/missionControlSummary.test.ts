@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, appendFileSync } from "node:fs"
 import { zstdCompressSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -30,6 +30,8 @@ const reads = vi.hoisted(() => ({
   maxRead: Number.POSITIVE_INFINITY,
   /** Paths and handles report devices and inodes that never agree, as on Windows, and a handle a new pair each time. */
   skewIdentity: 0,
+  /** Runs once, right after the next transcript is opened. */
+  afterOpen: null as (() => void) | null,
 }))
 vi.mock("../../agents/transcriptFile", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/transcriptFile")>()
@@ -38,6 +40,9 @@ vi.mock("../../agents/transcriptFile", async (importOriginal) => {
     ...actual,
     openTranscript: async (filePath: string) => {
       const handle = await actual.openTranscript(filePath)
+      const afterOpen = reads.afterOpen
+      reads.afterOpen = null
+      afterOpen?.()
       const id = ++opened
       return {
         read: async (buffer: Buffer, offset: number, length: number, position: number) => {
@@ -146,6 +151,7 @@ beforeEach(() => {
   reads.failReadAt = null
   reads.maxRead = Number.POSITIVE_INFINITY
   reads.skewIdentity = 0
+  reads.afterOpen = null
 })
 
 afterEach(() => {
@@ -746,6 +752,73 @@ describe("summarizeSession — a file changed while it is folded", () => {
 
     expect(raced).toBeNull()
     expect(await summarizeSession("s", archive)).toMatchObject({ turnCount: 1, model: "claude-opus-5" })
+  })
+
+  // Windows refuses to rename over or unlink a file that is open, so these races cannot happen there.
+  it.skipIf(process.platform === "win32")("drops a fold of a file replaced at its path while it was read", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    const next = join(dir, "next.jsonl")
+    const raced = await pollChangedMidway(file, () => {
+      writeFileSync(next, [userText("beta"), userText("gamma"), end("claude-opus-6")].join("\n") + "\n")
+      renameSync(next, file)
+    })
+
+    expect(raced).toBeNull()
+    const following = await summarizeSession("s", file)
+    resetMissionControlCache()
+    expect(following).toEqual(await summarizeSession("s", file))
+    expect(following).toMatchObject({ turnCount: 2, model: "claude-opus-6" })
+  })
+
+  it.skipIf(process.platform === "win32")("drops a fold of a file unlinked while it was read", async () => {
+    write([pad(userText("alpha"), width), filler(), end("claude-opus-5")])
+    expect(await pollChangedMidway(file, () => unlinkSync(file))).toBeNull()
+    expect(await summarizeSession("s", file)).toBeNull()
+  })
+
+  /** Two archives of the same length, the shorter padded with a skippable frame, with the same mtime. */
+  function sameSizedArchives(a: string, b: string): [Buffer, Buffer] {
+    const [first, second] = [zstdCompressSync(Buffer.from(a)), zstdCompressSync(Buffer.from(b))]
+    const length = Math.max(first.length, second.length) + 16
+    const padded = (frame: Buffer) => {
+      const skippable = Buffer.alloc(length - frame.length)
+      skippable.writeUInt32LE(0x184d2a50, 0)
+      skippable.writeUInt32LE(skippable.length - 8, 4)
+      return Buffer.concat([frame, skippable])
+    }
+    return [padded(first), padded(second)]
+  }
+
+  it.skipIf(process.platform === "win32")("drops a fold of an archive replaced after it was opened, its size and mtime kept", async () => {
+    const archive = join(dir, "session.jsonl.zst")
+    const replacement = join(dir, "replacement.jsonl.zst")
+    const when = new Date(Date.UTC(2026, 11, 1, 12))
+    const [first, second] = sameSizedArchives(
+      [userText("alpha"), end("claude-opus-5")].join("\n") + "\n",
+      [userText("beta"), userText("gamma"), end("claude-opus-6")].join("\n") + "\n",
+    )
+    writeFileSync(archive, first)
+    utimesSync(archive, when, when)
+    reads.afterOpen = () => {
+      writeFileSync(replacement, second)
+      utimesSync(replacement, when, when)
+      renameSync(replacement, archive)
+    }
+
+    expect(await summarizeSession("s", archive)).toBeNull()
+    expect(await summarizeSession("s", archive)).toMatchObject({ turnCount: 2, model: "claude-opus-6" })
+  })
+
+  it("drops a fold of an archive rewritten in place after it was opened", async () => {
+    const archive = join(dir, "session.jsonl.zst")
+    writeFileSync(archive, zstdCompressSync(Buffer.from([userText("alpha"), end("claude-opus-5")].join("\n") + "\n")))
+    reads.afterOpen = () => {
+      writeFileSync(archive, zstdCompressSync(Buffer.from([userText("beta"), userText("gamma"), end("claude-opus-6")].join("\n") + "\n")))
+      utimesSync(archive, new Date(), new Date(Date.now() + 5_000))
+    }
+
+    expect(await summarizeSession("s", archive)).toBeNull()
+    expect(await summarizeSession("s", archive)).toMatchObject({ turnCount: 2, model: "claude-opus-6" })
   })
 
   it("keeps no part of a fold whose check against the file failed", async () => {
