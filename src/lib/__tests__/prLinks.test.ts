@@ -10,7 +10,7 @@ import { emptyTurn } from "@/__tests__/fixtures"
 
 function scanPullRequests(jsonlText: string): SessionPullRequest[] {
   const scanner = createPullRequestScanner()
-  scanner.scan(jsonlText.endsWith("\n") ? jsonlText : `${jsonlText}\n`)
+  for (const line of jsonlText.split("\n")) if (line) scanner.scanLine(line)
   return scanner.pullRequests
 }
 
@@ -415,27 +415,19 @@ describe("scanPullRequests", () => {
 })
 
 describe("createPullRequestScanner", () => {
-  it("finds a pull request split across two chunks", () => {
+  it("pairs a create with a result scanned later", () => {
     const scanner = createPullRequestScanner()
-    scanner.scan(`${CLAUDE_CREATE}\n`)
+    scanner.scanLine(CLAUDE_CREATE)
     expect(scanner.pullRequests).toEqual([])
-    scanner.scan(`${CLAUDE_RESULT}\n`)
-    expect(scanner.pullRequests.map((pr) => pr.number)).toEqual([11])
-  })
-
-  it("buffers a line delivered in fragments", () => {
-    const scanner = createPullRequestScanner()
-    const half = Math.floor(CLAUDE_CREATE.length / 2)
-    scanner.scan(CLAUDE_CREATE.slice(0, half))
-    scanner.scan(`${CLAUDE_CREATE.slice(half)}\n`)
-    scanner.scan(`${CLAUDE_RESULT}\n`)
+    scanner.scanLine(CLAUDE_RESULT)
     expect(scanner.pullRequests.map((pr) => pr.number)).toEqual([11])
   })
 
   it("does not emit the same pull request twice", () => {
     const scanner = createPullRequestScanner()
-    scanner.scan(`${CLAUDE_CREATE}\n${CLAUDE_RESULT}\n`)
-    scanner.scan(`${CLAUDE_RESULT}\n`)
+    scanner.scanLine(CLAUDE_CREATE)
+    scanner.scanLine(CLAUDE_RESULT)
+    scanner.scanLine(CLAUDE_RESULT)
     expect(scanner.pullRequests).toHaveLength(1)
   })
 })
@@ -527,11 +519,9 @@ describe("pr-link records", () => {
     expect(scanPullRequests(`${mention}\n`)).toEqual([])
   })
 
-  it("finds a record delivered in a later chunk", () => {
+  it("finds a record scanned as its own line", () => {
     const scanner = createPullRequestScanner()
-    scanner.scan(`${prLink()}`)
-    expect(scanner.pullRequests).toEqual([])
-    scanner.scan("\n")
+    scanner.scanLine(prLink())
     expect(scanner.pullRequests.map((pr) => pr.number)).toEqual([100])
   })
 })

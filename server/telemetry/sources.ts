@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises"
 import { parseSession } from "../../shared/session/parser"
 import { sharedAgentCheck } from "../agents/agentCheck"
 import { allRuntimes } from "../agents/runtimes"
-import { readTranscriptText } from "../agents/transcriptFile"
+import { readTranscriptText, TranscriptTooLargeError } from "../agents/transcriptFile"
 import { readTranscriptModel } from "../sessionMetadata"
 import { findJsonlPath } from "../sessionPaths"
 import type { TelemetryEvents } from "./events"
@@ -14,7 +14,15 @@ export const readSessionTurns: ReadSessionTurns = async (sessionId, knownMtimeMs
   if (!filePath) return null
   const info = await stat(filePath).catch(() => null)
   if (!info || info.mtimeMs === knownMtimeMs) return null
-  const parsed = parseSession(await readTranscriptText(filePath), { skipStats: true })
+  let text: string
+  try {
+    text = await readTranscriptText(filePath)
+  } catch (error) {
+    // Left unreported, so it does not stop the sessions after it.
+    if (error instanceof TranscriptTooLargeError) return null
+    throw error
+  }
+  const parsed = parseSession(text, { skipStats: true })
   return {
     agent: parsed.agentKind ?? "unknown",
     mtimeMs: info.mtimeMs,

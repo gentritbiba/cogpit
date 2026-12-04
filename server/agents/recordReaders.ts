@@ -20,6 +20,11 @@ interface AgentRecordReader {
   readonly userMessageMarkers: readonly string[]
   /** Text of a prompt someone typed, or null for any other record. */
   userMessageText(record: Record<string, unknown>): string | null
+  /**
+   * Whether a prompt on this raw line may be put together from pieces, so its
+   * text can hold a phrase the line never holds in one piece.
+   */
+  joinsPromptText(line: string): boolean
 }
 
 function nonEmpty(value: unknown): string | null {
@@ -29,6 +34,17 @@ function nonEmpty(value: unknown): string | null {
 /** Strip `<tag>…</tag>` wrappers Claude Code puts around injected context. */
 function stripTaggedBlocks(text: string): string {
   return text.replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, "").trim()
+}
+
+/** A closing tag as raw JSON can write it: `</`, `<\/` or either half as a `\u` escape. */
+const CLOSING_TAG = /(?:<|\\u003c)(?:\\?\/|\\u002f)/i
+
+/** Whether `line` holds `part` at least `count` times. */
+function holdsTimes(line: string, part: string, count: number): boolean {
+  for (let at = line.indexOf(part); at !== -1; at = line.indexOf(part, at + part.length)) {
+    if (--count === 0) return true
+  }
+  return false
 }
 
 const claudeReader: AgentRecordReader = {
@@ -54,6 +70,8 @@ const claudeReader: AgentRecordReader = {
     }
     return text.trim()
   },
+  // Text blocks are joined with spaces and tagged blocks cut out; each text block names "text" twice.
+  joinsPromptText: (line) => line.includes('"user"') && (CLOSING_TAG.test(line) || holdsTimes(line, '"text"', 3)),
 }
 
 const codexReader: AgentRecordReader = {
@@ -71,6 +89,8 @@ const codexReader: AgentRecordReader = {
   // Older CLIs also echo each prompt as an `event_msg` `user_message`.
   userMessageMarkers: ['"role":"user"', '"user_message"'],
   userMessageText: (record) => codexPromptText(record) || null,
+  // Blocks are joined with newlines, which a searchable phrase never holds.
+  joinsPromptText: () => false,
 }
 
 const copilotReader: AgentRecordReader = {
@@ -109,6 +129,7 @@ const copilotReader: AgentRecordReader = {
     const data = isRecord(record.data) ? record.data : null
     return typeof data?.content === "string" ? data.content.trim() : ""
   },
+  joinsPromptText: () => false,
 }
 
 const READERS: Readonly<Record<AgentKind, AgentRecordReader>> = Object.freeze({
@@ -118,6 +139,11 @@ const READERS: Readonly<Record<AgentKind, AgentRecordReader>> = Object.freeze({
   codex: codexReader,
   copilot: copilotReader,
 })
+
+/** Whether a raw line may hold a prompt put together from pieces, whichever agent wrote it. */
+export function promptMayBeJoined(line: string): boolean {
+  return AGENT_KINDS.some((kind) => READERS[kind].joinsPromptText(line))
+}
 
 /** The model a record names, whichever agent wrote it. */
 export function modelFromRecord(record: Record<string, unknown>): string | null {

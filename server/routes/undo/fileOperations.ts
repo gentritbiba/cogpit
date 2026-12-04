@@ -3,11 +3,11 @@ import {
   homedir,
   isWithinDir,
   join,
-  readFile,
   resolve,
   unlink,
   writeFile,
 } from "../../helpers"
+import { readWholeFile } from "../../agents/transcriptFile"
 import { lstat, realpath } from "node:fs/promises"
 
 const FORBIDDEN_PREFIXES = [
@@ -41,7 +41,6 @@ export interface PreparedFileOperations {
   readonly originals: ReadonlyMap<string, OriginalFile>
   readonly writes: ReadonlyMap<string, string>
   readonly deletes: ReadonlySet<string>
-  readonly touchedPaths: ReadonlySet<string>
 }
 
 export class UndoOperationError extends Error {
@@ -102,6 +101,22 @@ async function resolveSafeOperationPath(
   }
 }
 
+/**
+ * `filePath` with every symlink resolved, its parent's when the file does not
+ * exist; as given when not even its parent does.
+ */
+export async function canonicalPath(filePath: string): Promise<string> {
+  try {
+    return await realpath(filePath)
+  } catch {
+    try {
+      return join(await realpath(dirname(filePath)), basename(filePath))
+    } catch {
+      return resolve(filePath)
+    }
+  }
+}
+
 function assertOperation(value: unknown): asserts value is UndoFileOperation {
   if (!value || typeof value !== "object") {
     throw new UndoOperationError(400, "Invalid file operation")
@@ -127,9 +142,10 @@ function assertOperation(value: unknown): asserts value is UndoFileOperation {
   }
 }
 
+/** A target as it stands, refused when it is too large to hold, before any of it is read. */
 async function readOriginal(filePath: string): Promise<OriginalFile> {
   try {
-    return { content: await readFile(filePath, "utf-8"), existed: true }
+    return { content: (await readWholeFile(filePath)).toString("utf-8"), existed: true }
   } catch (error) {
     if (isMissingPathError(error)) return { content: "", existed: false }
     throw error
@@ -138,7 +154,11 @@ async function readOriginal(filePath: string): Promise<OriginalFile> {
 
 export async function prepareFileOperations(
   operationValues: unknown,
-  options: { allowEmpty?: boolean } = {},
+  options: {
+    allowEmpty?: boolean
+    /** Canonical paths no operation may target, refused before any file is read. */
+    managedPaths?: ReadonlySet<string>
+  } = {},
 ): Promise<PreparedFileOperations> {
   if (!Array.isArray(operationValues) || (!options.allowEmpty && operationValues.length === 0)) {
     throw new UndoOperationError(400, "operations array required")
@@ -158,6 +178,9 @@ export async function prepareFileOperations(
     const safePath = await resolveSafeOperationPath(operation.filePath, home, canonicalHome)
     if (!safePath) {
       throw new UndoOperationError(403, `Invalid file path: ${operation.filePath}`)
+    }
+    if (options.managedPaths?.has(safePath)) {
+      throw new UndoOperationError(400, "File operations cannot target managed undo files")
     }
     operations.push({ ...operation, filePath: safePath })
   }
@@ -223,7 +246,6 @@ export async function prepareFileOperations(
     originals,
     writes,
     deletes,
-    touchedPaths: new Set(originals.keys()),
   }
 }
 

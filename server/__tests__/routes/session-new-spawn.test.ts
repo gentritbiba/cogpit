@@ -131,6 +131,12 @@ vi.mock("../../helpers", async () => {
 })
 })
 
+// A started session's transcript is read through the same file double.
+vi.mock("../../agents/transcriptFile", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../agents/transcriptFile")>(),
+  readInitialContent: (filePath: string) => mockReadFile(filePath, "utf-8"),
+}))
+
 vi.mock("../../sessionPaths", () => ({
   findJsonlPath: vi.fn().mockResolvedValue(null),
   findNewestCodexSessionForCwd: mockFindNewestCodexSession,
@@ -685,6 +691,22 @@ describe("registerCreateAndSendRoute (Codex) — crash and image cleanup", () =>
     expect(started.cwd).toBe(cwd)
     expect(started.dirName).toBe(descriptorFor("codex").dirName.encode(cwd))
     expect(mockSpawn.mock.calls[0][1]).toEqual(expect.arrayContaining(["--enable", "worktrees", "--worktree"]))
+    child.emit("close", 0)
+  })
+
+  it("leaves stdout past the initial-content cap out of a legacy start, sending the capped transcript instead", async () => {
+    const cwd = "/external/native/worktree"
+    mockReadNativeIdentity.mockResolvedValue({ cwd })
+    mockReadFile.mockResolvedValue("the rollout, read under the cap")
+    const child = makeMockChild(4998)
+    mockSpawn.mockReturnValue(child)
+    let line: ((value: string) => void) | undefined
+    mockCreateInterface.mockReturnValue({ on: vi.fn((event: string, callback: (value: string) => void) => { if (event === "line") line = callback }), close: vi.fn() })
+    const pending = codexRuntime.start({ cwd: "/tmp/myproject", dirName: CODEX_DIR_NAME, worktreeName: "native", message: "A large first prompt" })
+    await vi.waitFor(() => expect(line).toBeDefined())
+    line!(JSON.stringify({ type: "session_meta", payload: { id: "native-large", timestamp: "2026-07-21T00:00:00Z", cwd, base_instructions: { text: "i".repeat(17 * 1024 * 1024) } } }))
+    const started = await pending
+    expect(started.initialContent).toBe("the rollout, read under the cap")
     child.emit("close", 0)
   })
 

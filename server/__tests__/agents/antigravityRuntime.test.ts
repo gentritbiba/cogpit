@@ -222,6 +222,30 @@ describe("Antigravity runtime", () => {
     expect(await requests("session/load")).toEqual([])
   })
 
+  /** A finished session whose transcript's first record is replaced by `header`. */
+  async function finishedWithHeader(header: (record: Record<string, unknown>) => string) {
+    const first = runtime()
+    const started = await start(first)
+    await finished(first, started.sessionId)
+    await first.shutdown()
+    const [line, ...rest] = (await readFile(started.filePath, "utf8")).split("\n")
+    await writeFile(started.filePath, [header(JSON.parse(line!) as Record<string, unknown>), ...rest].join("\n"))
+    return started
+  }
+
+  it("resumes by a first record longer than any head read", async () => {
+    const nativeSessionId = "n".repeat(35_000)
+    const started = await finishedWithHeader((record) => JSON.stringify({ ...record, nativeSessionId }))
+    const outcome = await runtime().send(started.sessionId, { message: "again", filePath: started.filePath })
+    await outcome.completion
+    expect(await requests("session/resume")).toEqual([{ sessionId: nativeSessionId, cwd: home, mcpServers: [] }])
+  })
+
+  it("refuses to resume a transcript whose first record does not bind it", async () => {
+    const started = await finishedWithHeader(() => "{not json")
+    await expect(runtime().send(started.sessionId, { message: "again", filePath: started.filePath })).rejects.toThrow("missing its native binding")
+  })
+
   it("tells the person to sign in when the agent has no account", async () => {
     const agent = runtime("--signed-out")
     await expect(start(agent)).rejects.toThrow("Antigravity isn't signed in. Run: agy acp --login")
