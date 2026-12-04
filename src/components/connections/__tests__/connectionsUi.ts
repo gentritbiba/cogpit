@@ -1,6 +1,7 @@
 import { vi } from "vitest"
 import { __resetEditionUiForTest } from "@/edition/registry"
 import { __resetCapabilitiesForTest } from "@/lib/capabilities"
+import { __resetIdentityForTest } from "@/lib/device"
 import type {
   AdminConnectionsResponse,
   AdminConnector,
@@ -9,6 +10,7 @@ import type {
   MyConnection,
   SessionConnection,
 } from "../../../../shared/contracts/connections"
+import { __resetConnectionsApiForTest } from "../connectionsApi"
 import { __resetSignInsForTest } from "../signIn"
 
 export function status(state: ConnectionStatus["state"], overrides: Partial<ConnectionStatus> = {}): ConnectionStatus {
@@ -152,7 +154,9 @@ export function connectionsServer(): ConnectionsServer {
     const { method, path, body } = parse(input, init)
     const handler = handlers.get(`${method} ${path}`)
     if (handler) return handler(body)
-    switch (`${method} ${path}`) {
+    // A machine reached through the hub answers as this one does, unless a test says otherwise.
+    switch (`${method} ${path.replace(/^\/hub\/[^/]+(?=\/api\/)/, "")}`) {
+      case "GET /api/hello": return json({ app: "cogpit", connectionsApi: 1 })
       case "GET /api/connections": return json({ connections: server.mine, manage: server.manage, shared: server.shared })
       case "GET /api/connections/admin": return json(server.admin)
       case "GET /api/connections/session": return json({ ...server.session, manage: server.manage })
@@ -167,6 +171,8 @@ export function resetConnections(): void {
   __resetSignInsForTest()
   __resetCapabilitiesForTest()
   __resetEditionUiForTest()
+  __resetIdentityForTest()
+  __resetConnectionsApiForTest()
   vi.unstubAllGlobals()
   vi.useRealTimers()
   window.history.replaceState(null, "", "/")

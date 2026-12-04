@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { pinActiveDevice } from "@/lib/device"
 import { beginSignIn, usePendingSignIn, type SignInSource, type SignInTarget } from "./signIn"
 import type { ConnectorAuth, MyConnection } from "../../../shared/contracts/connections"
 
@@ -22,7 +23,7 @@ export function useConnect(target: ConnectTarget, source: SignInSource) {
     }
     setBusy(true)
     try {
-      setError(await beginSignIn(target, source))
+      setError(await beginSignIn(target, source, pinActiveDevice()))
     } finally {
       setBusy(false)
     }

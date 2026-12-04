@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { DevicePaneProvider } from "@/contexts/DevicePaneContext"
+import { LOCAL_DEVICE_ID } from "@/lib/device"
 import { ElicitationPrompt } from "../ElicitationPrompt"
 import type { MissionControlElicitation } from "../../../../shared/contracts/agentPrompts"
 
@@ -116,6 +118,40 @@ describe("ElicitationPrompt", () => {
         "noopener,noreferrer",
       )
       expect(onAnswer).toHaveBeenCalledWith("req-url", { action: "accept" })
+    })
+
+    const LOOPBACK = "http://127.0.0.1:19384/"
+    const START = "/api/connections/start/tok"
+    const PUBLIC_START = "https://cogpit.example.com/api/connections/start/tok"
+
+    it.each([
+      ["an API link, through the hub's proxy", "/api/files/report.pdf", "box", LOOPBACK, "/hub/box/api/files/report.pdf"],
+      ["a link into its app, in that machine's app", "/#connections", "box", LOOPBACK, "/d/box/#connections"],
+      ["an address of its own, as it is", "https://linear.app/oauth/authorize", "box", LOOPBACK, "https://linear.app/oauth/authorize"],
+      ["a hub machine's sign-in without a public address, as its Connections page", START, "box", LOOPBACK, "/d/box/#connections"],
+      ["a hub machine's sign-in at its public address, as its Connections page", PUBLIC_START, "box", LOOPBACK, "/d/box/#connections"],
+      ["this machine's sign-in, at the loopback address it comes back to", START, LOCAL_DEVICE_ID, LOOPBACK, START],
+      ["this machine's sign-in, as its Connections page from localhost, which it does not come back to", START, LOCAL_DEVICE_ID, "http://localhost:19384/", "/#connections"],
+      ["this machine's sign-in, as its Connections page from another computer", START, LOCAL_DEVICE_ID, "http://192.168.1.20:19384/", "/#connections"],
+      ["this machine's sign-in at its public address, from that address", PUBLIC_START, LOCAL_DEVICE_ID, "https://cogpit.example.com/", PUBLIC_START],
+      ["this machine's sign-in at its public address, as its Connections page from another address", PUBLIC_START, LOCAL_DEVICE_ID, "http://localhost:19384/", "/#connections"],
+    ])("opens %s", async (_case, url, device, browserAt, opened) => {
+      const location = window.location
+      Object.defineProperty(window, "location", { value: new URL(browserAt), configurable: true })
+      try {
+        const user = userEvent.setup()
+        render(
+          <DevicePaneProvider value={device}>
+            <ElicitationPrompt request={{ ...urlRequest, url }} responding={false} onAnswer={vi.fn()} />
+          </DevicePaneProvider>,
+        )
+
+        await user.click(screen.getByRole("button", { name: "Open link" }))
+
+        expect(window.open).toHaveBeenCalledExactlyOnceWith(opened, "_blank", "noopener,noreferrer")
+      } finally {
+        Object.defineProperty(window, "location", { value: location, configurable: true })
+      }
     })
 
     it("shows no form fields", () => {

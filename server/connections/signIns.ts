@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import type { IncomingMessage } from "node:http"
-import type { Connector } from "../../shared/contracts/connections"
+import { CARD_CALLBACK_HOST, CONNECTION_START_PATH, type Connector } from "../../shared/contracts/connections"
+import { serverPort } from "../lib/portFile"
 import { requestOrigin } from "../security"
 import { connectionsDirectory } from "./directory"
 
@@ -13,11 +14,12 @@ import { connectionsDirectory } from "./directory"
 
 const LINK_TTL_MS = 30 * 60_000
 const MAX_LINKS = 1_000
-const START_PATH = "/api/connections/start"
 
 interface StartLink {
   connectorId: string
   userId: string
+  /** Fixed as the link is made: the browser that follows it may be anyone's, and must not choose where the sign-in goes. */
+  redirectUri: string
   expiresAt: number
 }
 
@@ -96,25 +98,38 @@ function forgetExpired(now: number): void {
 }
 
 /**
+ * Where a sign-in started from a card's link comes back to: the public
+ * address, or where the edition takes sign-ins back at the address a browser
+ * reached, this computer's own, which the desktop app's system browser reaches.
+ */
+function linkCallbackUrl(): string | null {
+  const { callback } = connectionsDirectory()
+  const port = serverPort()
+  const origin = publicOrigin() ?? (callback.fromBrowser && port !== null ? `http://${CARD_CALLBACK_HOST}:${port}` : null)
+  return origin === null ? null : `${origin}${callback.path}`
+}
+
+/**
  * Where a person connects: straight to the service, or the Connections view for
  * one that takes a key. Without a public address the link is relative, which
- * opens it at the address the person reached Cogpit at, where that may take a
- * sign-in back.
+ * opens it at the address the person reached Cogpit at; the sign-in it starts
+ * comes back to `linkCallbackUrl`, fixed now.
  */
 export function startLinkFor(connector: Connector, userId: string): string {
   const origin = publicOrigin() ?? ""
-  if (connector.auth.type !== "oauth" || (origin === "" && !connectionsDirectory().callback.fromBrowser)) return `${origin}/#connections`
+  const redirectUri = linkCallbackUrl()
+  if (connector.auth.type !== "oauth" || redirectUri === null) return `${origin}/#connections`
   const now = Date.now()
   forgetExpired(now)
   const token = randomBytes(24).toString("base64url")
-  links.set(token, { connectorId: connector.id, userId, expiresAt: now + LINK_TTL_MS })
-  return `${origin}${START_PATH}/${token}`
+  links.set(token, { connectorId: connector.id, userId, redirectUri, expiresAt: now + LINK_TTL_MS })
+  return `${origin}${CONNECTION_START_PATH}/${token}`
 }
 
 export function startLink(token: string): Omit<StartLink, "expiresAt"> | null {
   const link = links.get(token)
   if (!link || link.expiresAt <= Date.now()) return null
-  return { connectorId: link.connectorId, userId: link.userId }
+  return { connectorId: link.connectorId, userId: link.userId, redirectUri: link.redirectUri }
 }
 
 export function __resetStartLinksForTest(): void {

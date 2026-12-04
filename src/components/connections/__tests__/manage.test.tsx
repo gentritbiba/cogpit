@@ -327,7 +327,9 @@ describe("sign-in apps", () => {
 
     await user.click(await screen.findByRole("button", { name: "Set up Google" }))
     const dialog = within(await screen.findByRole("dialog", { name: "Set up Google sign-in" }))
-    expect(dialog.getByText("Internal")).toBeInTheDocument()
+    // A personal Google account can use only an app for everyone.
+    expect(dialog.getByText("External")).toBeInTheDocument()
+    expect(dialog.queryByText("Internal")).not.toBeInTheDocument()
     await user.click(dialog.getByRole("button", { name: "Copy redirect URL" }))
     expect(write).toHaveBeenLastCalledWith(CALLBACK_URL)
     expect(await dialog.findByRole("button", { name: "redirect URL copied" })).toBeInTheDocument()

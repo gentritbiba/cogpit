@@ -37,10 +37,12 @@ its address, and a sign-in or an API key.
 **Google** and **Slack** need an app of yours, registered once with that
 service. **Connect** on either shows every step, with the values to paste, and
 so does Manage → **Sign-in apps**.
-For Google, tick *Use this client for an AI-powered agent*. A personal Google
-account needs the app's audience set to *External*. Google lets you use an
-unverified app with your own account after a warning screen. The other
-services register Cogpit by themselves.
+For Google, tick *Use this client for an AI-powered agent*. The steps ask for
+the app's audience: *External* on personal Cogpit, which a personal Google
+account needs. On a team server whose people are all in one Google Workspace,
+they ask for *Internal* instead. Google lets you use an unverified app with
+your own account after a warning screen. The other services register Cogpit by
+themselves.
 
 ## What an agent may do
 
@@ -52,8 +54,12 @@ services register Cogpit by themselves.
   session.
 - Only Claude and Codex sessions get connections. Copilot, Antigravity and
   other ACP agents don't.
-- A shared session never uses your accounts for a guest. A turn a guest wrote
-  in, or answered a card in, gets none of them.
+- Cogpit tries to keep a share guest's turns off your accounts: a turn a guest
+  wrote in normally doesn't use them. This is best effort, not a guarantee.
+  A guest's answer to a card may not always be noticed, so that turn can still
+  use your accounts.
+- Work an agent hands to another session, or to another machine, runs like any
+  other turn and can use your accounts.
 
 ## Accounts signed in on this computer
 
@@ -89,3 +95,11 @@ agent that goes out of its way could read both. Back up the whole
 If that folder can't be read when Cogpit starts, Connections stay off and the
 page says so. Cogpit starts as usual and never rewrites the files. Restore the
 folder from a backup, or move it away and sign in again.
+
+One Cogpit at a time uses the folder. A second one started on the same data
+folder shows Connections as in use, and its agents keep none of the accounts
+signed in on this computer until it restarts alone.
+
+Run from source with `bun run dev`, Cogpit keeps them in
+`~/.cogpit/dev/<checkout>/connections/` instead, outside the checkout the dev
+server serves.

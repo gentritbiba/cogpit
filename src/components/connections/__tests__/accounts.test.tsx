@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { EditionIdentity } from "@/edition/contract"
+import { setActiveIdentity } from "@/lib/device"
 import type { NewConnector } from "../../../../shared/contracts/connections"
 import { ConnectionsView } from "../ConnectionsView"
 import { CONNECTIONS_VIEW } from "../registration"
@@ -167,6 +168,24 @@ describe("signing in", () => {
     act(() => void window.dispatchEvent(new Event("focus")))
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("ClickUp connected"))
+  })
+
+  it.each([
+    ["machine", () => window.history.replaceState(null, "", "/d/other/")],
+    ["signed-in account", () => setActiveIdentity("u_bob")],
+  ] as const)("opens no page, and waits for none, when the %s changed while the sign-in started", async (_what, change) => {
+    server.on("POST", "/api/connections/clickup/sign-in", () => {
+      change()
+      return json({ url: SIGN_IN_URL, expiresAt: 0 })
+    })
+    open.mockReturnValue({ opener: window })
+    const { user } = renderView()
+
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+
+    expect(await screen.findByText(/You switched to another machine or account/)).toBeInTheDocument()
+    expect(open).not.toHaveBeenCalled()
+    expect(screen.queryByText("Waiting for you to finish signing in…")).not.toBeInTheDocument()
   })
 
   it("gives the page as a link when the browser would not open it", async () => {
@@ -505,6 +524,64 @@ describe("the accounts of a personal server's owner, who adds a service by conne
     expect(server.sent("POST", ADMIN)).toHaveLength(1)
     await user.click(dialog.getByRole("button", { name: "Cancel" }))
     expect(await within(await screen.findByRole("region", { name: "Your accounts" })).findByRole("listitem", { name: "Keyword Tool" })).toBeInTheDocument()
+  })
+
+  describe("when the machine or account on screen changes while it is being added", () => {
+    const SWITCHES = [
+      ["machine", () => window.history.replaceState(null, "", "/d/other/")],
+      ["signed-in account", () => setActiveIdentity("u_bob")],
+    ] as const
+
+    /** Adds the service, and switches while doing so. */
+    function addThenSwitch(id: string, key: boolean, change: () => void) {
+      server.on("POST", ADMIN, (body) => {
+        const { name, presetId } = body as NewConnector
+        change()
+        return json(connector(id, name, { presetId, ...(key && { auth: { type: "key", header: "Authorization", prefix: "Bearer " } }) }))
+      })
+    }
+
+    it.each(SWITCHES)("sends the key nowhere once the %s changed", async (_what, change) => {
+      addThenSwitch("keys-1", true, change)
+      const { user } = renderView()
+
+      await user.click(await screen.findByRole("button", { name: "Connect Keyword Tool" }))
+      const dialog = within(await screen.findByRole("dialog", { name: "Connect Keyword Tool" }))
+      await user.type(dialog.getByLabelText("API key"), "secret")
+      await user.click(dialog.getByRole("button", { name: "Connect" }))
+
+      expect(await dialog.findByText(/You switched to another machine or account/)).toBeInTheDocument()
+      expect(server.sent("POST", "/api/connections/keys-1/key")).toEqual([])
+      expect(server.sent("POST", "/hub/other/api/connections/keys-1/key")).toEqual([])
+    })
+
+    it.each(SWITCHES)("opens no sign-in page, and waits for none, when the %s changed while it started", async (_what, change) => {
+      acceptConnect("clickup-1")
+      server.on("POST", "/api/connections/clickup-1/sign-in", () => {
+        change()
+        return json({ url: SIGN_IN_URL, expiresAt: 0 })
+      })
+      open.mockReturnValue({ opener: window })
+      const { user } = renderView()
+
+      await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("You switched to another machine or account")))
+      expect(open).not.toHaveBeenCalled()
+      expect(screen.queryByText("Waiting for you to finish signing in…")).not.toBeInTheDocument()
+    })
+
+    it.each(SWITCHES)("starts no sign-in once the %s changed", async (_what, change) => {
+      addThenSwitch("clickup-1", false, change)
+      const { user } = renderView()
+
+      await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+
+      expect(await screen.findByText(/You switched to another machine or account/)).toBeInTheDocument()
+      expect(server.sent("POST", "/api/connections/clickup-1/sign-in")).toEqual([])
+      expect(server.sent("POST", "/hub/other/api/connections/clickup-1/sign-in")).toEqual([])
+      expect(open).not.toHaveBeenCalled()
+    })
   })
 
   it("says why one could not be added, where it was asked for", async () => {

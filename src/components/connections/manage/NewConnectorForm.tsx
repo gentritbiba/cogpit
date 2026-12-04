@@ -7,11 +7,13 @@ import { Input } from "@/components/ui/input"
 import type { AdminConnector, ConnectorAudience, ConnectorKind, ConnectorPreset, SignInApp } from "../../../../shared/contracts/connections"
 import { DialogForm } from "@/components/shared/DialogForm"
 import { useJsonMutation } from "@/hooks/useJsonMutation"
+import { pinActiveDevice } from "@/lib/device"
 import { createConnector, saveKey } from "../api"
 import { announceConnectionsChanged } from "../changes"
 import { KeyHelp } from "../KeyDialog"
 import { hasAudience } from "../model"
 import { useConnectionSharing } from "../sharing"
+import { SWITCHED } from "../signIn"
 import { CUSTOM_AUTH, CustomFields, isServiceAddress, type CustomAddress } from "./CustomFields"
 import { PROVIDER_LABEL, providerOf } from "./labels"
 import { ServicesField } from "./ServicesField"
@@ -41,7 +43,9 @@ export function NewConnectorForm({ preset, apps, onBack, onCreated }: NewConnect
   const [custom, setCustom] = useState<CustomAddress>({ url: "", auth: CUSTOM_AUTH })
   const [appId, setAppId] = useState<string | null>(providerApps[0]?.id ?? null)
   const [key, setKey] = useState("")
-  const { busy, error, run } = useJsonMutation()
+  // The connection, and any key with it, go only to the machine and account the form was opened on.
+  const [pin] = useState(pinActiveDevice)
+  const { busy, error, setError, run } = useJsonMutation()
 
   const multiService = preset !== null && preset.services.length > 1
   const auth = preset?.auth ?? custom.auth
@@ -52,6 +56,7 @@ export function NewConnectorForm({ preset, apps, onBack, onCreated }: NewConnect
     || (preset === null && !isServiceAddress(custom.url))
 
   async function submit() {
+    if (!pin.current()) return setError(SWITCHED)
     const created = await run(() => createConnector({
       presetId: preset?.id ?? null,
       name: name.trim(),
@@ -61,11 +66,11 @@ export function NewConnectorForm({ preset, apps, onBack, onCreated }: NewConnect
       ...(multiService && { services }),
       ...(preset === null && { url: custom.url.trim(), auth: custom.auth }),
       ...(provider !== null && { appId }),
-    }))
+    }, pin))
     if (!created) return
     // The connection is there whether or not its key works, and the next step asks for another.
     if (takesKey && key.trim()) {
-      const saved = await saveKey(created.id, key.trim())
+      const saved = pin.current() ? await saveKey(created.id, key.trim(), pin) : { ok: false as const, error: SWITCHED }
       if (!saved.ok) toast.error(saved.error)
     }
     announceConnectionsChanged()

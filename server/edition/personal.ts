@@ -1,6 +1,6 @@
 import { ALL_CAPABILITIES, type MeResponse } from "../../shared/contracts/identity"
 import { descriptorForDirName } from "../../shared/session/agent-descriptors"
-import { handingTurn, joiningTurn, sessionRuntime, startingTurn } from "../connections/actors"
+import { handingTurn, sessionRuntime, startingTurn } from "../connections/actors"
 import type { AuthorizedSession, EditionModule, SessionRef, VisibilityCheck, VisibleSession } from "./types"
 
 /**
@@ -60,7 +60,7 @@ export const PERSONAL_EDITION: EditionModule = {
     announceSessionConfig: nothing,
   },
   activity: {
-    reportSessionEvent: (req, action, session, ...[data]) => joiningTurn(req, action, session, data),
+    reportSessionEvent: nothing,
     reportAuthEvent: nothing,
     reportShareEvent: nothing,
     reportShareLogin: nothing,

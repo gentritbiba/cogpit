@@ -1,6 +1,6 @@
 // @vitest-environment node
 import express from "express"
-import { createServer, IncomingMessage, type Server } from "node:http"
+import { createServer, IncomingMessage, request, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { Socket } from "node:net"
 import { readdir } from "node:fs/promises"
@@ -10,7 +10,7 @@ import type { AdminConnectionsResponse, AdminConnector, FinishSignInResponse, My
 import { AGENT_KINDS } from "../../../shared/session/agent-descriptors"
 import { __resetHostPromptsForTest, answerHostPrompt, listHostPrompts } from "../../agents/hostPrompts"
 import type { AgentRuntime, StartedSession } from "../../agents/runtimeTypes"
-import { __resetActorsForTest } from "../../connections/actors"
+import { __resetActorsForTest, answeringTurn } from "../../connections/actors"
 import { installConnectionsDirectory } from "../../connections/directory"
 import { __resetLaunchesForTest, connectionsForAgent, type AgentConnections } from "../../connections/launches"
 import { startConnections, stopConnections } from "../../connections/lifecycle"
@@ -115,6 +115,19 @@ async function signIn(connectorId: string, headers: Record<string, string> = {},
   return (await call<FinishSignInResponse>("POST", "/api/connections/callback", { ...back, ...(confirmed && { confirmed }) }, headers)).body
 }
 
+/** GET `path` as a browser that names `headers`, which fetch would not let it set. */
+function followAs(path: string, headers: Record<string, string>): Promise<{ status: number; location: string | undefined }> {
+  return new Promise((resolve, reject) => {
+    const { port } = server!.address() as AddressInfo
+    const req = request({ host: "127.0.0.1", port, path, headers }, (res) => {
+      res.resume()
+      resolve({ status: res.statusCode ?? 0, location: res.headers.location })
+    })
+    req.on("error", reject)
+    req.end()
+  })
+}
+
 function syntheticRequest(): IncomingMessage {
   const req = new IncomingMessage(new Socket())
   req.headers = {}
@@ -194,7 +207,7 @@ describe("personal Cogpit's connections", () => {
     expect(new URL(started.url).searchParams.get("redirect_uri")).toBe("https://cogpit.example/api/connections/callback")
   })
 
-  it("asks the owner, not a share guest, to connect, and opens the card's link where they reached Cogpit", async () => {
+  it("asks the owner, not a share guest, to connect, and sends the card's sign-in back to this computer whatever the browser names", async () => {
     const acme = await addService()
     const connections = await startTurn(syntheticRequest())
     const calling = rpc(connections, "tools/call", { name: "echo", arguments: {} })
@@ -210,9 +223,10 @@ describe("personal Cogpit's connections", () => {
     expect(listHostPrompts(guest, SESSION)).toEqual([expect.objectContaining({ waitingFor: "the owner" })])
     expect(listHostPrompts(guest, SESSION)[0]).not.toHaveProperty("url")
 
-    const followed = await fetch(`${base}${card!.url}`, { redirect: "manual" })
+    // Whoever follows the link may name any address; the link was made with where its sign-in comes back.
+    const followed = await followAs(card!.url!, { host: "attacker.example", "x-forwarded-proto": "https" })
     expect(followed.status).toBe(302)
-    const signInPage = followed.headers.get("location")!
+    const signInPage = followed.location!
     expect(new URL(signInPage).searchParams.get("redirect_uri")).toBe(`${base}/api/connections/callback`)
     expect((await call<FinishSignInResponse>("POST", "/api/connections/callback", provider.approve(signInPage))).body).toMatchObject({ result: "connected", connector: acme.name })
     expect((await calling).result).toEqual({ content: [{ type: "text", text: "{}" }] })
@@ -246,16 +260,16 @@ describe("personal Cogpit's connections", () => {
     expect(provider.to("/mcp").filter(({ body }) => body.includes("tools/call"))).toEqual([])
   })
 
-  it("never uses them either once a share guest answered the agent in the owner's turn", async () => {
+  it("never uses them either once a share guest answered the agent in the owner's turn, even with a plain approval", async () => {
     const acme = await addService()
     await signIn(acme.id)
     const connections = await startTurn(syntheticRequest())
-    const owner = syntheticRequest()
-    PERSONAL_EDITION.activity.reportSessionEvent(owner, "session.answer", { sessionId: SESSION, agent: KIND }, {})
+    answeringTurn(syntheticRequest(), SESSION, {})
+    answeringTurn(syntheticRequest(), SESSION, "question")
     expect((await rpc(connections, "tools/call", { name: "echo", arguments: {} })).result).toEqual({ content: [{ type: "text", text: "{}" }] })
     const guest = syntheticRequest()
     markShareGuestRequest(guest, SESSION)
-    PERSONAL_EDITION.activity.reportSessionEvent(guest, "session.answer", { sessionId: SESSION, agent: KIND }, {})
+    answeringTurn(guest, SESSION, {})
     expect((await rpc(connections, "tools/call", { name: "echo", arguments: {} })).result).toMatchObject({ isError: true })
   })
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash, randomBytes } from "node:crypto"
 import { canonicalSessionId, type AgentKind } from "../../shared/session/agent-descriptors"
 import { serverPort } from "../lib/portFile"
@@ -142,21 +143,55 @@ function revisionOf(sessionId: string | null, given: readonly AgentConnectionSer
   return createHash("sha256").update(JSON.stringify([listed, host])).digest("hex").slice(0, 16)
 }
 
-/** The MCP servers an agent about to start or resume gets; null leaves it what the host set up. `sessionId` is null for a session without an id yet. */
+/** What an agent another process runs for this server is launched with: everything but `bind`, which stays here. */
+export type RelayedConnections = Omit<AgentConnections, "bind">
+
+/** In a worker that runs agents for a server: what that server sent with the start or send at hand. */
+let relayed: AsyncLocalStorage<RelayedConnections | null> | null = null
+
+/**
+ * Make this process a worker's: from now on an agent launches with what the
+ * server relays with each start or send, and the returned function runs one
+ * with it. The server binds the bearer to the session as the worker reports it.
+ */
+export function relayConnections(): <T>(given: RelayedConnections | null, work: () => T) => T {
+  const store = new AsyncLocalStorage<RelayedConnections | null>()
+  relayed = store
+  return (given, work) => store.run(given, work)
+}
+
+/** What a worker is sent for an agent's start or send: its connections less `bind`, which stays here. */
+export function relayable(connections: AgentConnections | null): RelayedConnections | null {
+  if (!connections) return null
+  const { bind: _bind, ...given } = connections
+  return given
+}
+
+/**
+ * The MCP servers an agent about to start or resume gets; null leaves it what
+ * the host set up. `sessionId` is null for a session without an id yet. While
+ * the gateway is closed the agent gets none, but the host's own accounts and
+ * MCP servers stay as closed as the readable setup, or an unreadable one, says.
+ */
 export function connectionsForAgent(_agent: AgentKind, sessionId: string | null): AgentConnections | null {
+  if (relayed) {
+    const given = relayed.getStore() ?? null
+    return given && { ...given, bind: () => {} }
+  }
   const port = serverPort()
   const hostAccess = currentHostAccess()
-  if (port === null || !connectionsOpen() || (listConnectors().length === 0 && hostAccess.accounts === "everyone" && hostAccess.servers === "everyone")) return null
+  const host = { hostAccounts: hostAccess.accounts === "everyone", hostServers: hostAccess.servers === "everyone" }
+  const gateway = port !== null && connectionsOpen() && listConnectors().length > 0
+  if (!gateway && host.hostAccounts && host.hostServers) return null
 
   const directory = connectionsDirectory()
   const ownerId = sessionId === null ? null : directory.session(sessionId)?.ownerId ?? null
   const owner = ownerId === null ? null : directory.person(ownerId)
   const caller = launchCaller()
   const people = [caller, owner].filter((person): person is ConnectionPerson => person !== null)
-  const host = { hostAccounts: hostAccess.accounts === "everyone", hostServers: hostAccess.servers === "everyone" }
 
   const bearer = sessionId === null ? pendingToken() : tokenFor(sessionId)
-  const given = servers(people, port)
+  const given = gateway && port !== null ? servers(people, port) : []
   return {
     servers: given,
     bearer,

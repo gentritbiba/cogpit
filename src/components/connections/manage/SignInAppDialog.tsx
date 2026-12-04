@@ -5,8 +5,10 @@ import { Input } from "@/components/ui/input"
 import type { ConnectorPreset, ProviderId, SignInApp } from "../../../../shared/contracts/connections"
 import { DialogForm, ScrollingDialog } from "@/components/shared/DialogForm"
 import { useJsonMutation } from "@/hooks/useJsonMutation"
+import { pinActiveDevice } from "@/lib/device"
 import { saveSignInApp } from "../api"
 import { announceConnectionsChanged } from "../changes"
+import { SWITCHED } from "../signIn"
 import { PROVIDER_LABEL, providerScopes } from "./labels"
 import { GoogleSteps, SlackSteps } from "./SetupSteps"
 
@@ -26,6 +28,8 @@ interface SignInAppDialogProps {
   apps: readonly SignInApp[]
   presets: readonly ConnectorPreset[]
   callbackUrl: string | null
+  /** The server's connections are shared among people, as one organisation's whose accounts Google can keep to itself. */
+  shared: boolean
   /** After the dialog closed on the app it kept, by id. */
   onSaved?: (appId: string) => void
 }
@@ -54,25 +58,28 @@ function freeAppId(provider: ProviderId, apps: readonly SignInApp[]): string {
 
 type SignInAppFormProps = Omit<SignInAppDialogProps, "open" | "onOpenChange" | "onSaved"> & { onSaved: (appId: string) => void }
 
-function SignInAppForm({ setup: { provider, app, additional }, apps, presets, callbackUrl, onSaved }: SignInAppFormProps) {
+function SignInAppForm({ setup: { provider, app, additional }, apps, presets, callbackUrl, shared, onSaved }: SignInAppFormProps) {
   const id = useId()
   const providerName = PROVIDER_LABEL[provider]
   const [label, setLabel] = useState(app?.label ?? (additional ? "" : providerName))
   const [clientId, setClientId] = useState(app?.clientId ?? "")
   const [clientSecret, setClientSecret] = useState("")
-  const { busy, error, run } = useJsonMutation()
+  // Mounted per open: the secret goes only to the machine and account the form was opened on.
+  const [pin] = useState(pinActiveDevice)
+  const { busy, error, setError, run } = useJsonMutation()
 
   const named = additional || app !== null
   const incomplete = !label.trim() || !clientId.trim() || (!app?.hasSecret && !clientSecret.trim())
 
   async function submit() {
+    if (!pin.current()) return setError(SWITCHED)
     const appId = app?.id ?? freeAppId(provider, apps)
     const saved = await run(() => saveSignInApp(appId, {
       provider,
       label: label.trim(),
       clientId: clientId.trim(),
       ...(clientSecret.trim() && { clientSecret: clientSecret.trim() }),
-    }))
+    }, pin))
     if (saved === null) return
     toast.success(`${label.trim()} sign-in is ready`)
     announceConnectionsChanged()
@@ -90,7 +97,7 @@ function SignInAppForm({ setup: { provider, app, additional }, apps, presets, ca
       onSubmit={submit}
     >
       {provider === "google"
-        ? <GoogleSteps callbackUrl={callbackUrl} external={additional} />
+        ? <GoogleSteps callbackUrl={callbackUrl} external={additional || !shared} />
         : <SlackSteps callbackUrl={callbackUrl} scopes={providerScopes(presets, provider)} />}
 
       <FieldGroup className="gap-4">

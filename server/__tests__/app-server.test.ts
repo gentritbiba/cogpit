@@ -78,6 +78,21 @@ describe.each(shellCases)("%s shell", (_name, factory) => {
 
     await close(httpServer)
   })
+
+  it("opens connections in its data folder, or the dev shell's own outside the checkout, and lets the folder go again", async () => {
+    await writeFile(join(userDataDir, "config.local.json"), JSON.stringify({ claudeDir: fixtureRoot }))
+    const { httpServer } = await factory(staticDir, userDataDir)
+    const baseUrl = await listen(httpServer)
+    const kept = join(factory === createDevAppServer ? join(fixtureRoot, "dev-connections") : userDataDir, "connections")
+
+    const connections = await fetch(`${baseUrl}/api/connections`)
+    expect(connections.status).toBe(200)
+    await expect(connections.json()).resolves.toMatchObject({ connections: [] })
+    expect(existsSync(join(kept, "vault", "key"))).toBe(true)
+
+    await close(httpServer)
+    await vi.waitFor(() => expect(existsSync(join(kept, "connections-owner.json"))).toBe(false))
+  })
 })
 
 describe.each(adapterCases)("%s app-server adapter", (_name, expectedMode, factory) => {
@@ -90,6 +105,7 @@ describe.each(adapterCases)("%s app-server adapter", (_name, expectedMode, facto
     await expect(helloResponse.json()).resolves.toMatchObject({
       app: "cogpit",
       mode: expectedMode,
+      connectionsApi: 1,
     })
 
     const fallbackResponse = await fetch(`${baseUrl}/deep/client/route`)
@@ -160,6 +176,87 @@ describe.each(adapterCases)("%s app-server adapter", (_name, expectedMode, facto
     })
 
     await Promise.all([close(httpServer), close(upstream)])
+  })
+})
+
+/** GET `path` exactly as written, which fetch would normalize first. */
+function rawGet(baseUrl: string, path: string): Promise<{ status: number; body: string }> {
+  const { hostname, port } = new URL(baseUrl)
+  return new Promise((resolve, reject) => {
+    const req = request({ host: hostname, port, path }, (res) => {
+      let body = ""
+      res.setEncoding("utf8")
+      res.on("data", (chunk: string) => { body += chunk })
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }))
+    })
+    req.on("error", reject)
+    req.end()
+  })
+}
+
+describe("the dev shell over its own checkout", () => {
+  it("serves nothing connections keep, there or anywhere else, to anyone", async () => {
+    // As `bun run dev` runs it: the checkout is both what Vite serves and the data root.
+    const checkout = userDataDir
+    await writeFile(join(checkout, "index.html"), "<main>checkout</main>")
+    await writeFile(join(checkout, "config.local.json"), JSON.stringify({ claudeDir: fixtureRoot }))
+    // What an earlier dev shell left in the checkout.
+    await mkdir(join(checkout, "connections", "vault"), { recursive: true })
+    await writeFile(join(checkout, "connections", "vault", "key"), "LEFTOVER-KEY")
+    await writeFile(join(checkout, "connections", "vault", "credentials.json"), "LEFTOVER-CREDENTIALS")
+    await writeFile(join(checkout, "connections", "connections.json"), "LEFTOVER-STORE")
+    const { httpServer } = await createDevAppServer(checkout, checkout)
+    const baseUrl = await listen(httpServer)
+
+    const kept = join(fixtureRoot, "dev-connections", "connections")
+    expect(existsSync(join(kept, "vault", "key"))).toBe(true)
+    const paths = [
+      "/connections/vault/key",
+      "/connections/vault/credentials.json",
+      "/connections/connections.json",
+      "/Connections/Vault/key",
+      "/%63onnections/vault/key",
+      "/connections/vault/key?raw",
+      "/connections/vault/key?import",
+      `/@fs${checkout}/connections/vault/key`,
+      `/@fs${kept}/vault/key`,
+    ]
+    for (const path of paths) {
+      const response = await fetch(`${baseUrl}${path}`)
+      expect([path, response.status, await response.text()]).toEqual([path, 404, "Not found"])
+    }
+    // Spelled as a client may send them, which name the same file once resolved.
+    for (const path of ["/connections//vault/key", "//connections/vault/key", "/connections/./vault/key", "/x/../connections/vault/key", "/connections/vault//key"]) {
+      const answer = await rawGet(baseUrl, path)
+      expect([path, answer.status === 403 || answer.status === 404, answer.body.includes("LEFTOVER")]).toEqual([path, true, false])
+    }
+    expect((await fetch(`${baseUrl}/index.html`)).status).toBe(200)
+
+    await close(httpServer)
+    expect(await readFile(join(checkout, "connections", "vault", "key"), "utf8")).toBe("LEFTOVER-KEY")
+  })
+})
+
+describe("Vite's file boundary in the dev shell", () => {
+  it("refuses what connections keep, besides Vite's own refusals, and serves the rest", async () => {
+    const { resolveConfig, isFileLoadingAllowed } = await import("vite")
+    const { sessionApiPlugin } = await import("../api-plugin")
+    const checkout = fixtureRoot
+    const config = await resolveConfig({ configFile: false, root: checkout, logLevel: "silent", plugins: [sessionApiPlugin()] }, "serve")
+    for (const file of ["connections/vault/key", "connections/vault/credentials.json", "connections/connections.json", "connections/connection-sessions.json", ".env"]) {
+      expect([file, isFileLoadingAllowed(config, join(checkout, file))]).toEqual([file, false])
+    }
+    expect(isFileLoadingAllowed(config, join(checkout, "src", "main.tsx"))).toBe(true)
+  })
+})
+
+describe("the dev shell's connections folder", () => {
+  it("is one per checkout under ~/.cogpit/dev, outside the checkout", async () => {
+    const { devConnectionsRoot } = await import("../api-plugin")
+    const root = devConnectionsRoot("/work/cogpit", "/home/me")
+    expect(root.startsWith(join("/home/me", ".cogpit", "dev", "cogpit-"))).toBe(true)
+    expect(root.startsWith("/work/cogpit")).toBe(false)
+    expect(devConnectionsRoot("/other/cogpit", "/home/me")).not.toBe(root)
   })
 })
 

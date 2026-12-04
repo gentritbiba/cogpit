@@ -44,7 +44,7 @@ export function ConnectProgress({ connect, className }: { connect: Connect; clas
       {error && <FieldError className={className}>{error}</FieldError>}
       {target.auth === "key" && (
         <KeyDialog
-          target={{ name: target.name, keyHelp: target.keyHelp, save: (key) => saveKey(target.id, key) }}
+          target={{ name: target.name, keyHelp: target.keyHelp, save: (key, pin) => saveKey(target.id, key, pin) }}
           open={enteringKey}
           onOpenChange={setEnteringKey}
         />

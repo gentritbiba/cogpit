@@ -38,6 +38,8 @@ export function AdminConnections({ mine }: { mine: JsonResource<MyConnectionsRes
 
   // Where every connection is the caller's own, Accounts offers the services not added yet too.
   const direct = mine.data !== null && addsDirectly(mine.data)
+  // Unknown counts as not shared: Google's advice for that suits every kind of account.
+  const shared = mine.data?.shared ?? false
   const add = (start: AddStart) => setAdding({ open: true, start })
   const setUp = (of: SignInAppSetup) => setSetup({ open: true, of })
   const setUpProvider = (provider: ProviderId) => setUp({
@@ -58,7 +60,7 @@ export function AdminConnections({ mine }: { mine: JsonResource<MyConnectionsRes
             mine={mine}
             more={direct ? (
               <AdminStatus admin={admin}>
-                {(data) => <ServicesToConnect setup={data} connections={mine.data?.connections ?? []} />}
+                {(data) => <ServicesToConnect setup={{ ...data, shared }} connections={mine.data?.connections ?? []} />}
               </AdminStatus>
             ) : undefined}
             manage={{
@@ -104,6 +106,7 @@ export function AdminConnections({ mine }: { mine: JsonResource<MyConnectionsRes
             apps={admin.data.apps}
             presets={admin.data.presets}
             callbackUrl={admin.data.callbackUrl}
+            shared={shared}
           />
         </>
       )}

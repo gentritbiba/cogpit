@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { IncomingMessage } from "node:http"
-import { isRecord } from "../../shared/objects"
 import { canonicalSessionId } from "../../shared/session/agent-descriptors"
 import type { AgentRuntime, SendOutcome } from "../agents/runtimeTypes"
 import { connectionsDirectory, type ConnectionPerson } from "./directory"
@@ -152,17 +151,31 @@ export async function handingTurn<T>(
   }
 }
 
-/** Whether a reported event put its caller's words before the agent: an answer, or feedback on a plan. */
-function saysSomething(action: string, data: unknown): boolean {
-  if (action === "session.answer") return true
-  return action === "session.permission" && isRecord(data) && typeof data.feedback === "string" && data.feedback !== ""
-}
+/** An answer to the agent's question, or a decision on its request for a tool or a plan, with any feedback written into it. */
+export type TurnAnswer = "question" | { readonly feedback?: unknown }
 
-/** An event reported about a session: its caller joins the running turn when their words reached it this way, such as the answer to its question. */
-export function joiningTurn(req: IncomingMessage, action: string, session: { sessionId: string } | null, data: unknown): void {
-  if (!session || !saysSomething(action, data)) return
-  const key = keyOf(session.sessionId)
-  turns.set(key, joined(turns.get(key) ?? NOBODY, callerOf(req)))
+/**
+ * The caller answers the session's running turn. Called once the request they
+ * answer is known to wait for them, and before the answer reaches the agent,
+ * which may act on it at once. Answering a question joins them to the turn,
+ * and so does any decision someone without an account makes: a guest who
+ * approves a tool steers the work. A person's decision joins them only with
+ * feedback, words of theirs the agent reads. Call what this returns when the
+ * agent refused the answer after all: nothing then changes.
+ */
+export function answeringTurn(req: IncomingMessage, sessionId: string, answer: TurnAnswer): () => void {
+  const key = keyOf(sessionId)
+  const caller = callerOf(req)
+  const feedback = answer !== "question" && typeof answer.feedback === "string" && answer.feedback !== ""
+  if (answer !== "question" && caller !== null && !feedback) return () => {}
+  const before = turns.get(key)
+  const during = joined(before ?? NOBODY, caller)
+  turns.set(key, during)
+  return () => {
+    if (turns.get(key) !== during) return
+    if (before) turns.set(key, before)
+    else turns.delete(key)
+  }
 }
 
 export type Actors =

@@ -31,6 +31,7 @@ export function PresetConnectProgress({ connect, className }: { connect: PresetC
           apps={setup.apps}
           presets={setup.presets}
           callbackUrl={setup.callbackUrl}
+          shared={setup.shared}
           onSaved={(appId) => void connect.addAndSignIn(appId)}
         />
       )}

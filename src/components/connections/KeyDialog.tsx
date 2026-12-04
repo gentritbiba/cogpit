@@ -7,14 +7,16 @@ import { DialogForm, ScrollingDialog } from "@/components/shared/DialogForm"
 import { useJsonMutation } from "@/hooks/useJsonMutation"
 import type { JsonResult } from "@/lib/jsonRequest"
 import type { ConnectionStatus, MyConnection } from "../../../shared/contracts/connections"
+import { pinActiveDevice, type DevicePin } from "@/lib/device"
 import { announceConnectionsChanged } from "./changes"
 import { connectedNotice } from "./model"
+import { SWITCHED } from "./signIn"
 
 interface KeyTarget {
   name: string
   keyHelp: MyConnection["keyHelp"]
-  /** Keeps the key: on the connection, or on one added for it first. */
-  save: (key: string) => Promise<JsonResult<ConnectionStatus>>
+  /** Keeps the key, on the machine `pin` names: on the connection, or on one added for it first. */
+  save: (key: string, pin: DevicePin) => Promise<JsonResult<ConnectionStatus>>
 }
 
 interface KeyDialogProps {
@@ -31,13 +33,16 @@ export function KeyDialog({ target, open, onOpenChange }: KeyDialogProps) {
   )
 }
 
+/** Mounted per open, so the key goes only to the machine and account it was opened on. */
 function KeyForm({ target, onSaved }: { target: KeyTarget; onSaved: () => void }) {
   const id = useId()
+  const [pin] = useState(pinActiveDevice)
   const [key, setKey] = useState("")
-  const { busy, error, run } = useJsonMutation()
+  const { busy, error, setError, run } = useJsonMutation()
 
   async function submit() {
-    const status = await run(() => target.save(key.trim()))
+    if (!pin.current()) return setError(SWITCHED)
+    const status = await run(() => target.save(key.trim(), pin))
     if (!status) return
     toast.success(connectedNotice(target.name, status))
     announceConnectionsChanged()

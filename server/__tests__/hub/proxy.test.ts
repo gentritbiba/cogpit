@@ -22,6 +22,7 @@ import { catalogVersion, markCatalogChanged } from "../../sessionCatalog"
 import { handleSessionListEvents } from "../../sessionList/events"
 import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
+import { EXPECTED_DEVICE_REVISION_HEADER } from "../../../shared/contracts/hub"
 import type { SessionPrincipal } from "../../sessionConstants"
 
 // TLS devices must route through node:https. A real https upstream would need
@@ -423,6 +424,31 @@ describe("createHubProxyHandler — routing guards", () => {
     const res = await fetch(base(hub.port, device.id, `/hub/${device.id}/api/x`))
     expect(res.status).toBe(404)
     expect(await res.json()).toMatchObject({ code: "BAD_HUB_PATH" })
+  })
+
+  it("refuses a request that expected another revision of the device before forwarding any of it", async () => {
+    const target = track(await makeTarget((_req, res, r) => res.end(r.body)))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub())
+    const send = (revision: number) => fetch(base(hub.port, device.id, "/api/connections/x/key"), {
+      method: "POST",
+      headers: { "x-cogpit-client": "1", [EXPECTED_DEVICE_REVISION_HEADER]: String(revision) },
+      body: "secret",
+    })
+    const seen = device.connectionRevision ?? 0
+
+    const stale = await send(seen + 1)
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ code: "DEVICE_CHANGED" })
+    expect(target.requests).toHaveLength(0)
+
+    const current = await send(seen)
+    expect(await current.text()).toBe("secret")
+    expect(target.requests.at(-1)!.headers[EXPECTED_DEVICE_REVISION_HEADER]).toBeUndefined()
+
+    await updateDevice(device.id, { password: "another-secret-123" })
+    expect((await send(seen)).status).toBe(409)
+    expect(target.requests).toHaveLength(1)
   })
 
   it("rejects a non-GET/HEAD request without X-Cogpit-Client (403, no proxy, no mint)", async () => {

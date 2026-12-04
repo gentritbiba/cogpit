@@ -5,6 +5,7 @@ import { sendJson, type Middleware, type UseFn } from "../http"
 import { ErrorCodes, RouteError } from "../lib/routeError"
 import { answeringRefusals, invalidRequest, pathSegments, readObjectBody } from "../lib/routeRequests"
 import { hasTrustedMutationSource } from "../security"
+import { EXPECTED_ACCOUNT_HEADER } from "../../shared/contracts/identity"
 import { accessAtLeast } from "../../shared/contracts/sessionAccess"
 import type {
   AdminConnector,
@@ -23,6 +24,7 @@ import { accessLevelOf, authorizeSession, markDecided } from "../edition"
 import { isReadOnly } from "../connections/calls"
 import { sendCallbackPage, sendNoticePage } from "../connections/callbackPage"
 import { newConnector, patchedConnector, readHostAccess } from "../connections/definitions"
+import { connectionsClosedMessage } from "../connections/lifecycle"
 import { connectionsDirectory, type ConnectionEventData, type ConnectionPerson } from "../connections/directory"
 import { handleGatewayRequest } from "../connections/gateway"
 import { presetById, PRESETS } from "../connections/presets"
@@ -63,10 +65,18 @@ import { VaultError, type CredentialOwner, type VaultErrorCode } from "../connec
  * they may do, the running edition's connections directory says.
  */
 
-/** Whom the request acts for: core's sign-in, or the edition's, admitted nobody else to these routes. */
+/**
+ * Whom the request acts for: core's sign-in, or the edition's, admitted nobody
+ * else to these routes. A form that names the account it was opened as gets
+ * nothing done for another one.
+ */
 function callerOf(req: IncomingMessage): ConnectionPerson {
   const caller = connectionsDirectory().caller(req)
   if (!caller) throw new RouteError(401, ErrorCodes.UNAUTHORIZED, "Authentication required")
+  const expected = req.headers[EXPECTED_ACCOUNT_HEADER]
+  if (typeof expected === "string" && expected !== caller.userId) {
+    throw new RouteError(409, "ACCOUNT_CHANGED", "This browser is signed in as someone else since you opened this, so nothing was saved. Try again.")
+  }
   return caller
 }
 
@@ -144,11 +154,10 @@ function managed(req: IncomingMessage, id: string): { connector: Connector; call
   return { connector, caller, owner: ownerFor(connector, caller.userId) }
 }
 
-/** `req` is the browser's, whose address a sign-in may come back to. */
-async function startSignIn(req: IncomingMessage, connector: Connector, owner: CredentialOwner, startedBy: string): Promise<SignInStart> {
+/** `redirectUri` is where the provider sends the browser back to; null while there is nowhere. */
+async function startSignIn(redirectUri: string | null, connector: Connector, owner: CredentialOwner, startedBy: string): Promise<SignInStart> {
   const problem = setupProblem(connector)
   if (problem !== null) throw new RouteError(409, "NOT_READY", `${problem}.`)
-  const redirectUri = callbackUrl(req)
   if (redirectUri === null) throw new RouteError(409, "NO_PUBLIC_URL", "This server has no public address yet, so nobody can sign in to other services. An admin sets COGPIT_PUBLIC_URL.")
   const { url, state, expiresAt } = await asking(() => currentVault().beginSignIn({ connector: vaultConnector(connector), owner, redirectUri }))
   recordAttempt(state, { connectorId: connector.id, userId: startedBy, expiresAt })
@@ -177,7 +186,8 @@ async function connected(req: IncomingMessage, connector: Connector, owner: Cred
 async function postSignIn(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
   const { connector, owner, caller } = managed(req, id)
   if (connector.auth.type !== "oauth") throw invalidRequest("This connection takes a key")
-  sendJson(res, 200, await startSignIn(req, connector, owner, caller.userId))
+  // The caller signed in here, so the address their browser reached may take the sign-in back.
+  sendJson(res, 200, await startSignIn(callbackUrl(req), connector, owner, caller.userId))
 }
 
 function postCancelSignIn(req: IncomingMessage, res: ServerResponse, id: string): void {
@@ -417,14 +427,14 @@ async function putHostAccess(req: IncomingMessage, res: ServerResponse): Promise
 // ── Providers and agents ─────────────────────────────────────────────
 
 /** GET /start/:token — a sign-in link from a card, which needs no sign-in here to open. */
-async function followStartLink(req: IncomingMessage, res: ServerResponse, token: string): Promise<void> {
+async function followStartLink(res: ServerResponse, token: string): Promise<void> {
   const link = startLink(token)
   const connector = link && connectorById(link.connectorId)
   if (!link || !connector || connector.kind !== "personal" || !connectionsDirectory().person(link.userId) || !mayUse(connector, link.userId)) {
     return sendNoticePage(res, 410, "This link has run out", "Open Connections in Cogpit and connect from there.")
   }
   try {
-    const { url } = await startSignIn(req, connector, { type: "user", userId: link.userId }, link.userId)
+    const { url } = await startSignIn(link.redirectUri, connector, { type: "user", userId: link.userId }, link.userId)
     res.writeHead(302, { Location: url, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" })
     res.end()
   } catch (error) {
@@ -510,7 +520,7 @@ function routeFor(method: string | undefined, segments: string[]): Route | null 
     case "mcp":
       return rest.length === 1 ? (req, res) => handleGatewayRequest(req, res, rest[0]!) : null
     case "start":
-      return rest.length === 1 && method === "GET" ? (req, res) => followStartLink(req, res, rest[0]!) : null
+      return rest.length === 1 && method === "GET" ? (_req, res) => followStartLink(res, rest[0]!) : null
     case "callback":
       if (rest.length > 0) return null
       if (method === "GET") return (_req, res) => sendCallbackPage(res)
@@ -532,15 +542,13 @@ function routeFor(method: string | undefined, segments: string[]): Route | null 
   }
 }
 
-/** What every route answers while connections could not open at boot, which the log explains. */
-const UNAVAILABLE = new RouteError(503, "CONNECTIONS_UNAVAILABLE", "Connections could not open. Your sign-ins are kept; see the log.")
-
 /** Everything below the mount, for core's `/api/connections` and any other path an edition serves it at. */
 export const connectionRoutes: Middleware = answeringRefusals(async (req, res, next) => {
   const segments = pathSegments(req.url)
   const route = segments && routeFor(req.method, segments)
   if (!route) return next()
-  if (!connectionsOpen()) throw UNAVAILABLE
+  // Closed at boot, which the log explains: every route says why.
+  if (!connectionsOpen()) throw new RouteError(503, "CONNECTIONS_UNAVAILABLE", connectionsClosedMessage())
   await route(req, res)
 })
 

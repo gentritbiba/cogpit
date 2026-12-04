@@ -41,12 +41,14 @@ export function readDescription(value: unknown): string {
   return value === undefined ? "" : text(value, "The description", MAX_TEXT)
 }
 
-export function readAudience(value: unknown): ConnectorAudience {
+/** `kept`: who the connector was for already, kept as they are, a disabled account included; anyone added must be someone who may use it now. */
+export function readAudience(value: unknown, kept: readonly string[] = []): ConnectorAudience {
   const { shared } = connectionsDirectory()
   if ((isRecord(value) && value.everyone === true) || (!shared && value === undefined)) return { everyone: true }
   if (!shared) throw invalidRequest("Connections here are for everyone who uses this computer")
   if (!isRecord(value) || value.everyone !== false || !Array.isArray(value.userIds)) throw invalidRequest("Choose who can use it")
-  const userIds = [...new Set(value.userIds.filter((id): id is string => typeof id === "string" && connectionsDirectory().person(id) !== null))]
+  const known = (id: string) => kept.includes(id) || connectionsDirectory().person(id) !== null
+  const userIds = [...new Set(value.userIds.filter((id): id is string => typeof id === "string" && known(id)))]
   if (userIds.length === 0) throw invalidRequest("Choose at least one person")
   return { everyone: false, userIds }
 }
@@ -152,7 +154,7 @@ export function patchedConnector(connector: Connector, patch: Record<string, unk
   const next = { ...connector }
   if (patch.name !== undefined) next.name = readName(patch.name)
   if (patch.description !== undefined) next.description = readDescription(patch.description)
-  if (patch.audience !== undefined) next.audience = readAudience(patch.audience)
+  if (patch.audience !== undefined) next.audience = readAudience(patch.audience, connector.audience.everyone ? [] : connector.audience.userIds)
   if (patch.tools !== undefined) next.tools = readTools(patch.tools)
   if (patch.enabled !== undefined) {
     if (typeof patch.enabled !== "boolean") throw invalidRequest("enabled must be true or false")

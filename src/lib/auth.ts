@@ -1,11 +1,11 @@
 // ── Network auth utilities ──────────────────────────────────────────────
 
-import { withBase } from "./device"
+import { LOCAL_DEVICE_ID, withBase, type DevicePin } from "./device"
 import { announceGate } from "./gateEvents"
 import { announceRefusal } from "./sessionAccessEvents"
 import { knownSignIn, rememberSignIn } from "./serverSignIn"
-import { MINT_FAILURE_CODES } from "../../shared/contracts/hub"
-import { isCogpitEdition, type CogpitEdition, type SignInMode } from "../../shared/contracts/identity"
+import { EXPECTED_DEVICE_REVISION_HEADER, MINT_FAILURE_CODES } from "../../shared/contracts/hub"
+import { EXPECTED_ACCOUNT_HEADER, isCogpitEdition, type CogpitEdition, type SignInMode } from "../../shared/contracts/identity"
 
 const LEGACY_TOKEN_KEY = "cogpit-network-token"
 const LOCAL_HOSTNAMES = new Set([
@@ -144,6 +144,12 @@ const DEVICE_BANNER_ERRORS: ReadonlySet<string> = new Set(MINT_FAILURE_CODES)
 export interface AuthFetchInit extends RequestInit {
   /** Sent without the user asking, such as a hover prefetch. */
   background?: boolean
+  /**
+   * The machine a flow is pinned to: an `/api` path goes there instead of to the
+   * one active when it is sent, and the hub refuses it once that machine's
+   * connection has changed since the pin.
+   */
+  pin?: DevicePin
 }
 
 /** The rejection of a request the server answered with "sign in first". */
@@ -188,14 +194,17 @@ function requestWithAuth(
   init: AuthFetchInit | undefined,
   applyBase: boolean,
 ): Promise<Response> {
+  const { background = false, pin, ...requestInit } = init ?? {}
   if (applyBase && typeof input === "string" && input.startsWith("/api")) {
-    input = withBase(input)
+    input = withBase(input, pin?.deviceId)
   }
 
-  const { background = false, ...requestInit } = init ?? {}
   const headers = new Headers(requestInit.headers)
   headers.delete("Authorization")
   headers.set("X-Cogpit-Client", "1")
+  if (pin && pin.deviceId !== LOCAL_DEVICE_ID) headers.set(EXPECTED_DEVICE_REVISION_HEADER, String(pin.revision))
+  // Through the hub the device answers as the hub's own account there; here the session cookie decides, which another tab may change.
+  if (pin && pin.deviceId === LOCAL_DEVICE_ID && pin.account !== null) headers.set(EXPECTED_ACCOUNT_HEADER, pin.account)
 
   return fetch(input, { ...requestInit, headers, credentials: "same-origin" }).then((res) => {
     announceRefusal(res, background)
@@ -240,7 +249,7 @@ export function authFetch(input: RequestInfo | URL, init?: AuthFetchInit): Promi
 }
 
 /** POST (or PUT via `init.method`) a JSON body through {@link authFetch}. */
-export function jsonFetch(input: string, body: unknown, init: RequestInit = {}): Promise<Response> {
+export function jsonFetch(input: string, body: unknown, init: AuthFetchInit = {}): Promise<Response> {
   return authFetch(input, {
     method: "POST",
     ...init,

@@ -40,6 +40,8 @@ export interface SnapshotWriter {
   loadedHash(): string | null
   /** When memory got ahead of a file that could not be written, until a write lands; null while none fails. */
   failingSince(): number | null
+  /** Once any write under way settled, point at no file: nothing is written after, a pending retry included. */
+  detach(): Promise<void>
   reset(): void
 }
 
@@ -169,6 +171,7 @@ export function createSnapshotWriter(
     onCommit: (listener) => commits.add(listener),
     loadedHash: () => held,
     failingSince: () => failingSince,
+    detach: () => queue.run(async () => attach(null)),
     reset() {
       queue.reset()
       attach(null)

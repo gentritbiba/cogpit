@@ -33,6 +33,20 @@ export interface ConnectionStatus {
   problem: string | null
 }
 
+/**
+ * The Connections API under `/api/connections`, as `GET /api/hello` reports it
+ * (`connectionsApi`). A server without it predates Connections in core.
+ */
+export const CONNECTIONS_API = 1
+
+/**
+ * Where a card's sign-in link starts: `<public address>/api/connections/start/<token>`,
+ * whose sign-in comes back to that address; or root-relative, on a server that
+ * has none, whose sign-in comes back to `http://<CARD_CALLBACK_HOST>:<its port>`.
+ */
+export const CONNECTION_START_PATH = "/api/connections/start"
+export const CARD_CALLBACK_HOST = "127.0.0.1"
+
 // ── What a member sees ─────────────────────────────────────────────
 
 export interface MyConnection {

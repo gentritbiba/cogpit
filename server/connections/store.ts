@@ -61,6 +61,12 @@ interface SessionChoices {
 
 // Unchanged from before connections existed, until an admin says otherwise.
 const OPEN_HOST: HostAccess = { accounts: "everyone", servers: "everyone" }
+/**
+ * While this server cannot read what an admin allowed of the host's own
+ * accounts and MCP servers, agents keep neither: a file it cannot read, or one
+ * another server keeps and may change at any time, never opens what it closed.
+ */
+const CLOSED_HOST: HostAccess = { accounts: "nobody", servers: "nobody" }
 
 const connectors = new Map<string, Connector>()
 const choices = new Map<string, SessionChoices>()
@@ -84,10 +90,18 @@ export const connectionStoreWrites: readonly Pick<WrittenStore, "name" | "failin
   { name: SESSIONS_FILE_NAME, failingSince: sessionsWriter.failingSince },
 ]
 
-/** A missing file is an empty store; one that cannot be read stops boot. */
+/**
+ * A missing file is an empty store. One that cannot be read throws, keeping
+ * whatever the store could read; without `connections.json`, the host's own
+ * accounts and MCP servers stay closed to agents.
+ */
 export async function initConnectionStore(dir: string): Promise<void> {
   await writer.run(async () => {
-    const { value, ...file } = await loadOwnerOnlyStore(dir, FILE_NAME, (raw) => raw === null ? null : fileSchema.parse(parseStoreJson(raw)))
+    const { value, ...file } = await loadOwnerOnlyStore(dir, FILE_NAME, (raw) => raw === null ? null : fileSchema.parse(parseStoreJson(raw))).catch((error: unknown) => {
+      connectors.clear()
+      hostAccess = CLOSED_HOST
+      throw error
+    })
     replaceAll(connectors, new Map((value?.connectors ?? []).map((connector) => [connector.id, connector])))
     hostAccess = value?.hostAccess ?? OPEN_HOST
     onDisk = value !== null
@@ -104,14 +118,24 @@ export async function flushConnectionStore(): Promise<void> {
   await Promise.all([writer.flush(), sessionsWriter.flush()])
 }
 
+/** Agents keep none of the host's own accounts and MCP servers, as nothing here can tell what was allowed. */
+export function closeHostToAgents(): void {
+  hostAccess = CLOSED_HOST
+}
+
+/** Keep what was read, and write nothing more to the files: no pending retry either. */
+export async function detachConnectionStore(): Promise<void> {
+  await Promise.all([writer.detach(), sessionsWriter.detach()])
+}
+
 /** Forget what was loaded and write nothing more, to the files or anywhere else. */
 export function closeConnectionStore(): void {
+  writer.reset()
+  sessionsWriter.reset()
   onDisk = false
   connectors.clear()
   choices.clear()
   hostAccess = OPEN_HOST
-  writer.reset()
-  sessionsWriter.reset()
 }
 
 /** False on a first run, and where the file is missing: an empty list then says nothing about what was set up. */

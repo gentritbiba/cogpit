@@ -12,7 +12,7 @@ interface SetupStepsProps {
 }
 
 interface GoogleStepsProps extends SetupStepsProps {
-  /** For accounts outside the company's own Google Workspace. */
+  /** For accounts outside one company's own Google Workspace, personal Google accounts among them. */
   external: boolean
 }
 

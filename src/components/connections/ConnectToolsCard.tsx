@@ -13,6 +13,7 @@ import { useEditionIdentity } from "@/edition/hooks"
 import type { AdminConnectionsResponse, ConnectorPreset, MyConnection } from "../../../shared/contracts/connections"
 import { ADMIN_CONNECTIONS_PATH } from "./api"
 import { useConnectionsResource, useMyConnections } from "./changes"
+import { useConnectionsApi } from "./connectionsApi"
 import { ConnectButton, ConnectProgress } from "./ConnectControls"
 import { ConnectionIcon } from "./ConnectionIcon"
 import { ConnectionStatusLine } from "./ConnectionStatusLine"
@@ -61,7 +62,8 @@ interface ConnectToolsCardProps {
 /** On the home: the accounts a person has still to connect, until they have or say not now. */
 export function ConnectToolsCard({ onOpenConnections }: ConnectToolsCardProps) {
   const identity = useEditionIdentity()
-  if (!canUseConnections(identity)) return null
+  const supported = useConnectionsApi()
+  if (!canUseConnections(identity) || supported !== true) return null
   // A personal server's owner has no account, and the choice is theirs alone.
   const id = identity.user?.id ?? "owner"
   return <UntilDismissed key={id} userId={id} onOpenConnections={onOpenConnections} />
@@ -87,13 +89,14 @@ type CardProps = ConnectToolsCardProps & { onDismiss: () => void }
 function ToolsToConnect(props: CardProps) {
   const mine = useMyConnections().data
   if (!mine) return null
-  if (addsDirectly(mine)) return <WithCommonServices connections={mine.connections} {...props} />
+  if (addsDirectly(mine)) return <WithCommonServices connections={mine.connections} shared={mine.shared} {...props} />
   return <ToolsCard connections={mine.connections} services={[]} setup={null} {...props} />
 }
 
 /** Mounted only where the caller adds services by connecting them, so only they read what there is to add. */
-function WithCommonServices({ connections, ...props }: CardProps & { connections: readonly MyConnection[] }) {
-  const setup = useConnectionsResource<AdminConnectionsResponse>(ADMIN_CONNECTIONS_PATH).data
+function WithCommonServices({ connections, shared, ...props }: CardProps & { connections: readonly MyConnection[]; shared: boolean }) {
+  const admin = useConnectionsResource<AdminConnectionsResponse>(ADMIN_CONNECTIONS_PATH).data
+  const setup = admin && { ...admin, shared }
   const common = setup?.presets.filter(({ id }) => COMMON_SERVICES.includes(id)) ?? []
   const services = setup ? servicesToAdd(common, [...setup.connectors, ...connections]) : []
   return <ToolsCard connections={connections} services={services} setup={setup} {...props} />

@@ -6,6 +6,13 @@ import { AgentRuntimeError, type AgentRuntime } from "../../agents/runtimeTypes"
 import type { CopilotPendingUserInput } from "../../agents/copilotTransport"
 import { descriptorFor, type AgentKind } from "../../../shared/session/agent-descriptors"
 import type { UseFn, Middleware } from "../../helpers"
+import type { IncomingMessage } from "node:http"
+import { __resetActorsForTest, actorsOf } from "../../connections/actors"
+import { installConnectionsDirectory } from "../../connections/directory"
+import { PERSONAL_CONNECTIONS } from "../../connections/personalDirectory"
+import { PERSONAL_EDITION } from "../../edition"
+import { syntheticRequest } from "../../lib/syntheticRequest"
+import { markShareGuestRequest } from "../../share/requestGuest"
 
 /**
  * `/api/user-questions` and `/api/ask-user-answer` over the runtime registry.
@@ -117,11 +124,12 @@ function makeReqRes(body: string, method = "POST") {
   return { req, res, next, simulate }
 }
 
-async function post(runtimes: QuestionRuntimes, body: unknown) {
+async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string) {
   const handler = buildHandler("/api/ask-user-answer", runtimes)
   const { req, res, next, simulate } = makeReqRes(
     typeof body === "string" ? body : JSON.stringify(body),
   )
+  if (guestOf) markShareGuestRequest(req as unknown as IncomingMessage, guestOf)
   handler(
     req as Parameters<Middleware>[0],
     res as unknown as Parameters<Middleware>[1],
@@ -354,5 +362,23 @@ describe("GET /api/user-questions", () => {
 
   it("returns an empty map when no session is blocked", async () => {
     expect((await invokeGet(registryOf({}))).body).toEqual({ bySession: {} })
+  })
+})
+
+describe("an answer that is not well formed", () => {
+  it("is refused before it counts its sender in the turn or reaches the agent", async () => {
+    installConnectionsDirectory(PERSONAL_CONNECTIONS)
+    try {
+      const starter = { start: async ({ onSessionId }: { onSessionId?: (id: string) => void }) => { onSessionId?.("session-abc"); return { sessionId: "session-abc", dirName: "-d" } } } as unknown as AgentRuntime
+      await PERSONAL_EDITION.turns.start(syntheticRequest(), 0, starter, { dirName: "-d", cwd: "/w", message: "Go" })
+      const runtime = fakeRuntime("claude", { answerQuestion: vi.fn(async () => ({ message: { message: "Blue" } })) })
+      const { res } = await post(registryOf({ claude: runtime }), { sessionId: "session-abc", toolUseId: "tu-1", answers: "Blue", commandId: 5 }, "session-abc")
+      expect([res._getStatus(), res._getData()]).toEqual([400, { error: "commandId must be a string" }])
+      expect(runtime.answerQuestion).not.toHaveBeenCalled()
+      expect(await actorsOf("session-abc")).toMatchObject({ who: "people" })
+    } finally {
+      __resetActorsForTest()
+      installConnectionsDirectory(null)
+    }
   })
 })

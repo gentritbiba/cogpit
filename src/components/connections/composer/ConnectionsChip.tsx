@@ -8,6 +8,7 @@ import { CHIP_LABEL, PickerChip, PickerPanel, PickerSectionLabel, pickerSideFor 
 import type { SessionConnection, SessionConnectionsResponse } from "../../../../shared/contracts/connections"
 import { sessionConnectionsPath } from "../api"
 import { useConnectionsResource } from "../changes"
+import { useConnectionsApi } from "../connectionsApi"
 import { hasExpired, needsSignIn, signsInTo } from "../model"
 import { canUseConnections } from "../registration"
 import { SessionConnectionRow } from "./SessionConnectionRow"
@@ -25,7 +26,8 @@ export interface ConnectionsChipProps {
 
 /** What the session's agent may reach, and turning it off for this session. */
 export function ConnectionsChip(props: ConnectionsChipProps) {
-  const offered = canUseConnections(useEditionIdentity()) && capabilitiesFor(props.agentKind).connections
+  const supported = useConnectionsApi()
+  const offered = canUseConnections(useEditionIdentity()) && capabilitiesFor(props.agentKind).connections && supported === true
   if (!offered) return null
   const path = sessionConnectionsPath(props.sessionId, props.agentKind)
   return <SessionConnections key={path} path={path} {...props} />

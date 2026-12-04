@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Mock } from "vitest"
 import type { Middleware, UseFn } from "../../helpers"
 import type { CopilotPendingExitPlan, CopilotExitPlanResponse } from "../../agents/copilotTransport"
@@ -35,6 +35,13 @@ import {
   registerPermissionRoutes,
   type PermissionRuntimes,
 } from "../../routes/permissions"
+import type { IncomingMessage } from "node:http"
+import { __resetActorsForTest, actorsOf } from "../../connections/actors"
+import { installConnectionsDirectory } from "../../connections/directory"
+import { PERSONAL_CONNECTIONS } from "../../connections/personalDirectory"
+import { PERSONAL_EDITION } from "../../edition"
+import { syntheticRequest } from "../../lib/syntheticRequest"
+import { markShareGuestRequest } from "../../share/requestGuest"
 
 interface CopilotPlanClient {
   getPendingExitPlans(sessionId?: string): CopilotPendingExitPlan[]
@@ -127,11 +134,12 @@ function register(
 
 async function invoke(
   handler: Middleware,
-  options: { method: string; url: string; body?: unknown },
+  options: { method: string; url: string; body?: unknown; guestOf?: string },
 ): Promise<{ response: FakeResponse; next: ReturnType<typeof vi.fn> }> {
   const req = new EventEmitter() as EventEmitter & { method: string; url: string }
   req.method = options.method
   req.url = options.url
+  if (options.guestOf) markShareGuestRequest(req as unknown as IncomingMessage, options.guestOf)
   let payload = ""
   const response: FakeResponse = {
     statusCode: 200,
@@ -573,5 +581,42 @@ describe("unmatched requests", () => {
       url: "/session-1",
     })
     expect(next).toHaveBeenCalled()
+  })
+})
+
+describe("a share guest's decision", () => {
+  const owned = async (sessionId: string) => {
+    const runtime = { start: async ({ onSessionId }: { onSessionId?: (id: string) => void }) => { onSessionId?.(sessionId); return { sessionId, dirName: "-d" } } } as unknown as AgentRuntime
+    await PERSONAL_EDITION.turns.start(syntheticRequest(), 0, runtime, { dirName: "-d", cwd: "/w", message: "Go" })
+  }
+  beforeEach(() => installConnectionsDirectory(PERSONAL_CONNECTIONS))
+  afterEach(() => {
+    __resetActorsForTest()
+    installConnectionsDirectory(null)
+  })
+
+  it.each([
+    ["/thread-1/respond", { requestId: "r1", behavior: "allow" }, "respondToApproval"],
+    ["/thread-1/respond-all", { behavior: "deny" }, "respondToAllApprovals"],
+  ] as const)("on %s counts them in the owner's turn before the agent hears it", async (url, body, method) => {
+    await owned("thread-1")
+    expect(await actorsOf("thread-1")).toMatchObject({ who: "people" })
+    const runtime = fakeRuntime("codex", [pendingApproval({ sessionId: "thread-1" })])
+    let heard: unknown
+    vi.mocked(runtime[method]).mockImplementation(async () => {
+      heard = await actorsOf("thread-1")
+      return (method === "respondToApproval" ? true : []) as never
+    })
+    await invoke(register(registryOf([runtime])), { method: "POST", url, body, guestOf: "thread-1" })
+    expect(heard).toEqual({ who: "guest" })
+  })
+
+  it("leaves the turn as it was when the agent no longer waited for it", async () => {
+    await owned("thread-1")
+    const runtime = fakeRuntime("codex", [pendingApproval({ sessionId: "thread-1" })])
+    vi.mocked(runtime.respondToApproval).mockResolvedValue(false)
+    const { response } = await invoke(register(registryOf([runtime])), { method: "POST", url: "/thread-1/respond", body: { requestId: "r1", behavior: "allow" }, guestOf: "thread-1" })
+    expect(response.statusCode).toBe(404)
+    expect(await actorsOf("thread-1")).toMatchObject({ who: "people" })
   })
 })

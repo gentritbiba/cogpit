@@ -10,6 +10,7 @@ import {
   type PendingApproval,
 } from "../agents/runtimes"
 import type { PlanResponse } from "../agents/runtimeTypes"
+import { answeringTurn } from "../connections/actors"
 import { authorizeSession, reportSessionEvent } from "../edition"
 import { sendAgentError } from "./agentErrors"
 import { visibleBySession } from "./visibleBySession"
@@ -161,9 +162,15 @@ export function registerPermissionRoutes(
           sendJson(res, 404, { error: "Plan request not found or already resolved" })
           return
         }
+        // In the turn before the agent can act on it, and out again if the agent refuses it.
+        const refused = answeringTurn(req, authorized.sessionId, answer.response)
         try {
-          if (!await runtime.respondToPlan?.(sessionId, answer.requestId, answer.response)) return sendJson(res, 409, { error: "The agent did not accept the plan answer" })
+          if (!await runtime.respondToPlan?.(sessionId, answer.requestId, answer.response)) {
+            refused()
+            return sendJson(res, 409, { error: "The agent did not accept the plan answer" })
+          }
         } catch (error) {
+          refused()
           sendJson(res, 400, {
             error: error instanceof Error ? error.message : "Failed to answer plan",
           })
@@ -216,13 +223,16 @@ export function registerPermissionRoutes(
         const request = runtime
           .listPendingApprovals(sessionId)
           .find((pending) => pending.requestId === requestId)
+        const refused = answeringTurn(req, authorized.sessionId, {})
         try {
           const handled = await runtime.respondToApproval(sessionId, requestId, behavior)
           if (!handled) {
+            refused()
             sendJson(res, 404, { error: "Permission request not found or already resolved" })
             return
           }
         } catch (error) {
+          refused()
           sendAgentError(res, error, "Failed to resolve the permission request")
           return
         }
@@ -266,10 +276,13 @@ export function registerPermissionRoutes(
           sendJson(res, 404, { error: "Session not found" })
           return
         }
+        const refused = answeringTurn(req, authorized.sessionId, {})
         try {
           const resolved = await runtime.respondToAllApprovals(sessionId, behavior)
           if (resolved.length > 0) {
             reportSessionEvent(req, "session.permission", { sessionId: authorized.sessionId, agent: runtime.kind }, { behavior, resolved })
+          } else {
+            refused()
           }
           sendJson(res, 200, {
             success: true,
@@ -279,6 +292,7 @@ export function registerPermissionRoutes(
             ...(runtime.kind === "claude" ? {} : { shouldRetry: false }),
           })
         } catch (error) {
+          refused()
           sendAgentError(res, error, "Failed to resolve the permission requests")
         }
       })

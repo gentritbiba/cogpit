@@ -39,7 +39,8 @@ export async function createDevAppServer(staticDir: string, userDataDir: string)
     cacheDir: join(userDataDir, "vite"),
     appType: "spa",
     logLevel: "silent",
-    plugins: [sessionApiPlugin()],
+    // Never the real ~/.cogpit/dev: the fixture's own folder, outside what Vite serves.
+    plugins: [sessionApiPlugin({ connectionsRoot: join(fixtureRoot, "dev-connections") })],
     server: { hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })

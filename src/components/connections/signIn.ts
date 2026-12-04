@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import { authFetch } from "@/lib/auth"
-import { deviceScopedKey } from "@/lib/device"
+import { deviceScopedKey, type DevicePin } from "@/lib/device"
 import { readJson } from "@/lib/httpJson"
 import type { AdminConnectionsResponse, ConnectionStatus, MyConnectionsResponse } from "../../../shared/contracts/connections"
 import { ADMIN_CONNECTIONS_PATH, cancelStartedSignIn, MY_CONNECTIONS_PATH, startSignIn } from "./api"
@@ -135,11 +135,19 @@ function isWebAddress(url: string): boolean {
   return /^https?:\/\//i.test(url)
 }
 
-/** Starts a sign-in and waits for it in the background. Resolves to an error to show, or null. */
-export async function beginSignIn(target: SignInTarget, source: SignInSource): Promise<string | null> {
+/** What a flow pinned to one machine and account says when either changed before it was done. */
+export const SWITCHED = "You switched to another machine or account, so nothing more was sent. Connect it again here."
+
+/**
+ * Starts a sign-in and waits for it in the background. Resolves to an error to
+ * show, or null. `pin` keeps it on the machine and account it began on: a
+ * switch while it starts opens nothing and waits for nothing.
+ */
+export async function beginSignIn(target: SignInTarget, source: SignInSource, pin: DevicePin): Promise<string | null> {
   const key = keyOf(target.id)
-  const started = await startSignIn(target.id)
+  const started = await startSignIn(target.id, pin)
   if (!started.ok) return started.error
+  if (!pin.current()) return SWITCHED
   const { url } = started.value
   if (!isWebAddress(url)) return "The server sent a sign-in page that cannot be opened."
   const replaced = pending.get(key)

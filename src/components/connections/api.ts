@@ -10,6 +10,7 @@ import type {
   SignInStart,
   SwitchSessionConnectionRequest,
 } from "../../../shared/contracts/connections"
+import type { DevicePin } from "@/lib/device"
 import { requestJson } from "@/lib/jsonRequest"
 
 export const MY_CONNECTIONS_PATH = "/api/connections"
@@ -34,8 +35,9 @@ export function sessionConnectionsPath(sessionId: string | null, agentKind: stri
   return `${SESSION_CONNECTIONS_PATH}?${name}=${encodeURIComponent(value)}`
 }
 
-export function startSignIn(id: string) {
-  return requestJson<SignInStart>(connectionPath(id, "sign-in"), "POST", {})
+/** A credential, or the start of one, goes only to the machine and account `pin` holds: see `pinActiveDevice`. */
+export function startSignIn(id: string, pin: DevicePin) {
+  return requestJson<SignInStart>(connectionPath(id, "sign-in"), "POST", {}, pin)
 }
 
 /** Ends a sign-in under way, so a page left open cannot finish it. */
@@ -43,8 +45,8 @@ export function cancelStartedSignIn(id: string) {
   return requestJson<unknown>(connectionPath(id, "cancel-sign-in"), "POST", {})
 }
 
-export function saveKey(id: string, key: string) {
-  return requestJson<ConnectionStatus>(connectionPath(id, "key"), "POST", { key } satisfies SaveKeyRequest)
+export function saveKey(id: string, key: string, pin: DevicePin) {
+  return requestJson<ConnectionStatus>(connectionPath(id, "key"), "POST", { key } satisfies SaveKeyRequest, pin)
 }
 
 export function disconnect(id: string) {
@@ -55,8 +57,8 @@ export function switchSessionConnection(request: SwitchSessionConnectionRequest)
   return requestJson<SessionConnectionsResponse>(SESSION_CONNECTIONS_PATH, "PUT", request)
 }
 
-export function createConnector(input: NewConnector) {
-  return requestJson<AdminConnector>(ADMIN_CONNECTIONS_PATH, "POST", input)
+export function createConnector(input: NewConnector, pin?: DevicePin) {
+  return requestJson<AdminConnector>(ADMIN_CONNECTIONS_PATH, "POST", input, pin)
 }
 
 export function updateConnector(id: string, patch: ConnectorPatch) {
@@ -75,8 +77,8 @@ function signInAppPath(id: string): string {
   return `${MY_CONNECTIONS_PATH}/apps/${encodeURIComponent(id)}`
 }
 
-export function saveSignInApp(id: string, app: SaveSignInApp) {
-  return requestJson<unknown>(signInAppPath(id), "PUT", app)
+export function saveSignInApp(id: string, app: SaveSignInApp, pin: DevicePin) {
+  return requestJson<unknown>(signInAppPath(id), "PUT", app, pin)
 }
 
 export function removeSignInApp(id: string) {

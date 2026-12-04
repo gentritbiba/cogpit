@@ -248,6 +248,7 @@ describe("the tools to connect, on a personal server's home", () => {
 
     await user.click(within(await card()).getByRole("button", { name: "Connect Google Workspace" }))
     const dialog = within(await screen.findByRole("dialog", { name: "Set up Google sign-in" }))
+    expect(dialog.getByText("External")).toBeInTheDocument()
     expect(server.sent("POST", ADMIN)).toEqual([])
     await user.type(dialog.getByLabelText("Client ID"), "client-1")
     await user.type(dialog.getByLabelText("Client secret"), "shh")
