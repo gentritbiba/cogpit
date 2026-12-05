@@ -85,7 +85,7 @@
     "signal-exit": "3.0.7",
     "smol-toml": "1.9.0",
     "sucrase": "3.35.1",
-    "tuf-js": "3.1.0",
+    "tuf-js": "5.0.1",
     "vscode-jsonrpc": "8.2.1",
     "ws": "^8.23.0",
     "zod": "4.6.6"
@@ -104,7 +104,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
-    "@tufjs/models": "3.0.1",
+    "@tufjs/models": "4.1.1",
     "@types/css-tree": "3.2.0",
     "@types/d3": "7.4.3",
     "@types/express": "^5.0.6",
