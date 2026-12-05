@@ -204,7 +204,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
   // Cross-project triage for the attention strip (independent of search)
   const attention = useMemo(() => {
     const canAct = (session: ActiveSessionInfo) => permissionsOf(session.access).canInteract
-    const ownGroups = classifyAttention(
+    const own = classifyAttention(
       crews.topLevel,
       procBySession,
       newlyCompleted,
@@ -214,7 +214,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
       awaitingPlan,
       canAct,
     )
-    return rollUpCrews(ownGroups, crews.topLevel, crews.crewOf, memberStatusOf, canAct)
+    return rollUpCrews(own, crews.topLevel, crews.crewOf, memberStatusOf, canAct)
   }, [
     crews,
     procBySession,
@@ -227,7 +227,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
     memberStatusOf,
   ])
   const needsYouIds = useMemo(
-    () => new Set(attention.needsYou.map((item) => item.session.sessionId)),
+    () => new Set(attention.map((item) => item.session.sessionId)),
     [attention],
   )
   const listedUnits = groupCrewsPreferred ? crews.topLevel : visibleSessions
@@ -261,9 +261,8 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
     [pullRequestResults.results, projectScope, groupCrews, locallyFilteredSessions],
   )
 
-  const hasAttention = attention.needsYou.length > 0 || attention.working.length > 0
   // Focused, every card already carries its status, so the strip would repeat it.
-  const showAttentionStrip = !searching && hasAttention && projectScope === null
+  const showAttentionStrip = !searching && attention.length > 0 && projectScope === null
   const focusedArchivable = useMemo(
     () => (projectScope === null
       ? []
@@ -493,7 +492,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
 
           {showAttentionStrip && (
             <AttentionStrip
-              groups={attention}
+              items={attention}
               activeSessionKey={activeSessionKey}
               procBySession={procBySession}
               killingPids={killingPids}

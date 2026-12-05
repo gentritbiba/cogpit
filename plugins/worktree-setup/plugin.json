@@ -3,7 +3,7 @@
   "id": "cogpit.worktree-setup",
   "publisher": "cogpit",
   "name": "Worktree setup",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "runtime": "browser-iife-v1",
   "entry": "plugin.js",
   "style": "plugin.css",

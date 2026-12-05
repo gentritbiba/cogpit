@@ -1,17 +1,14 @@
 import { describe, it, expect } from "vitest"
 import { render, screen } from "@testing-library/react"
 import { DisabledHint } from "../disabled-hint"
-import { TooltipProvider } from "../tooltip"
 
 function renderHint(reason?: string) {
   return render(
-    <TooltipProvider>
-      <DisabledHint reason={reason}>
-        <button type="button" disabled={Boolean(reason)}>
-          Terminal
-        </button>
-      </DisabledHint>
-    </TooltipProvider>,
+    <DisabledHint reason={reason}>
+      <button type="button" disabled={Boolean(reason)}>
+        Terminal
+      </button>
+    </DisabledHint>,
   )
 }
 

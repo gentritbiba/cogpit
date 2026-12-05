@@ -1,5 +1,5 @@
 import { getSessionRecencyMs, sortSessionsByRecency } from "../../../shared/session-ordering"
-import { isSessionActive, WORKING_STATUSES } from "@/lib/sessionActivity"
+import { isSessionActive } from "@/lib/sessionActivity"
 import { countCrew, type CrewCounts, type MemberStatus } from "./crew"
 import type { ActiveSessionInfo, RunningProcess } from "./types"
 
@@ -29,21 +29,13 @@ export interface AttentionItem {
   crew?: CrewCounts
 }
 
-export interface AttentionGroups {
-  /** Sessions blocked on the user: deferred permissions, agents idle at the prompt, fresh completions. */
-  needsYou: AttentionItem[]
-  /** Sessions actively running (thinking / tool use / processing). */
-  working: ActiveSessionInfo[]
-  /** Roots listed as working only because members of their crew are. */
-  workingCrews?: ReadonlyMap<string, CrewCounts>
-}
-
 function isTeammate(s: ActiveSessionInfo): boolean {
   return !!(s.teamName && s.agentName)
 }
 
 /**
- * Triage sessions into "needs you" and "working" buckets, newest-first.
+ * The sessions that need the user, newest-first: blocked on them, idle at the
+ * prompt, or freshly completed.
  *
  * Teammate sessions are excluded (their lead represents the team) except for
  * deferred permissions, which always need the user regardless of who hit them.
@@ -66,8 +58,7 @@ function isTeammate(s: ActiveSessionInfo): boolean {
  * is cleared by resuming the session, a question by answering it.
  *
  * Only a session the user can act on (`canAct`: interact or own) needs them; a
- * teammate's session they can only view is left out, though its running work
- * still shows.
+ * teammate's session they can only view is left out.
  */
 export function classifyAttention(
   sessions: ActiveSessionInfo[],
@@ -78,9 +69,8 @@ export function classifyAttention(
   sessionsAwaitingPrompt?: ReadonlySet<string>,
   sessionsAwaitingPlan?: ReadonlySet<string>,
   canAct: (session: ActiveSessionInfo) => boolean = () => true,
-): AttentionGroups {
+): AttentionItem[] {
   const needsYou: AttentionItem[] = []
-  const working: ActiveSessionInfo[] = []
 
   for (const s of sortSessionsByRecency(sessions)) {
     const needs = (reason: AttentionReason) => {
@@ -115,34 +105,26 @@ export function classifyAttention(
       if (newlyCompleted.has(s.sessionId)) needs("done")
       continue
     }
-    if (s.agentStatus === "idle") {
-      needs("waiting")
-      continue
-    }
-    if (!s.agentStatus || WORKING_STATUSES.has(s.agentStatus)) {
-      working.push(s)
-    }
+    if (s.agentStatus === "idle") needs("waiting")
   }
 
-  return { needsYou, working }
+  return needsYou
 }
 
 /**
  * Fold each crew into its root, so the strip lists the sessions the user
  * started and never the ones those sessions started. A root whose members are
- * blocked needs the user even when it is not; one whose members work is
- * working. `groups` must come from the roots alone.
+ * blocked needs the user even when it is not. `own` must come from the roots
+ * alone.
  */
 export function rollUpCrews(
-  groups: AttentionGroups,
+  own: readonly AttentionItem[],
   roots: readonly ActiveSessionInfo[],
   crewOf: ReadonlyMap<string, readonly ActiveSessionInfo[]>,
   statusOf: (member: ActiveSessionInfo) => MemberStatus,
   canAct: (session: ActiveSessionInfo) => boolean = () => true,
-): AttentionGroups {
-  const needsYou = [...groups.needsYou]
-  const working = [...groups.working]
-  const workingCrews = new Map<string, CrewCounts>()
+): AttentionItem[] {
+  const needsYou = [...own]
   for (const root of roots) {
     const members = crewOf.get(root.sessionId)
     if (!members?.length) continue
@@ -150,25 +132,15 @@ export function rollUpCrews(
       const status = statusOf(member)
       return status.state === "needs-you" && !canAct(member) ? { state: "done" } : status
     })
+    if (counts.needsYou === 0) continue
     const listed = needsYou.findIndex((item) => item.session.sessionId === root.sessionId)
-    if (counts.needsYou > 0) {
-      if (listed >= 0) {
-        needsYou[listed] = { ...needsYou[listed]!, crew: counts }
-      } else {
-        needsYou.push({ session: root, reason: "crew", crew: counts })
-        const wasWorking = working.indexOf(root)
-        if (wasWorking >= 0) working.splice(wasWorking, 1)
-      }
-    } else if (counts.working > 0 && listed < 0 && !working.includes(root)) {
-      working.push(root)
-      workingCrews.set(root.sessionId, counts)
-    }
+    if (listed >= 0) needsYou[listed] = { ...needsYou[listed]!, crew: counts }
+    else needsYou.push({ session: root, reason: "crew", crew: counts })
   }
   const waitedSince = (item: AttentionItem) => (item.reason === "crew" && item.crew?.longestWaitSince
     ? Date.parse(item.crew.longestWaitSince)
     : getSessionRecencyMs(item.session))
-  needsYou.sort((a, b) => waitedSince(b) - waitedSince(a))
-  return { needsYou, working: sortSessionsByRecency(working), workingCrews }
+  return needsYou.sort((a, b) => waitedSince(b) - waitedSince(a))
 }
 
 /** Short chip label for a working session — the current tool, or the phase. */

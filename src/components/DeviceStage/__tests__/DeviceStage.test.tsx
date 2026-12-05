@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DeviceStage } from "../DeviceStage"
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useDeviceId } from "@/contexts/DevicePaneContext"
 import { switchDevice } from "@/lib/device"
 
@@ -20,6 +24,43 @@ function Busy() {
   }, [])
   return <p>{`content of ${useDeviceId()} ${tick}`}</p>
 }
+
+/** A machine whose UI opens things over the page. */
+function PopupPane() {
+  const id = useDeviceId()
+  return (
+    <>
+      <Tooltip>
+        <TooltipTrigger>{`tooltip on ${id}`}</TooltipTrigger>
+        <TooltipContent>{`open tooltip of ${id}`}</TooltipContent>
+      </Tooltip>
+      <Popover>
+        <PopoverTrigger>{`popover on ${id}`}</PopoverTrigger>
+        <PopoverContent>{`open popover of ${id}`}</PopoverContent>
+      </Popover>
+      <DropdownMenu>
+        <DropdownMenuTrigger>{`menu on ${id}`}</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>{`open menu of ${id}`}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog>
+        <DialogTrigger>{`dialog on ${id}`}</DialogTrigger>
+        <DialogContent>
+          <DialogTitle>{`open dialog of ${id}`}</DialogTitle>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+function hover(element: HTMLElement) {
+  fireEvent.pointerEnter(element, { pointerType: "mouse" })
+  fireEvent.mouseEnter(element)
+  fireEvent.mouseMove(element)
+}
+
+const onScreen = (text: string) => screen.queryAllByText(text).some((element) => !element.closest('[style*="display: none"]'))
 
 function renderStage(panes = [{ key: "local", deviceId: "local" }], active = "local") {
   return render(
@@ -93,6 +134,35 @@ afterEach(() => {
 })
 
 describe("DeviceStage", () => {
+  const popupStage = (active: string) => (
+    <DeviceStage panes={bothPanes} activeDeviceId={active} machines={machines} swipeEnabled renderPane={() => <PopupPane />} />
+  )
+
+  it.each(["tooltip", "popover", "menu", "dialog"])("takes a machine's open %s off screen with it", async (kind) => {
+    const { rerender } = render(popupStage("dev_1"))
+    const trigger = screen.getByText(`${kind} on dev_1`)
+    if (kind === "tooltip") hover(trigger)
+    else fireEvent.click(trigger)
+    expect(await screen.findByText(`open ${kind} of dev_1`)).toBeVisible()
+
+    rerender(popupStage("local"))
+    expect(onScreen(`open ${kind} of dev_1`)).toBe(false)
+  })
+
+  it("comes back without the tooltip that was open when its machine left", async () => {
+    const { rerender } = render(popupStage("dev_1"))
+    const trigger = screen.getByText("tooltip on dev_1")
+    hover(trigger)
+    expect(await screen.findByText("open tooltip of dev_1")).toBeVisible()
+
+    rerender(popupStage("local"))
+    rerender(popupStage("dev_1"))
+    expect(screen.queryByText("open tooltip of dev_1")).toBeNull()
+
+    hover(trigger)
+    expect(await screen.findByText("open tooltip of dev_1")).toBeVisible()
+  })
+
   it("gives each pane its own machine", () => {
     renderStage([{ key: "local", deviceId: "local" }, { key: "dev_1", deviceId: "dev_1" }], "dev_1")
     expect(screen.getByText("content of local")).toBeInTheDocument()
