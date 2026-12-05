@@ -34,8 +34,8 @@ const targets: AuditTarget[] = [
     label: "application",
     cwd: repoRoot,
     acceptedFindings: new Map<string, AcceptedSeverity>([
-      // glob is fixed only in 13.0.7 and 14.0.2; cacache (under tuf-js) pins ^10.
-      ["glob:1250742", "moderate"],
+      // glob is fixed only after 14.0.5; @electron/asar and rimraf 2, both under electron-builder, pin ^7 and only walk our own build output.
+      ["glob:1251594", "moderate"],
       // minimatch is fixed only in 11.0.1 and 11.0.8; electron-builder, typescript-eslint and filelist pin ^3, ^5, ^9 and ^10.
       ["minimatch:1244623", "moderate"],
       ["minimatch:1251034", "moderate"],
@@ -57,6 +57,7 @@ const targets: AuditTarget[] = [
       ["tar:1251118", "high"],
       ["tar:1251319", "high"],
       ["tar:1251320", "high"],
+      ["tar:1251643", "high"],
     ]),
   },
   {
