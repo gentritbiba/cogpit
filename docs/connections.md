@@ -10,8 +10,9 @@ tools, and the agent never sees your password or the service's tokens.
 Open **Connections** from the side rail, or go to `#connections`. Pick a
 service and choose **Connect**. Your browser opens the service's own sign-in
 page, then comes back to Cogpit, and the service shows as connected. Google
-and Slack first walk you through their sign-in app, once; Keyword Tool asks
-for its API key.
+sends you to a page that says you're signed in instead: go back to Cogpit,
+which connects it within a few seconds or says why it couldn't. Slack first
+walks you through its sign-in app, once; Keyword Tool asks for its API key.
 
 The home shows **Connect the tools you use**, with Google, ClickUp, Notion and
 Slack until you've added them, and any service you added but haven't connected
@@ -25,8 +26,8 @@ agent carries on by itself. **Not now** tells the agent to stop and say so.
 
 | Service | What agents can do | Sign-in |
 |---|---|---|
-| Google | Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts | your own Google app |
-| Google Analytics, Google Search Console | reports, read only | your own Google app |
+| Google | Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts | Cogpit's sign-in service, or your own Google app |
+| Google Analytics, Google Search Console | reports, read only | Cogpit's sign-in service, or your own Google app |
 | Slack | messages, channels, canvases, lists | your own Slack app |
 | ClickUp, Notion, Linear, Jira and Confluence, Figma, Sentry, Dataslayer | the service's own tools | registers by itself |
 | Keyword Tool | keyword ideas and search volume | an API key |
@@ -34,15 +35,77 @@ agent carries on by itself. **Not now** tells the agent to stop and say so.
 Under **Manage**, **Add connection** takes any other service that speaks MCP:
 its address, and a sign-in or an API key.
 
-**Google** and **Slack** need an app of yours, registered once with that
-service. **Connect** on either shows every step, with the values to paste, and
-so does Manage → **Sign-in apps**.
-For Google, tick *Use this client for an AI-powered agent*. The steps ask for
-the app's audience: *External* on personal Cogpit, which a personal Google
-account needs. On a team server whose people are all in one Google Workspace,
-they ask for *Internal* instead. Google lets you use an unverified app with
-your own account after a warning screen. The other services register Cogpit by
-themselves.
+**Slack** needs an app of yours, registered once. **Connect** shows every step,
+with the values to paste, and so does Manage → **Sign-in apps**. The other
+services register Cogpit by themselves, except Google.
+
+## Google sign-in
+
+**Google** works out of the box, through Cogpit's sign-in service at
+`https://auth.cogpit.dev`. It holds the secret of Cogpit's own Google app,
+which can't ship in Cogpit's source, so you don't register anything. Google
+sends your browser to the service, which keeps the one-time code for ten
+minutes at most. Your Cogpit claims it with a key only it holds, the service
+swaps it for your sign-in and hands it over once, and Cogpit keeps the sign-in
+in its own vault as with every service. The service also renews sign-ins. It
+stores and logs no tokens. This works wherever Cogpit runs: on this computer,
+another one on your network, a hub device or behind a tunnel, without
+`COGPIT_PUBLIC_URL`.
+
+Before handing anything over, the service makes sure the person who signed in
+is at the Cogpit that asked:
+
+- When your browser is on the same computer as Cogpit and reached it there
+  directly, as with the desktop app, the service sends it back to Cogpit on
+  this computer (`http://127.0.0.1:<port>`) with a one-time handle. Nothing to
+  do: the page says Google is connected.
+- Otherwise, as from another computer, through a tunnel or a proxy, or on a
+  machine you reach through the hub, Google's page ends with a six-character
+  code. Enter it in Cogpit where you chose **Connect**: in the connection's
+  row, or on the page a card's link opened. Five wrong codes end the sign-in.
+  Never enter it anywhere else: whoever has it gets the access.
+
+If the browser doesn't come back to Cogpit, as when it won't open
+`127.0.0.1`, choose **Use a code instead** in the connection's row, or open
+the card's link again: either cancels that sign-in, so it can no longer
+finish, and starts a new one with a code. If it connected in the meantime,
+the row says so instead of starting over.
+
+So a sign-in link sent to someone else gives the sender nothing: their browser
+takes the handle to their own computer, or they see a code only they have.
+
+Under Manage → **Sign-in apps** → Google:
+
+- **Sign-in service** is the service's address. If you run your own copy
+  (`packages/auth-relay` in the Cogpit repository, with your own Google app),
+  enter its address here. Emptying it goes back to the default, which an
+  operator can change with `COGPIT_SIGNIN_SERVICE_URL`.
+- **Use your own Google app** registers an app of yours instead, which is then
+  used for every new Google sign-in. Tick *Use this client for an AI-powered
+  agent*. The steps ask for the app's audience: *External* on personal Cogpit,
+  which a personal Google account needs. On a team server whose people are all
+  in one Google Workspace, they ask for *Internal* instead. Google lets you use
+  an unverified app with your own account after a warning screen.
+
+Finish the sign-in in the browser where you chose **Connect**: the service
+refuses Google's page opened anywhere else. A card's link opened in a browser
+that isn't signed in to Cogpit first asks whose account it connects.
+
+Cogpit's app is open to anything that uses the service, as an installed app's
+is: a program other than Cogpit could ask people for access under Cogpit's
+name through a link of its own. Google's page always lists what is asked for,
+and the service asks for nothing beyond what Cogpit's connections use.
+
+Each sign-in keeps the way it was made: one made through the service is renewed
+there, one made with your own app at Google. If Google shows checkboxes when
+you sign in, tick all of them: a service you left unticked refuses the sign-in,
+and Cogpit says which one.
+
+**Disconnect** on a sign-in made through the service removes it from this
+Cogpit only. Every Cogpit that uses the service shares its Google app, so
+revoking at Google would also sign out your other computers. To take Cogpit's
+access away from your Google account everywhere, remove Cogpit under your
+Google Account's third-party connections.
 
 ## What an agent may do
 
@@ -75,8 +138,9 @@ service. It applies from each session's next message.
 Services send your browser back to
 `<Cogpit's address>/api/connections/callback`. On the desktop app that's
 `http://127.0.0.1:<port>`, the address the app itself uses. Services that
-register by themselves accept it. Google and Slack need it registered in your
-app; Manage shows the exact URL.
+register by themselves accept it. Slack, and Google with your own app, need it
+registered in your app; Manage shows the exact URL. Google through the sign-in
+service needs none.
 
 If you reach Cogpit through another address, set `COGPIT_PUBLIC_URL` to it.
 That covers a server you open from another computer, or a tunnel. Many

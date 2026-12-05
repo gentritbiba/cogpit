@@ -4,28 +4,33 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog"
-import type { ProviderId, SignInApp } from "../../../../shared/contracts/connections"
+import type { ProviderId, SignInApp, SignInServiceSetting } from "../../../../shared/contracts/connections"
 import { removeSignInApp } from "../api"
 import { announceConnectionsChanged } from "../changes"
 import { ConnectionIcon } from "../ConnectionIcon"
 import { PROVIDER_LABEL } from "./labels"
 import type { SignInAppSetup } from "./SignInAppDialog"
+import { SignInServiceField } from "./SignInServiceField"
 
 const PROVIDERS: readonly ProviderId[] = ["google", "slack"]
 
 interface SignInAppsPanelProps {
   apps: readonly SignInApp[]
+  /** Absent from a server that predates the sign-in service. */
+  signInService: SignInServiceSetting | undefined
   onSetUp: (setup: SignInAppSetup) => void
 }
 
-/** The one-time registrations Google and Slack ask for; other services need none. */
-export function SignInAppsPanel({ apps, onSetUp }: SignInAppsPanelProps) {
+/** The one-time registrations Slack, and Google without the sign-in service, ask for; other services need none. */
+export function SignInAppsPanel({ apps, signInService, onSetUp }: SignInAppsPanelProps) {
   return (
     <Card>
       <CardHeader>
         <CardTitle>Sign-in apps</CardTitle>
         <CardDescription>
-          Google and Slack ask for a one-time setup before anyone can sign in. Other services need none.
+          {signInService
+            ? "Google works through Cogpit's sign-in service, or an app of your own. Slack asks for a one-time setup. Other services need none."
+            : "Google and Slack ask for a one-time setup before anyone can sign in. Other services need none."}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -35,6 +40,7 @@ export function SignInAppsPanel({ apps, onSetUp }: SignInAppsPanelProps) {
               key={provider}
               provider={provider}
               apps={apps.filter((app) => app.provider === provider)}
+              signInService={provider === "google" ? signInService : undefined}
               onSetUp={onSetUp}
             />
           ))}
@@ -48,10 +54,31 @@ interface ProviderRowProps extends SignInAppsPanelProps {
   provider: ProviderId
 }
 
-function ProviderRow({ provider, apps, onSetUp }: ProviderRowProps) {
+function ProviderRow({ provider, apps, signInService, onSetUp }: ProviderRowProps) {
   const name = PROVIDER_LABEL[provider]
+  if (signInService && apps.length === 0) {
+    return (
+      <li aria-label={`${name} sign-in`} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
+        <AppLine
+          provider={provider}
+          title={name}
+          note={signInService.url === null ? "Not set up: the sign-in service's address is wrong" : "Signs in through the sign-in service"}
+          ready={signInService.url !== null}
+        />
+        <SignInServiceField key={signInService.url} setting={signInService} />
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start sm:ml-12"
+          onClick={() => onSetUp({ provider, app: null, additional: false })}
+        >
+          Use your own {name} app
+        </Button>
+      </li>
+    )
+  }
   return (
-    <li className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
+    <li aria-label={`${name} sign-in`} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
       {apps.length === 0 ? (
         <AppLine provider={provider} title={name} note="Not set up">
           <Button size="sm" aria-label={`Set up ${name}`} onClick={() => onSetUp({ provider, app: null, additional: false })}>
@@ -64,7 +91,7 @@ function ProviderRow({ provider, apps, onSetUp }: ProviderRowProps) {
           provider={provider}
           title={app.label}
           ready={app.hasSecret}
-          note={app.hasSecret ? "Set up" : "The client secret is missing"}
+          note={app.hasSecret ? (signInService ? "Your own app, used instead of the sign-in service" : "Set up") : "The client secret is missing"}
         >
           <Button
             variant="outline"
@@ -97,7 +124,7 @@ interface AppLineProps {
   title: string
   note: string
   ready?: boolean
-  children: React.ReactNode
+  children?: React.ReactNode
 }
 
 function AppLine({ provider, title, note, ready = false, children }: AppLineProps) {

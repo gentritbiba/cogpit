@@ -32,7 +32,7 @@ export interface FakeVault {
   listing: (owner: CredentialOwner | null) => void | Promise<void>
   disconnected: { connectorId: string; owner: CredentialOwner }[]
   forgotten: unknown[]
-  /** Where each sign-in was told to send the browser back to, oldest first. */
+  /** Where each sign-in was told to send the browser back to, or the sign-in service it went through, oldest first. */
   redirects: string[]
   /** A finished sign-in, as the callback leaves it. */
   signIn(connectorId: string, owner: CredentialOwner, account?: string | null): Promise<void>
@@ -59,6 +59,7 @@ export function useConnections({ dir, directory, publicUrl }: ConnectionsSetup):
   let signedIn = 0
   const apps: SignInApp[] = []
   const pending = new Map<string, { connectorId: string; owner: CredentialOwner; expiresAt: number }>()
+  let started = 0
   const find = (connectorId: string, owner: CredentialOwner) => held.find((connection) => connection.connectorId === connectorId && same(connection.owner, owner))
   const drop = (gone: (connection: StoredConnection) => boolean) => {
     for (const connection of held.filter(gone)) held.splice(held.indexOf(connection), 1)
@@ -91,13 +92,20 @@ export function useConnections({ dir, directory, publicUrl }: ConnectionsSetup):
     open: async () => {},
     close: async () => {},
     connections: async () => held.map((connection) => ({ ...connection })),
-    async beginSignIn({ connector, owner, redirectUri }) {
-      const state = `state-${pending.size + 1}`
+    async beginSignIn({ connector, owner, returnTo }) {
+      const state = `state-${++started}`
       pending.set(state, { connectorId: connector.id, owner, expiresAt: Date.now() + 60_000 })
-      fake.redirects.push(redirectUri)
+      fake.redirects.push(returnTo.type === "callback" ? returnTo.redirectUri : returnTo.url)
       return { url: `https://provider.example/authorize?state=${state}`, state, expiresAt: Date.now() + 60_000 }
     },
     pendingSignIn: async (state) => pending.get(state) ?? null,
+    cancelSignIn: async (state) => {
+      pending.delete(state)
+    },
+    // The fake never signs in through a sign-in service: personal.test.ts and signInService.test.ts use the real vault for that.
+    claimSignIn: async () => {
+      throw new VaultError("BAD_SIGN_IN", "This sign-in was already used or took too long. Start it again.")
+    },
     async finishSignIn({ state, error }, mayCommit) {
       const found = pending.get(state)
       pending.delete(state)
@@ -151,6 +159,7 @@ export function useConnections({ dir, directory, publicUrl }: ConnectionsSetup):
     held.length = 0
     apps.length = 0
     pending.clear()
+    started = 0
     Object.assign(fake, { calls: [], answer, tools: null, listing: () => {}, arriving: async () => {}, disconnected: [], forgotten: [], redirects: [] })
     installConnectionsDirectory(directory)
     await initConnectionStore(dir())

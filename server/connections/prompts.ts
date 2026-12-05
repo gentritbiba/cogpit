@@ -5,7 +5,6 @@ import type { MissionControlElicitationField } from "../../shared/contracts/agen
 import type { Connector } from "../../shared/contracts/connections"
 import { audienceSentence, type SessionAudience } from "./audience"
 import { connectionsDirectory, type ConnectionPerson } from "./directory"
-import { startLinkFor } from "./signIns"
 import type { UpstreamAnswer, UpstreamInput } from "./vault/types"
 
 /** The cards a tool call raises in its session. Only the person it is for may answer one. */
@@ -27,8 +26,8 @@ function onlyFor(person: ConnectionPerson): { allows(req: IncomingMessage): bool
   }
 }
 
-/** Stays up until `signal` aborts it, which a finished sign-in does, or the person says not now. */
-export function askToConnect({ sessionId, person, connector, signal }: Card, expired: boolean): Promise<HostPromptAnswer> {
+/** Stays up until `signal` aborts it, which a finished sign-in does, or the person says not now. `url` is the card's link. */
+export function askToConnect({ sessionId, person, connector, signal }: Card, expired: boolean, url: string): Promise<HostPromptAnswer> {
   return raiseHostPrompt({
     sessionId,
     serverName: connector.slug,
@@ -38,7 +37,7 @@ export function askToConnect({ sessionId, person, connector, signal }: Card, exp
       ? `Your ${connector.name} sign-in has ended. Sign in again and the agent goes on by itself.`
       : `Connect your ${connector.name} account and the agent goes on by itself.`,
     mode: "url",
-    url: startLinkFor(connector, person.userId),
+    url,
     staysOpen: true,
     acceptLabel: expired ? `Sign in to ${connector.name}` : `Connect ${connector.name}`,
     declineLabel: "Not now",

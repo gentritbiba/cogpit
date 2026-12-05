@@ -236,7 +236,7 @@ export async function startProvider(options: FakeProviderOptions = {}): Promise<
     mcpUrl: `${server.url}/mcp`,
     validTokens,
     validRefreshTokens,
-    connector: testConnector({ services: [{ slug: "main", url: `${server.url}/mcp` }] }),
+    connector: testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }] }),
     approve(authorizationUrl) {
       const { searchParams } = new URL(authorizationUrl)
       const code = `code-${randomUUID()}`
@@ -251,7 +251,7 @@ export function testConnector(fields: Partial<VaultConnector> = {}): VaultConnec
   return {
     id: "c1",
     name: "Acme",
-    services: [{ slug: "main", url: "http://127.0.0.1:1/mcp" }],
+    services: [{ slug: "main", label: "Main", url: "http://127.0.0.1:1/mcp" }],
     auth: { type: "oauth", appId: null, scopes: [] },
     provider: null,
     sameTools: true,

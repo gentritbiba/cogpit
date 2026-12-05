@@ -112,7 +112,7 @@ export function hasTrustedMutationSource(req: IncomingMessage): boolean {
   return true
 }
 
-function requestUsesHttps(req: IncomingMessage): boolean {
+export function requestUsesHttps(req: IncomingMessage): boolean {
   if ((req.socket as (typeof req.socket & { encrypted?: boolean }) | undefined)?.encrypted) return true
   if (!isForwardedRequest(req)) return false
 
@@ -141,7 +141,7 @@ export function requestOrigin(req: IncomingMessage): string | null {
   }
 }
 
-function cookieValue(req: IncomingMessage, name: string): string | null {
+export function cookieValue(req: IncomingMessage, name: string): string | null {
   const raw = req.headers.cookie
   if (!raw) return null
   for (const pair of raw.split(";")) {
@@ -1074,10 +1074,11 @@ export function isAutomationIngress(req: IncomingMessage): boolean {
 
 /**
  * What answers a token of its own instead of a sign-in: the connections an
- * agent reaches (its launch bearer), a sign-in link, and the page a service
- * sends the browser back to (its single-use state).
+ * agent reaches (its launch bearer), a sign-in link, the page a service sends
+ * the browser back to (its single-use state), and where the sign-in service
+ * sends a browser on this computer back to (its one-time handle).
  */
-const CONNECTION_INGRESS = ["/api/connections/mcp", "/api/connections/start", "/api/connections/callback"]
+const CONNECTION_INGRESS = ["/api/connections/mcp", "/api/connections/start", "/api/connections/callback", "/api/connections/service-return"]
 
 export function isConnectionIngress(url: string): boolean {
   const path = requestTargetPath(url)

@@ -6,7 +6,7 @@ export type Fetch = typeof globalThis.fetch
 
 /** A request without a usable answer. Its message never holds what was sent or received. */
 export class RequestError extends Error {
-  constructor(readonly problem: "unreachable" | "timeout" | "redirect" | "too-large" | "inside") {
+  constructor(readonly problem: "unreachable" | "busy" | "timeout" | "redirect" | "too-large" | "inside") {
     super(`The request failed (${problem})`)
     this.name = "RequestError"
   }
@@ -16,6 +16,7 @@ export class RequestError extends Error {
 export function requestProblem(name: string, error: RequestError): VaultError {
   switch (error.problem) {
     case "unreachable": return new VaultError("UPSTREAM", `${name} could not be reached. Try again in a moment.`)
+    case "busy": return new VaultError("UPSTREAM", `${name} is busy. Try again in a moment.`)
     case "timeout": return new VaultError("UPSTREAM", `${name} took too long to answer.`)
     case "redirect": return new VaultError("UPSTREAM", `${name} pointed to another address, and Cogpit does not follow it there.`)
     case "inside": return new VaultError("UPSTREAM", `${name} pointed inside this computer's own network, and Cogpit does not follow it there.`)

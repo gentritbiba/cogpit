@@ -112,6 +112,37 @@ function coversService(resource: unknown, service: URL): boolean {
   return path === "" || service.pathname === path || service.pathname.startsWith(`${path}/`)
 }
 
+/** The JSON of an endpoint's answer. Throws the error it names, or that there is nothing usable in it. */
+function answerBody(response: SmallResponse): Record<string, unknown> {
+  const body = asRecord(parseJson(response.text))
+  const code = body?.error
+  if (typeof code === "string" && (response.status >= 400 || body?.ok === false)) {
+    if (response.status >= 500) throw new RequestError("unreachable")
+    throw new OAuthError(code)
+  }
+  if (!body || response.status >= 300) throw new RequestError("unreachable")
+  return body
+}
+
+/** A token endpoint's answer, made at `now`. Throws as answerBody, or that the tokens in it are not usable. */
+export function tokenAnswer(name: string, provider: Provider | null, response: SmallResponse, now: number): TokenAnswer {
+  const body = answerBody(response)
+  const tokens = provider === "slack" ? slackTokens(body) : body
+  const type = tokens.token_type
+  if (!isSecret(tokens.access_token) || (provider === null && typeof type === "string" && type.toLowerCase() !== "bearer")) {
+    throw new VaultError("UPSTREAM", `${name} answered the sign-in with something Cogpit does not understand.`)
+  }
+  const expiresIn = Number(tokens.expires_in ?? NaN)
+  return {
+    accessToken: tokens.access_token,
+    refreshToken: typeof tokens.refresh_token === "string" && tokens.refresh_token !== "" ? tokens.refresh_token : null,
+    expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? now + expiresIn * 1000 : null,
+    scopes: splitScopes(tokens.scope),
+    idToken: typeof tokens.id_token === "string" ? tokens.id_token : null,
+    body,
+  }
+}
+
 // ── The client ─────────────────────────────────────────────────────
 
 /** How a client with a secret, or without one, shows who it is. */
@@ -297,38 +328,12 @@ export function createOAuth({ fetch, request, now }: { fetch: Fetch; request: Sm
     return post(url, headers, form.toString(), configured)
   }
 
-  /** The JSON of an endpoint's answer. Throws the error it names, or that there is nothing usable in it. */
-  function answerBody(response: SmallResponse): Record<string, unknown> {
-    const body = asRecord(parseJson(response.text))
-    const code = body?.error
-    if (typeof code === "string" && (response.status >= 400 || body?.ok === false)) {
-      if (response.status >= 500) throw new RequestError("unreachable")
-      throw new OAuthError(code)
-    }
-    if (!body || response.status >= 300) throw new RequestError("unreachable")
-    return body
-  }
-
   async function token(
     name: string,
     { provider, client, url, configured }: { provider: Provider | null; client: OAuthClient; url: string; configured: readonly string[] },
     form: URLSearchParams,
   ): Promise<TokenAnswer> {
-    const body = answerBody(await postAs(client, url, form, configured))
-    const tokens = provider === "slack" ? slackTokens(body) : body
-    const type = tokens.token_type
-    if (!isSecret(tokens.access_token) || (provider === null && typeof type === "string" && type.toLowerCase() !== "bearer")) {
-      throw new VaultError("UPSTREAM", `${name} answered the sign-in with something Cogpit does not understand.`)
-    }
-    const expiresIn = Number(tokens.expires_in ?? NaN)
-    return {
-      accessToken: tokens.access_token,
-      refreshToken: typeof tokens.refresh_token === "string" && tokens.refresh_token !== "" ? tokens.refresh_token : null,
-      expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? now() + expiresIn * 1000 : null,
-      scopes: splitScopes(tokens.scope),
-      idToken: typeof tokens.id_token === "string" ? tokens.id_token : null,
-      body,
-    }
+    return tokenAnswer(name, provider, await postAs(client, url, form, configured), now())
   }
 
   function addResources(form: URLSearchParams, resources: readonly string[]): void {

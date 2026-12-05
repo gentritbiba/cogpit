@@ -1,10 +1,9 @@
 import type { ConnectorPreset, PresetService } from "../../shared/contracts/connections"
+import { GOOGLE_API, GOOGLE_SERVICE_SCOPES } from "../../shared/googleScopes"
 
 /** The services an admin adds without typing an address. Any other is a custom address. */
 
-const GOOGLE_API = "https://www.googleapis.com/auth/"
-
-function google(slug: string, label: string, url: string, scopes: string[], chosen = true): PresetService {
+function google(slug: string, label: string, url: string, scopes: readonly string[], chosen = true): PresetService {
   return { slug, label, url, scopes: scopes.map((scope) => GOOGLE_API + scope), default: chosen }
 }
 
@@ -12,7 +11,6 @@ function single(slug: string, label: string, url: string): PresetService[] {
   return [{ slug, label, url, scopes: [], default: true }]
 }
 
-const FILES = ["drive.readonly", "drive.file"]
 const SELF_REGISTERING: ConnectorPreset["auth"] = { type: "oauth", provider: null, scopes: [] }
 const EVERY_TOOL = { mode: "all" } as const
 const READ_ONLY = { mode: "read" } as const
@@ -36,14 +34,14 @@ export const PRESETS: readonly ConnectorPreset[] = [
     tools: EVERY_TOOL,
     auth: { type: "oauth", provider: "google", scopes: [] },
     services: [
-      google("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", ["gmail.readonly", "gmail.compose", "gmail.modify"]),
-      google("calendar", "Calendar", "https://calendarmcp.googleapis.com/mcp/v1", ["calendar.calendarlist.readonly", "calendar.events.freebusy", "calendar.events.readonly", "calendar.events"]),
-      google("drive", "Drive", "https://drivemcp.googleapis.com/mcp/v1", FILES),
-      google("docs", "Docs", "https://docsmcp.googleapis.com/mcp/v1", [...FILES, "documents.readonly", "documents"]),
-      google("sheets", "Sheets", "https://sheetsmcp.googleapis.com/mcp/v1", [...FILES, "spreadsheets.readonly", "spreadsheets"]),
-      google("slides", "Slides", "https://slidesmcp.googleapis.com/mcp/v1", [...FILES, "presentations.readonly", "presentations"], false),
-      google("tasks", "Tasks", "https://tasksmcp.googleapis.com/mcp/v1", ["tasks.readonly", "tasks"], false),
-      google("contacts", "Contacts", "https://people.googleapis.com/mcp/v1", ["directory.readonly", "userinfo.profile", "contacts.readonly"], false),
+      google("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.gmail),
+      google("calendar", "Calendar", "https://calendarmcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.calendar),
+      google("drive", "Drive", "https://drivemcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.drive),
+      google("docs", "Docs", "https://docsmcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.docs),
+      google("sheets", "Sheets", "https://sheetsmcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.sheets),
+      google("slides", "Slides", "https://slidesmcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.slides, false),
+      google("tasks", "Tasks", "https://tasksmcp.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.tasks, false),
+      google("contacts", "Contacts", "https://people.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.contacts, false),
     ],
   },
   {
@@ -55,8 +53,8 @@ export const PRESETS: readonly ConnectorPreset[] = [
     tools: READ_ONLY,
     auth: { type: "oauth", provider: "google", scopes: [] },
     services: [
-      google("reports", "Reports", "https://analyticsdata.googleapis.com/mcp/v1", ["analytics.readonly"]),
-      google("properties", "Accounts and properties", "https://analyticsadmin.googleapis.com/mcp", ["analytics.readonly"]),
+      google("reports", "Reports", "https://analyticsdata.googleapis.com/mcp/v1", GOOGLE_SERVICE_SCOPES.analytics),
+      google("properties", "Accounts and properties", "https://analyticsadmin.googleapis.com/mcp", GOOGLE_SERVICE_SCOPES.analytics),
     ],
   },
   {
@@ -67,7 +65,7 @@ export const PRESETS: readonly ConnectorPreset[] = [
     kind: "shared",
     tools: READ_ONLY,
     auth: { type: "oauth", provider: "google", scopes: [] },
-    services: [google("search", "Search Console", "https://searchconsole.googleapis.com/mcp", ["webmasters.readonly"])],
+    services: [google("search", "Search Console", "https://searchconsole.googleapis.com/mcp", GOOGLE_SERVICE_SCOPES.searchConsole)],
   },
   {
     id: "slack",

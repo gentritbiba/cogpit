@@ -11,17 +11,18 @@ import type {
 } from "../../../shared/contracts/connections"
 import { createConnector, saveKey } from "./api"
 import { announceConnectionsChanged } from "./changes"
-import { providerOf } from "./manage/labels"
+import { needsSignInApp, providerOf } from "./manage/labels"
 import { SIGNED_OUT } from "./manage/sharedTarget"
 import { beginSignIn, SWITCHED } from "./signIn"
 
-/** What adding a built-in service needs to know: the sign-in apps there are, what to set one up with, and for whom. */
-export type PresetSetup = Pick<AdminConnectionsResponse, "apps" | "presets" | "callbackUrl"> & Pick<MyConnectionsResponse, "shared">
+/** What adding a built-in service needs to know: the sign-in apps and service there are, what to set an app up with, and for whom. */
+export type PresetSetup = Pick<AdminConnectionsResponse, "apps" | "presets" | "callbackUrl" | "signInService"> & Pick<MyConnectionsResponse, "shared">
 
 /**
  * Connecting a built-in service the caller has not added yet, in one step:
  * it is added as their own with every tool, then signed in to. A provider
- * without a sign-in app gets one set up first; a service that takes a key asks
+ * without a sign-in app gets one set up first, unless it is Google and the
+ * server has the sign-in service; a service that takes a key asks
  * for it, and is added once the key is in. Every request goes to the machine,
  * and as the account, the step began on; a switch mid-way stops it there.
  */
@@ -92,7 +93,7 @@ export function usePresetConnect(preset: ConnectorPreset, setup: PresetSetup) {
     if (!pin.current?.current()) added.current = null
     pin.current = pinActiveDevice()
     if (preset.auth.type === "key") setStep("key")
-    else if (provider !== null && appId === null) setStep("app")
+    else if (needsSignInApp(provider, setup.apps, setup.signInService)) setStep("app")
     else void addAndSignIn(appId)
   }
 

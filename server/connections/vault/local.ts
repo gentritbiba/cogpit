@@ -8,6 +8,7 @@ import { sameOwner } from "./owners"
 import { serviceUrl } from "./providers"
 import { createSecretStore, type AppRecord, type Credential, type Grant } from "./secrets"
 import { createSignIns, oauthClient, spentState } from "./signIn"
+import { createSignInService, serviceName, serviceRefused } from "./signInService"
 import { createSmallRequests } from "./smallRequest"
 import { createToolLists } from "./toolLists"
 import {
@@ -70,7 +71,8 @@ export function createLocalVault({
   const request = createSmallRequests({ accepts, connect, reach: createReach({ lookup, holdsCertificate }) })
   const oauth = createOAuth({ fetch, request, now })
   const upstream = createUpstream({ fetch, now })
-  const signIns = createSignIns({ oauth, store, now })
+  const service = createSignInService({ request, now })
+  const signIns = createSignIns({ oauth, service, store, now })
   const refreshing = new Map<string, Promise<void>>()
   /** Lists asked for with one login, by its id and the address. */
   const freshTools = new Map<string, { until: number; tools: Promise<UpstreamTool[] | null> }>()
@@ -114,14 +116,19 @@ export function createLocalVault({
     const { id } = credential
     const client = oauthClient(store, grant)
     if (!client) throw await expire(id, name, `The sign-in app of ${name} changed. Connect again.`)
+    // A login made through a sign-in service is renewed there, wherever the setting points now: the service holds its secret.
+    const through = grant.client.type === "service" ? grant.client.url : null
     let answer: TokenAnswer
     try {
-      answer = await oauth.refresh(name, grant, client, credential.urls)
+      answer = through === null
+        ? await oauth.refresh(name, grant, client, credential.urls)
+        : await service.refresh(name, through, grant.refreshToken ?? "")
     } catch (error) {
-      if (error instanceof RequestError) throw requestProblem(`The sign-in of ${name}`, error)
+      if (error instanceof RequestError) throw requestProblem(through === null ? `The sign-in of ${name}` : serviceName(through), error)
       if (!(error instanceof OAuthError)) throw error
       if (error.ended) throw await expire(id, name, `${name} ended this sign-in. Connect again.`)
       if (!error.clientRefused) throw new VaultError("UPSTREAM", `${name} could not renew the sign-in${error.note}. Try again in a moment.`)
+      if (through !== null) throw serviceRefused(through)
       if (grant.client.type === "app") {
         throw new VaultError("UPSTREAM", `${name} did not accept the sign-in app's client ID or secret. An admin needs to check them.`)
       }
@@ -264,10 +271,14 @@ export function createLocalVault({
     ))
   }
 
-  /** Best effort, after the login is gone from here. */
+  /**
+   * Best effort, after the login is gone from here. Never for one made through a
+   * sign-in service: every Cogpit that uses it shares its Google app, and Google
+   * would end the person's grant everywhere, other computers' logins with it.
+   */
   function revoke(credential: Credential): void {
     const { login } = credential
-    if (login.type !== "oauth" || sharesGrant(login, credential)) return
+    if (login.type !== "oauth" || login.client.type === "service" || sharesGrant(login, credential)) return
     const client = oauthClient(store, login)
     if (!client) return
     const done = oauth.revoke(login, client, credential.urls).finally(() => revoking.delete(done))
@@ -291,15 +302,15 @@ export function createLocalVault({
 
   // ── Taking a login in ────────────────────────────────────────────
 
-  /** Try a login before it is kept. Throws when the service does not accept it; resolves what it listed, by address. */
+  /** Try a login before it is kept. Throws when a service does not accept it; resolves what they listed, by address. */
   async function tryLogin(
     connector: VaultConnector,
     holder: string,
-    login: Login,
+    login: (service: string) => Login,
     { strict, signal }: { strict: boolean; signal: AbortSignal },
   ): Promise<[string, UpstreamTool[]][]> {
     const tried = await Promise.allSettled(connector.services.map(async ({ slug }): Promise<[string, UpstreamTool[]]> => {
-      const asked = target(connector, slug, holder, login)
+      const asked = target(connector, slug, holder, login(slug))
       return [asked.url.href, await upstream.listTools(asked, signal)]
     }))
     const failures = tried.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason as unknown] : []))
@@ -310,11 +321,11 @@ export function createLocalVault({
     return tried.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
   }
 
-  async function identify(connector: VaultConnector, holder: string, login: Login, signal: AbortSignal): Promise<string | null> {
+  async function identify(connector: VaultConnector, holder: string, login: (service: string) => Login, signal: AbortSignal): Promise<string | null> {
     if (!connector.identify) return null
     const { service, tool, args } = connector.identify
     try {
-      const result = await upstream.callTool(target(connector, service, holder, login), { name: tool, arguments: args }, {
+      const result = await upstream.callTool(target(connector, service, holder, login(service)), { name: tool, arguments: args }, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(IDENTIFY_MS)]),
       })
       return identifiedAccount(result)
@@ -342,9 +353,18 @@ export function createLocalVault({
     return new VaultError("BAD_SIGN_IN", "This sign-in was cancelled, or the account may no longer use the connection. Nothing was connected.")
   }
 
-  function refusal(name: string, login: Credential["login"]): VaultError {
+  /**
+   * Why a login is not kept: the service that refused it, by the name people know
+   * it by, and what to do. Google's are told apart even alone, as Gmail or Drive.
+   */
+  function refusal(connector: VaultConnector, slug: string, login: Credential["login"]): VaultError {
+    const name = connector.services.length > 1 || connector.provider === "google"
+      ? connector.services.find((service) => service.slug === slug)?.label ?? connector.name
+      : connector.name
+    // Google lets people untick what they allow, and a service then refuses the whole sign-in.
+    const retry = connector.provider === "google" ? "If Google showed checkboxes, tick all of them, then connect again." : "Connect again."
     const sentence = {
-      oauth: `${name} did not accept the new sign-in. Connect again.`,
+      oauth: `${name} did not accept this sign-in. ${retry}`,
       key: `${name} did not accept this key.`,
       none: `${name} asks for a sign-in it was set up without.`,
     }[login.type]
@@ -357,7 +377,8 @@ export function createLocalVault({
     credential: Credential,
     { strict, signal, mayCommit }: { strict: boolean; signal: AbortSignal; mayCommit: () => boolean },
   ): Promise<StoredConnection> {
-    const login = fixedLogin(loginHeader(credential.login), () => refusal(connector.name, credential.login))
+    const header = loginHeader(credential.login)
+    const login = (slug: string) => fixedLogin(header, () => refusal(connector, slug, credential.login))
     try {
       const listed = await tryLogin(connector, credential.id, login, { strict, signal })
       const account = credential.account ?? await identify(connector, credential.id, login, signal)
@@ -452,6 +473,7 @@ export function createLocalVault({
 
     beginSignIn: (request) => signIns.begin(request),
     pendingSignIn: async (state) => signIns.pending(state),
+    cancelSignIn: async (state) => signIns.forget(state),
 
     async finishSignIn(params, mayCommit) {
       const asked = signIns.pending(params.state)
@@ -459,6 +481,16 @@ export function createLocalVault({
       return whileArriving(asked, async (signal) => {
         const { connector, credential } = await signIns.finish(params)
         return takeIn(connector, credential, { strict: false, signal, mayCommit })
+      })
+    },
+
+    async claimSignIn(state, proof, mayCommit) {
+      const asked = signIns.pending(state)
+      if (!asked) throw spentState()
+      return whileArriving(asked, async (signal) => {
+        const claimed = await signIns.claim(state, proof)
+        if (claimed.status !== "signed-in") return claimed
+        return { status: "connected", connection: await takeIn(claimed.connector, claimed.credential, { strict: false, signal, mayCommit }) }
       })
     },
 

@@ -12,6 +12,7 @@ import type {
 } from "../../../../shared/contracts/connections"
 import { __resetConnectionsApiForTest } from "../connectionsApi"
 import { __resetSignInsForTest } from "../signIn"
+import { __resetStartHashForTest } from "../startHash"
 
 export function status(state: ConnectionStatus["state"], overrides: Partial<ConnectionStatus> = {}): ConnectionStatus {
   return { state, account: null, connectedAt: state === "connected" ? 1 : null, problem: null, ...overrides }
@@ -169,6 +170,7 @@ export function connectionsServer(): ConnectionsServer {
 
 export function resetConnections(): void {
   __resetSignInsForTest()
+  __resetStartHashForTest()
   __resetCapabilitiesForTest()
   __resetEditionUiForTest()
   __resetIdentityForTest()

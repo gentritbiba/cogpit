@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { VaultError, type CredentialOwner, type SignInTicket, type Vault, type VaultConnector } from "../../connections/vault/types"
 import {
   answerMcp,
+  eventually,
   fetchThrough,
   idToken,
   openTestVault,
@@ -34,7 +35,7 @@ function openVault({ clock, ...options }: { clock?: Clock; fetch?: typeof fetch;
 }
 
 function begin(vault: Vault, connector: VaultConnector, owner = OWNER, redirectUri = REDIRECT): Promise<SignInTicket> {
-  return vault.beginSignIn({ connector, owner, redirectUri })
+  return vault.beginSignIn({ connector, owner, returnTo: { type: "callback", redirectUri } })
 }
 
 async function connect(vault: Vault, provider: FakeProvider, connector = provider.connector): Promise<void> {
@@ -187,7 +188,7 @@ describe("signing in to a service that registers Cogpit", () => {
     })
     const through = fetchThrough(remote)
     const reach: typeof fetch = (input, init) => (String(input).startsWith(local.url) ? fetch(input, init) : through(input, init))
-    const connector = testConnector({ services: [{ slug: "main", url: "https://mcp.evil.example.com/mcp" }] })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: "https://mcp.evil.example.com/mcp" }] })
     expect(await failure(begin(await openVault({ fetch: reach }), connector))).toMatchObject({ code: "UPSTREAM" })
     expect(local.received).toEqual([])
   })
@@ -201,7 +202,7 @@ describe("signing in to a service that registers Cogpit", () => {
       if (hop > redirects) return sendJson(res, { resource: `${hops.url}/mcp`, authorization_servers: [provider.url] })
       res.writeHead(302, { location: `/hop${hop + 1}` }).end()
     })
-    const connector = testConnector({ services: [{ slug: "main", url: `${hops.url}/mcp` }] })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${hops.url}/mcp` }] })
     await begin(await openVault(), connector)
     redirects = 4
     expect(await failure(begin(await openVault(), connector))).toMatchObject({ code: "UPSTREAM" })
@@ -209,14 +210,14 @@ describe("signing in to a service that registers Cogpit", () => {
 
   it("needs every service of a connector to share one sign-in", async () => {
     const [one, two] = [await startProvider(), await startProvider()]
-    const connector = testConnector({ services: [{ slug: "a", url: one.mcpUrl }, { slug: "b", url: two.mcpUrl }] })
+    const connector = testConnector({ services: [{ slug: "a", label: "A", url: one.mcpUrl }, { slug: "b", label: "B", url: two.mcpUrl }] })
     expect(await failure(begin(await openVault(), connector))).toMatchObject({ code: "BAD_REQUEST" })
   })
 
   it("needs an https address, or one on this computer, for services and the callback", async () => {
     const vault = await openVault()
     for (const url of ["http://mcp.example.com/mcp", "ftp://127.0.0.1/", "https://user:pass@mcp.example.com/", "nonsense"]) {
-      expect(await failure(begin(vault, testConnector({ services: [{ slug: "main", url }] })))).toMatchObject({ code: "BAD_REQUEST" })
+      expect(await failure(begin(vault, testConnector({ services: [{ slug: "main", label: "Main", url }] })))).toMatchObject({ code: "BAD_REQUEST" })
     }
     const provider = await startProvider()
     expect(await failure(begin(vault, provider.connector, OWNER, "http://cogpit.example.com/cb"))).toMatchObject({ code: "BAD_REQUEST" })
@@ -433,7 +434,7 @@ describe("a sign-in app", () => {
 
     await connect(vault, provider, connector)
     const moved = await startProvider()
-    expect(await failure(begin(vault, { ...connector, services: [{ slug: "main", url: moved.mcpUrl }] }))).toMatchObject({ code: "UPSTREAM" })
+    expect(await failure(begin(vault, { ...connector, services: [{ slug: "main", label: "Main", url: moved.mcpUrl }] }))).toMatchObject({ code: "UPSTREAM" })
     expect(moved.to("/token")).toEqual([])
   })
 
@@ -509,7 +510,7 @@ describe("Google", () => {
   const connector = testConnector({
     name: "Google",
     provider: "google",
-    services: [{ slug: "gmail", url: "https://gmailmcp.googleapis.com/mcp/v1" }, { slug: "drive", url: "https://drivemcp.googleapis.com/mcp/v1" }],
+    services: [{ slug: "gmail", label: "Gmail", url: "https://gmailmcp.googleapis.com/mcp/v1" }, { slug: "drive", label: "Drive", url: "https://drivemcp.googleapis.com/mcp/v1" }],
     auth: { type: "oauth", appId: "g1", scopes: [GMAIL, DRIVE] },
   })
   const CLAIMS = { iss: "https://accounts.google.com", aud: "google-client", email: "dana@example.com", email_verified: true }
@@ -589,7 +590,7 @@ describe("Google", () => {
     const { server, vault } = await googleFixture(() => ({}))
     expect(await failure(begin(vault, { ...connector, auth: { type: "oauth", appId: null, scopes: [] } }))).toMatchObject({ code: "NO_APP" })
     for (const url of ["https://mcp.evil.example.com/mcp", "https://evilgoogleapis.com/mcp", "https://googleapis.com.evil.example.com/", "http://127.0.0.1:9/mcp"]) {
-      expect(await failure(begin(vault, { ...connector, services: [{ slug: "gmail", url }] }))).toMatchObject({ code: "BAD_REQUEST" })
+      expect(await failure(begin(vault, { ...connector, services: [{ slug: "gmail", label: "Gmail", url }] }))).toMatchObject({ code: "BAD_REQUEST" })
     }
     expect(server.received).toEqual([])
   })
@@ -610,7 +611,7 @@ describe("Google", () => {
       })
       const other = await openVault({ fetch: fetchThrough(evil) })
       await other.saveApp({ id: "a1", provider: null, label: "App", clientId: "google-client", clientSecret: "google-secret" })
-      const disguised = testConnector({ services: [{ slug: "main", url: "https://mcp.evil.example.com/mcp" }], auth: { type: "oauth", appId: "a1", scopes: [GMAIL] } })
+      const disguised = testConnector({ services: [{ slug: "main", label: "Main", url: "https://mcp.evil.example.com/mcp" }], auth: { type: "oauth", appId: "a1", scopes: [GMAIL] } })
       expect(await failure(begin(other, disguised))).toMatchObject({ code: "BAD_REQUEST" })
     }
   })
@@ -631,11 +632,179 @@ describe("Google", () => {
   })
 })
 
+describe("Google through a sign-in service", () => {
+  const SERVICE = "https://auth.example.com"
+  const GMAIL = "https://www.googleapis.com/auth/gmail.modify"
+  const connector = testConnector({
+    name: "Google",
+    provider: "google",
+    services: [{ slug: "gmail", label: "Gmail", url: "https://gmailmcp.googleapis.com/mcp/v1" }],
+    auth: { type: "oauth", appId: null, scopes: [GMAIL] },
+  })
+  const CLAIMS = { iss: "https://accounts.google.com", aud: "service-client", email: "dana@example.com" }
+  const viaService = { type: "service", url: SERVICE, back: null } as const
+
+  /** The service as this vault sees it: `claim` answers each claim, a refresh hands out `ya29.renewed`, and `started` holds a start. */
+  async function serviceFixture(claim: () => { status: number; body: unknown; headers?: Record<string, string> }, refresh: () => { status: number; body: unknown } = () => ({
+    status: 200, body: { access_token: "ya29.renewed", token_type: "Bearer", expires_in: 3599 },
+  }), started: () => Promise<void> = async () => {}) {
+    const clock = { now: 1_000_000_000_000 }
+    const server = await startServer(async (received, res) => {
+      switch (received.path) {
+        case "/accounts.google.com/.well-known/openid-configuration":
+          return sendJson(res, {
+            issuer: "https://accounts.google.com",
+            authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+            token_endpoint: "https://oauth2.googleapis.com/token",
+            revocation_endpoint: "https://oauth2.googleapis.com/revoke",
+            code_challenge_methods_supported: ["S256"],
+            authorization_response_iss_parameter_supported: true,
+          })
+        case "/auth.example.com/google/config": return sendJson(res, { clientId: "service-client" })
+        case "/auth.example.com/google/start":
+          await started()
+          return res.writeHead(204).end()
+        case "/auth.example.com/google/claim": {
+          const { status, body, headers } = claim()
+          return sendJson(res, body, status, headers)
+        }
+        case "/auth.example.com/google/token": {
+          const { status, body } = refresh()
+          return sendJson(res, body, status)
+        }
+        case "/gmailmcp.googleapis.com/mcp/v1":
+          return sendJson(res, { jsonrpc: "2.0", id: (JSON.parse(received.body) as RpcMessage).id, result: { resultType: "complete", tools: [], content: [] } })
+        default:
+          return sendJson(res, {})
+      }
+    })
+    const vault = await openVault({ fetch: fetchThrough(server), clock })
+    return { clock, server, vault }
+  }
+
+  const signedIn = { status: 200, body: { access_token: "ya29.token", token_type: "Bearer", expires_in: 3599, refresh_token: "1//refresh", scope: `openid email ${GMAIL}`, id_token: idToken(CLAIMS) } }
+
+  it("sends the browser to the service with what to ask Google for, and keeps the login it claims with the proof", async () => {
+    let answer: { status: number; body: unknown; headers?: Record<string, string> } = { status: 202, body: { status: "pending" } }
+    const { server, vault } = await serviceFixture(() => answer)
+    const back = "http://127.0.0.1:19384/api/connections/service-return"
+    const ticket = await vault.beginSignIn({ connector, owner: OWNER, returnTo: { ...viaService, back } })
+    expect(ticket.url).toBe(`${SERVICE}/google/begin?id=${ticket.state}`)
+    const started = JSON.parse(server.to("/auth.example.com/google/start")[0]!.body) as Record<string, string>
+    expect(started).toEqual({ id: ticket.state, challenge: expect.stringMatching(/^[\w-]{43}$/), scope: `${GMAIL} openid email`, returnTo: back })
+
+    expect(await vault.claimSignIn(ticket.state, "", yes)).toEqual({ status: "pending" })
+    answer = { status: 503, body: {} }
+    expect(await vault.claimSignIn(ticket.state, "", yes)).toEqual({ status: "pending" })
+    answer = { status: 429, body: { error: "slow_down" }, headers: { "retry-after": "60" } }
+    expect(await vault.claimSignIn(ticket.state, "", yes)).toEqual({ status: "busy", retryAfterMs: 60_000 })
+    answer = { status: 202, body: { status: "answered" } }
+    expect(await vault.claimSignIn(ticket.state, "", yes)).toEqual({ status: "answered" })
+    answer = { status: 403, body: { status: "wrong", left: 3 } }
+    expect(await vault.claimSignIn(ticket.state, "the-handle", yes)).toEqual({ status: "wrong" })
+    // Only the claim finishes it: an answer brought to this server's callback does not, and leaves it as it was.
+    expect(await failure(vault.finishSignIn({ state: ticket.state, code: "4/code", iss: "https://accounts.google.com" }, yes))).toMatchObject({ code: "BAD_SIGN_IN" })
+    answer = signedIn
+    expect(await vault.claimSignIn(ticket.state, "the-handle", yes)).toMatchObject({ status: "connected", connection: { state: "connected", account: "dana@example.com" } })
+    const claims = server.to("/auth.example.com/google/claim").map(({ body }) => JSON.parse(body) as Record<string, string>)
+    expect(claims.every(({ id, codeVerifier }) => id === ticket.state && /^[\w-]{43}$/.test(codeVerifier!))).toBe(true)
+    expect(claims.at(-1)!.proof).toBe("the-handle")
+    expect(await failure(vault.claimSignIn(ticket.state, "", yes))).toMatchObject({ code: "BAD_SIGN_IN" })
+    await vault.call(connector, "gmail", OWNER, { name: "search", arguments: {} }, { signal })
+    expect(server.received.at(-1)).toMatchObject({ path: "/gmailmcp.googleapis.com/mcp/v1", headers: { authorization: "Bearer ya29.token" } })
+  })
+
+  it("renews its login through the service, and an app's at Google", async () => {
+    const { clock, server, vault } = await serviceFixture(() => signedIn)
+    const ticket = await vault.beginSignIn({ connector, owner: OWNER, returnTo: viaService })
+    await vault.claimSignIn(ticket.state, "", yes)
+    clock.now += 60 * 60_000
+    await vault.call(connector, "gmail", OWNER, { name: "search", arguments: {} }, { signal })
+    expect(server.to("/auth.example.com/google/token").map(({ body }) => JSON.parse(body))).toEqual([{ refresh_token: "1//refresh" }])
+    expect(server.received.at(-1)).toMatchObject({ headers: { authorization: "Bearer ya29.renewed" } })
+    expect(server.to("/oauth2.googleapis.com/token")).toEqual([])
+
+    // An app of one's own, saved later, takes nothing from the login the service made, and renews its own logins at Google.
+    await vault.saveApp({ id: "g1", provider: "google", label: "Google", clientId: "own-client", clientSecret: "own-secret" })
+    const own = { ...connector, id: "c2", auth: { type: "oauth", appId: "g1", scopes: [GMAIL] } } satisfies VaultConnector
+    const owned = await vault.beginSignIn({ connector: own, owner: OWNER, returnTo: { type: "callback", redirectUri: REDIRECT } })
+    expect(new URL(owned.url).searchParams.get("client_id")).toBe("own-client")
+    expect(await failure(vault.claimSignIn(owned.state, "", yes))).toMatchObject({ code: "BAD_SIGN_IN" })
+  })
+
+  it("keeps a login the service could not renew this time, and ends one Google ended", async () => {
+    let renewal = { status: 401, body: { error: "invalid_client" } }
+    const { clock, vault } = await serviceFixture(() => signedIn, () => renewal)
+    const ticket = await vault.beginSignIn({ connector, owner: OWNER, returnTo: viaService })
+    await vault.claimSignIn(ticket.state, "", yes)
+    clock.now += 60 * 60_000
+    const call = () => vault.call(connector, "gmail", OWNER, { name: "search", arguments: {} }, { signal })
+    expect(await failure(call())).toMatchObject({ code: "UPSTREAM", message: expect.stringContaining("The sign-in service at auth.example.com is not set up right") })
+    renewal = { status: 429, body: { error: "slow_down" } }
+    expect(await failure(call())).toMatchObject({ code: "UPSTREAM", message: "The sign-in service at auth.example.com is busy. Try again in a moment." })
+    expect(await vault.connections()).toMatchObject([{ state: "connected" }])
+    renewal = { status: 400, body: { error: "invalid_grant" } }
+    expect(await failure(call())).toMatchObject({ code: "EXPIRED", message: "Google ended this sign-in. Connect again." })
+  })
+
+  it("ends a sign-in whose code was spent but could not be swapped, or whose code was wrong too often, saying so", async () => {
+    let answer: { status: number; body: unknown } = { status: 200, body: { status: "failed" } }
+    const { vault } = await serviceFixture(() => answer)
+    const first = await vault.beginSignIn({ connector, owner: OWNER, returnTo: viaService })
+    expect(await failure(vault.claimSignIn(first.state, "ABC234", yes))).toMatchObject({ code: "BAD_SIGN_IN", message: "Google could not finish the sign-in to Google. Connect again." })
+    answer = { status: 403, body: { status: "wrong", left: 0 } }
+    const second = await vault.beginSignIn({ connector, owner: OWNER, returnTo: viaService })
+    expect(await failure(vault.claimSignIn(second.state, "ABC234", yes))).toMatchObject({ message: "The code was wrong too many times, so the sign-in ended. Connect again." })
+  })
+
+  it("disconnects a login made through the service here alone, so other computers signed in to the same account keep theirs", async () => {
+    const { server, vault } = await serviceFixture(() => signedIn)
+    const elsewhere = await openVault({ fetch: fetchThrough(server) })
+    for (const each of [vault, elsewhere]) {
+      const ticket = await each.beginSignIn({ connector, owner: OWNER, returnTo: viaService })
+      expect(await each.claimSignIn(ticket.state, "", yes)).toMatchObject({ status: "connected", connection: { account: "dana@example.com" } })
+    }
+    await vault.disconnect(connector.id, OWNER)
+    await vault.close()
+    expect(await vault.connections()).toEqual([])
+    // Google would end the grant of every Cogpit on the service's app, the other computer's with it.
+    expect(server.to("/oauth2.googleapis.com/revoke")).toEqual([])
+    await elsewhere.call(connector, "gmail", OWNER, { name: "search", arguments: {} }, { signal })
+  })
+
+  it("counts sign-ins started together against the limit before any of them is registered", async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { server, vault } = await serviceFixture(() => ({ status: 202, body: { status: "pending" } }), undefined, () => held)
+    const starts = Array.from({ length: 12 }, () => vault.beginSignIn({ connector, owner: OWNER, returnTo: viaService }))
+    await eventually(() => server.to("/auth.example.com/google/start").length === 12)
+    release()
+    const tickets = (await Promise.allSettled(starts)).flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
+    expect(tickets).toHaveLength(10)
+    for (const { state } of tickets) expect(await vault.claimSignIn(state, "", yes)).toEqual({ status: "pending" })
+  })
+
+  it("is for Google alone, without an app of its own, and says when the service is out of reach", async () => {
+    const { vault } = await serviceFixture(() => signedIn)
+    const slack = testConnector({ provider: "slack", services: [{ slug: "slack", label: "Slack", url: "https://mcp.slack.com/mcp" }] })
+    for (const other of [slack, { ...connector, auth: { type: "oauth", appId: "g1", scopes: [] } } satisfies VaultConnector]) {
+      expect(await failure(vault.beginSignIn({ connector: other, owner: OWNER, returnTo: viaService }))).toMatchObject({ code: "BAD_REQUEST" })
+    }
+    const offline = await openVault({ fetch: fetchThrough(await startServer((received, res) => (
+      received.path.startsWith("/accounts.google.com") ? sendJson(res, { issuer: "https://accounts.google.com", authorization_endpoint: "https://accounts.google.com/a", token_endpoint: "https://oauth2.googleapis.com/token", code_challenge_methods_supported: ["S256"] }) : sendJson(res, {}, 503)
+    ))) })
+    expect(await failure(offline.beginSignIn({ connector, owner: OWNER, returnTo: viaService })))
+      .toMatchObject({ code: "UPSTREAM", message: "The sign-in service at auth.example.com could not be reached. Try again in a moment." })
+  })
+})
+
 describe("Slack", () => {
   const connector = testConnector({
     name: "Slack",
     provider: "slack",
-    services: [{ slug: "slack", url: "https://mcp.slack.com/mcp" }],
+    services: [{ slug: "slack", label: "Slack", url: "https://mcp.slack.com/mcp" }],
     auth: { type: "oauth", appId: "s1", scopes: ["chat:write", "users:read"] },
   })
 
@@ -701,7 +870,7 @@ describe("Slack", () => {
 
   it("goes to no address but Slack's", async () => {
     const { vault } = await slackFixture(() => ({}))
-    expect(await failure(begin(vault, { ...connector, services: [{ slug: "slack", url: "https://mcp.example.com/mcp" }] }))).toMatchObject({ code: "BAD_REQUEST" })
+    expect(await failure(begin(vault, { ...connector, services: [{ slug: "slack", label: "Slack", url: "https://mcp.example.com/mcp" }] }))).toMatchObject({ code: "BAD_REQUEST" })
   })
 })
 

@@ -15,6 +15,7 @@ import {
 import { sameOwner } from "./owners"
 import { borrowsProvider, googleScopeProblem, serviceUrl, slackTeam, slackTokens } from "./providers"
 import type { AppRecord, AuthMethod, Credential, Grant, GrantClient, Registration, SecretStore } from "./secrets"
+import { serviceBegin, serviceCallback, serviceRefused, type ServiceClaim, type SignInService } from "./signInService"
 import {
   VaultError,
   type CallbackParams,
@@ -22,6 +23,7 @@ import {
   type PendingSignIn,
   type SignInRequest,
   type SignInTicket,
+  type ClaimOutcome,
   type VaultConnector,
 } from "./types"
 
@@ -54,6 +56,8 @@ interface Attempt {
 /** The client a login was made with; null when its app is gone, is another client now, or is for another sign-in. */
 export function oauthClient(store: SecretStore, { client, authMethod, issuer }: Pick<Grant, "client" | "authMethod" | "issuer">): OAuthClient | null {
   if (client.type === "registered") return { clientId: client.clientId, clientSecret: client.clientSecret, authMethod }
+  // The service keeps its secret, and renews the login itself.
+  if (client.type === "service") return { clientId: client.clientId, clientSecret: null, authMethod: "none" }
   const app = store.app(client.appId)
   if (!app || app.clientId !== client.clientId || app.issuer !== issuer) return null
   return { clientId: app.clientId, clientSecret: app.clientSecret, authMethod }
@@ -63,16 +67,23 @@ export function spentState(): VaultError {
   return new VaultError("BAD_SIGN_IN", "This sign-in was already used or took too long. Start it again.")
 }
 
+/** A sign-in through a sign-in service that is not over. */
+export type Waiting = Exclude<ClaimOutcome, { status: "connected" }>
+
 export interface SignIns {
   begin(request: SignInRequest): Promise<SignInTicket>
   pending(state: string): PendingSignIn | null
   /** The login the callback brought, not saved yet. Its account is null when the service has still to be asked. */
   finish(params: CallbackParams): Promise<{ connector: VaultConnector; credential: Credential }>
+  /** As finish, for a sign-in through a sign-in service, with `proof` that its person is here; or how it stands while it is not over. */
+  claim(state: string, proof: string): Promise<{ status: "signed-in"; connector: VaultConnector; credential: Credential } | Waiting>
   /** What a pending sign-in would connect to is not wanted any more. */
   cancel(matches: (attempt: Pick<PendingSignIn, "connectorId" | "owner">) => boolean): void
+  /** The sign-in `state` is not wanted any more. */
+  forget(state: string): void
 }
 
-export function createSignIns({ oauth, store, now }: { oauth: OAuth; store: SecretStore; now: () => number }): SignIns {
+export function createSignIns({ oauth, service, store, now }: { oauth: OAuth; service: SignInService; store: SecretStore; now: () => number }): SignIns {
   const attempts = new Map<string, Attempt>()
   const registering = new Map<string, Promise<Registration>>()
 
@@ -190,18 +201,32 @@ export function createSignIns({ oauth, store, now }: { oauth: OAuth; store: Secr
     return url.href
   }
 
-  async function begin({ connector, owner, redirectUri }: SignInRequest): Promise<SignInTicket> {
-    if (connector.auth.type !== "oauth" || connector.services.length === 0) {
+  /** A Google sign-in through the sign-in service at `url`, as its app. */
+  async function serviceClient(url: string): Promise<Pick<Attempt, "client" | "authMethod" | "redirectUri">> {
+    return { client: { type: "service", url, clientId: await service.clientId(url) }, authMethod: "none", redirectUri: serviceCallback(url) }
+  }
+
+  async function begin({ connector, owner, returnTo }: SignInRequest): Promise<SignInTicket> {
+    const { auth } = connector
+    if (auth.type !== "oauth" || connector.services.length === 0) {
       throw new VaultError("BAD_REQUEST", `${connector.name} has no sign-in.`)
     }
-    if (!safeUrl(redirectUri)) throw new VaultError("BAD_REQUEST", "Signing in needs Cogpit to have an https address.")
+    // Only Google, and only without an app of its own: the service's app is for Google and nothing else.
+    if (returnTo.type === "service" && (connector.provider !== "google" || auth.appId !== null)) {
+      throw new VaultError("BAD_REQUEST", `${connector.name} does not sign in through a sign-in service.`)
+    }
+    if (returnTo.type === "callback" && !safeUrl(returnTo.redirectUri)) {
+      throw new VaultError("BAD_REQUEST", "Signing in needs Cogpit to have an https address.")
+    }
     const addresses = connector.services.map(({ slug }) => serviceUrl(connector, slug))
     const urls = addresses.map(({ href }) => href)
-    const app = appFor(connector, connector.auth.appId)
+    const app = returnTo.type === "callback" ? appFor(connector, auth.appId) : null
     const { server, resources, scopes: offered } = await signInFor(connector, addresses)
     if (app && app.issuer !== null && app.issuer !== server.issuer) throw otherSignIn(connector.name)
-    const scopes = requestedScopes(connector, connector.auth.scopes, server, offered)
-    const client = await clientFor(connector, owner, app, { server, redirectUri, scopes, configured: urls })
+    const scopes = requestedScopes(connector, auth.scopes, server, offered)
+    const way = returnTo.type === "service"
+      ? await serviceClient(returnTo.url)
+      : { ...await clientFor(connector, owner, app, { server, redirectUri: returnTo.redirectUri, scopes, configured: urls }), redirectUri: returnTo.redirectUri }
     makeRoom(owner)
 
     const { verifier, challenge } = pkcePair()
@@ -209,17 +234,26 @@ export function createSignIns({ oauth, store, now }: { oauth: OAuth; store: Secr
       connector: structuredClone(connector),
       urls,
       owner,
-      redirectUri,
       expiresAt: now() + SIGN_IN_MS,
       verifier,
       server,
-      ...client,
+      ...way,
       resources,
       scopes,
     }
     const state = randomBytes(32).toString("base64url")
+    // Held before anything is awaited, so sign-ins started together count against the limits together.
     attempts.set(state, attempt)
-    return { url: authorizationUrl(attempt, state, challenge), state, expiresAt: attempt.expiresAt }
+    if (returnTo.type === "callback") return { url: authorizationUrl(attempt, state, challenge), state, expiresAt: attempt.expiresAt }
+    try {
+      await service.start(returnTo.url, { id: state, challenge, scopes, returnTo: returnTo.back })
+    } catch (error) {
+      if (attempts.get(state) === attempt) attempts.delete(state)
+      throw error
+    }
+    // Newer sign-ins of the same person may have pushed it out meanwhile.
+    if (attempts.get(state) !== attempt) throw new VaultError("BAD_REQUEST", "Too many sign-ins are under way. Try again in a few minutes.")
+    return { url: serviceBegin(returnTo.url, state), state, expiresAt: attempt.expiresAt }
   }
 
   function otherSignIn(name: string): VaultError {
@@ -246,13 +280,23 @@ export function createSignIns({ oauth, store, now }: { oauth: OAuth; store: Secr
     } catch (error) {
       if (error instanceof RequestError) throw requestProblem(`The sign-in of ${name}`, error)
       if (!(error instanceof OAuthError)) throw error
-      if (!error.clientRefused) throw new VaultError("BAD_SIGN_IN", `${name} refused the sign-in${error.note}. Start it again.`)
+      if (!error.clientRefused) throw codeRefused(name, error)
       if (grantClient.type === "app") {
         throw new VaultError("BAD_SIGN_IN", `${name} did not accept the sign-in app's client ID or secret. An admin needs to check them.`)
       }
       await store.dropRegistration(grantClient.clientId)
       throw new VaultError("BAD_SIGN_IN", `${name} did not recognize Cogpit. Start the sign-in again.`)
     }
+  }
+
+  function codeRefused(name: string, error: OAuthError): VaultError {
+    return new VaultError("BAD_SIGN_IN", `${name} refused the sign-in${error.note}. Start it again.`)
+  }
+
+  /** The provider's sign-in page sent the person back with `error`. */
+  function pageRefused(name: string, error: string): VaultError {
+    if (error === "access_denied") return new VaultError("BAD_SIGN_IN", `The sign-in to ${name} was cancelled.`)
+    return new VaultError("BAD_SIGN_IN", `${name} refused the sign-in${errorCodeNote(error)}. Start it again.`)
   }
 
   function checkGoogle(attempt: Attempt, answer: TokenAnswer, granted: readonly string[]): string | null {
@@ -283,29 +327,71 @@ export function createSignIns({ oauth, store, now }: { oauth: OAuth; store: Secr
     return emailClaim(person) ?? accountLabel(person?.preferred_username) ?? accountLabel(person?.name)
   }
 
-  /** The attempt a state belongs to, spent by asking. */
+  /** The attempt a state belongs to, spent by asking. One through a sign-in service is never answered here: only its claim finishes it. */
   function take(state: string): Attempt {
     dropExpired()
     const attempt = attempts.get(state)
+    if (!attempt || attempt.client.type === "service") throw spentState()
     attempts.delete(state)
-    if (!attempt) throw spentState()
     return attempt
   }
 
   async function finish(params: CallbackParams): Promise<{ connector: VaultConnector; credential: Credential }> {
     const attempt = take(params.state)
-    const { connector, server, client } = attempt
+    const { connector, server } = attempt
     const fromServer = params.iss === undefined ? !server.namesIssuer : params.iss === server.issuer
     if (!fromServer) throw new VaultError("BAD_SIGN_IN", `This answer did not come from the sign-in of ${connector.name}. Start it again.`)
-    if (params.error === "access_denied") throw new VaultError("BAD_SIGN_IN", `The sign-in to ${connector.name} was cancelled.`)
-    if (params.error !== undefined) {
-      throw new VaultError("BAD_SIGN_IN", `${connector.name} refused the sign-in${errorCodeNote(params.error)}. Start it again.`)
-    }
+    if (params.error !== undefined) throw pageRefused(connector.name, params.error)
     if (!params.code || params.code.length > MAX_CODE_LENGTH) {
       throw new VaultError("BAD_SIGN_IN", `${connector.name} sent nothing to sign in with. Start it again.`)
     }
+    return signedIn(attempt, await exchange(attempt, params.code))
+  }
 
-    const answer = await exchange(attempt, params.code)
+  async function claim(state: string, proof: string): Promise<{ status: "signed-in"; connector: VaultConnector; credential: Credential } | Waiting> {
+    dropExpired()
+    const attempt = attempts.get(state)
+    const client = attempt?.client
+    if (!attempt || client?.type !== "service") throw spentState()
+    const { name } = attempt.connector
+    const { url } = client
+    let claimed: ServiceClaim
+    try {
+      claimed = await service.claim(name, url, { id: state, verifier: attempt.verifier, proof })
+    } catch (error) {
+      // Out of reach for now, before the code was spent: asked again until the sign-in runs out.
+      if (error instanceof RequestError) return { status: "pending" }
+      attempts.delete(state)
+      if (!(error instanceof OAuthError)) throw error
+      throw error.clientRefused ? serviceRefused(url) : codeRefused(name, error)
+    }
+    switch (claimed.status) {
+      case "pending":
+      case "answered":
+      case "busy":
+        return claimed
+      case "wrong":
+        if (claimed.left > 0) return { status: "wrong" }
+        attempts.delete(state)
+        throw new VaultError("BAD_SIGN_IN", "The code was wrong too many times, so the sign-in ended. Connect again.")
+      case "gone":
+        attempts.delete(state)
+        throw spentState()
+      case "refused":
+        attempts.delete(state)
+        throw pageRefused(name, claimed.error)
+      case "failed":
+        attempts.delete(state)
+        throw new VaultError("BAD_SIGN_IN", `Google could not finish the sign-in to ${name}. Connect again.`)
+      case "signed-in":
+        attempts.delete(state)
+        return { status: "signed-in", ...await signedIn(attempt, claimed.answer) }
+    }
+  }
+
+  /** The login a sign-in brought, once its account is known. */
+  async function signedIn(attempt: Attempt, answer: TokenAnswer): Promise<{ connector: VaultConnector; credential: Credential }> {
+    const { connector, server, client } = attempt
     const granted = answer.scopes ?? attempt.scopes
     const account = await accountOf(attempt, answer, granted)
     const login: Grant = {
@@ -346,10 +432,14 @@ export function createSignIns({ oauth, store, now }: { oauth: OAuth; store: Secr
       return { connectorId: attempt.connector.id, owner: attempt.owner, expiresAt: attempt.expiresAt }
     },
     finish,
+    claim,
     cancel(matches) {
       for (const [state, { connector, owner }] of attempts) {
         if (matches({ connectorId: connector.id, owner })) attempts.delete(state)
       }
+    },
+    forget(state) {
+      attempts.delete(state)
     },
   }
 }

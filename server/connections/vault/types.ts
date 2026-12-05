@@ -10,6 +10,8 @@ export type CredentialOwner = { type: "user"; userId: string } | { type: "team" 
 
 export interface VaultService {
   slug: string
+  /** What people call it, such as Gmail. */
+  label: string
   url: string
 }
 
@@ -32,11 +34,32 @@ export interface StoredConnection extends ConnectionStatus {
   owner: CredentialOwner
 }
 
+/**
+ * Where the provider sends the browser back to: this server's callback, or a
+ * sign-in service at `url`, which keeps the answer until the server claims it.
+ */
+export type SignInReturn =
+  | { type: "callback"; redirectUri: string }
+  /** `back`: where on loopback the browser takes the handle back to, for a browser on this computer; null for a completion code. */
+  | { type: "service"; url: string; back: string | null }
+
 export interface SignInRequest {
   connector: VaultConnector
   owner: CredentialOwner
-  redirectUri: string
+  returnTo: SignInReturn
 }
+
+/** How asking the sign-in service for a sign-in's answer went. */
+export type ClaimOutcome =
+  | { status: "connected"; connection: StoredConnection }
+  /** The person is still at it, or the service cannot be reached for now. */
+  | { status: "pending" }
+  /** Google answered: the service waits for the handle or the completion code. */
+  | { status: "answered" }
+  /** The completion code given was not the sign-in's; more tries are left. */
+  | { status: "wrong" }
+  /** The service asked to be asked less often, after this long when it said. */
+  | { status: "busy"; retryAfterMs: number | null }
 
 export interface SignInTicket {
   url: string
@@ -125,12 +148,21 @@ export interface Vault {
   connections(): Promise<StoredConnection[]>
   beginSignIn(request: SignInRequest): Promise<SignInTicket>
   pendingSignIn(state: string): Promise<PendingSignIn | null>
+  /** Lets go of a sign-in nothing will finish any more, as one cancelled, so it counts against no limit. */
+  cancelSignIn(state: string): Promise<void>
   /**
    * Exchanges the code and checks the login works. The state is spent whatever
    * happens. `mayCommit` is asked right before the login is stored; on false it
    * is dropped, and an earlier one stays as it was.
    */
   finishSignIn(params: CallbackParams, mayCommit: () => boolean): Promise<StoredConnection>
+  /**
+   * Asks the sign-in service for the answer to a sign-in that went through it,
+   * with `proof` that its person is here: the handle their browser brought
+   * back, the completion code they typed, or nothing yet. As finishSignIn once
+   * it ends, the state spent whatever happens.
+   */
+  claimSignIn(state: string, proof: string, mayCommit: () => boolean): Promise<ClaimOutcome>
   /** Saves an API key, or opens a service that needs no sign-in, after checking it works. `mayCommit` as for a sign-in. */
   saveKey(connector: VaultConnector, owner: CredentialOwner, key: string, mayCommit: () => boolean): Promise<StoredConnection>
   disconnect(connectorId: string, owner: CredentialOwner): Promise<void>

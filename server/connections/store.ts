@@ -7,9 +7,9 @@ import { loadOwnerOnlyStore, parseStoreJson } from "../lib/ownerOnlyStore"
 import { createSnapshotWriter, type WrittenStore } from "../lib/snapshotWriter"
 
 /**
- * What was set up, never a secret: the connectors and who may use the host's
- * own accounts (`connections.json`), and what people chose per session
- * (`connection-sessions.json`). Logins are the vault's.
+ * What was set up, never a secret: the connectors, who may use the host's own
+ * accounts and the sign-in service an admin chose (`connections.json`), and
+ * what people chose per session (`connection-sessions.json`). Logins are the vault's.
  */
 
 const FILE_NAME = "connections.json"
@@ -45,6 +45,8 @@ const fileSchema = z.strictObject({
   version: z.literal(1),
   connectors: z.array(connectorSchema),
   hostAccess: z.strictObject({ accounts: level, servers: level }),
+  /** Written only once an admin chose one, so a file without it still opens in a Cogpit that predates it. */
+  signInService: z.string().optional(),
 })
 const consentSchema = z.strictObject({ userId: z.string(), seenBy: z.array(z.string()) })
 const sessionsSchema = z.strictObject({
@@ -73,12 +75,20 @@ const choices = new Map<string, SessionChoices>()
 /** Whether the store was on disk when it was opened. */
 let onDisk = false
 let hostAccess: HostAccess = OPEN_HOST
+/** The sign-in service an admin chose; null for the default. */
+let signInService: string | null = null
 
-function serialize(list: Iterable<Connector>, host: HostAccess): string {
-  return JSON.stringify({ version: 1, connectors: [...list], hostAccess: host }, null, 2)
+interface Settings {
+  connectors: Map<string, Connector>
+  hostAccess: HostAccess
+  signInService: string | null
 }
 
-const writer = createSnapshotWriter("connections store", () => serialize(connectors.values(), hostAccess))
+function serialize({ connectors: list, hostAccess: host, signInService: service }: Settings): string {
+  return JSON.stringify({ version: 1, connectors: [...list.values()], hostAccess: host, ...(service !== null && { signInService: service }) }, null, 2)
+}
+
+const writer = createSnapshotWriter("connections store", () => serialize({ connectors, hostAccess, signInService }))
 const sessionsWriter = createSnapshotWriter(
   "connection session choices",
   () => JSON.stringify({ version: 1, sessions: Object.fromEntries(choices) }),
@@ -104,6 +114,7 @@ export async function initConnectionStore(dir: string): Promise<void> {
     })
     replaceAll(connectors, new Map((value?.connectors ?? []).map((connector) => [connector.id, connector])))
     hostAccess = value?.hostAccess ?? OPEN_HOST
+    signInService = value?.signInService ?? null
     onDisk = value !== null
     writer.attach(file)
   })
@@ -136,6 +147,7 @@ export function closeConnectionStore(): void {
   connectors.clear()
   choices.clear()
   hostAccess = OPEN_HOST
+  signInService = null
 }
 
 /** False on a first run, and where the file is missing: an empty list then says nothing about what was set up. */
@@ -168,15 +180,16 @@ function slugOf(name: string): string {
  * of what the last one left, and only a written copy counts. False from it, or
  * a throw, leaves everything as it is.
  */
-async function commit(change: (next: { connectors: Map<string, Connector>; hostAccess: HostAccess }) => boolean): Promise<boolean> {
+async function commit(change: (next: Settings) => boolean): Promise<boolean> {
   return writer.writeAhead(() => {
-    const next = { connectors: new Map(connectors), hostAccess }
+    const next: Settings = { connectors: new Map(connectors), hostAccess, signInService }
     if (!change(next)) return null
     return {
-      content: serialize(next.connectors.values(), next.hostAccess),
+      content: serialize(next),
       apply: () => {
         replaceAll(connectors, next.connectors)
         hostAccess = next.hostAccess
+        signInService = next.signInService
       },
     }
   })
@@ -241,6 +254,19 @@ export function currentHostAccess(): HostAccess {
 export async function saveHostAccess(saved: HostAccess): Promise<void> {
   await commit((next) => {
     next.hostAccess = saved
+    return true
+  })
+}
+
+/** The sign-in service an admin chose; null while they chose none. */
+export function chosenSignInService(): string | null {
+  return signInService
+}
+
+/** Null goes back to the default. */
+export async function saveSignInService(url: string | null): Promise<void> {
+  await commit((next) => {
+    next.signInService = url
     return true
   })
 }

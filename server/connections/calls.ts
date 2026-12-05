@@ -5,6 +5,7 @@ import { connectionsDirectory, type ConnectionPerson } from "./directory"
 import { ANSWER_WAIT_MS, askForService, askToConnect, askToShare } from "./prompts"
 import { isAtWork, runtimeOf } from "./runtime"
 import { connectionChanged, currentVault, knownTools, onConnectionChange, ownerFor, statusOf, toolsOf, vaultConnector } from "./service"
+import { onSignInFailed, startLinkFor } from "./signIns"
 import { connectorById, hasConsented, isOff, mayUse, recordConsent } from "./store"
 import { VaultError, type UpstreamResult, type UpstreamTool } from "./vault/types"
 
@@ -66,16 +67,18 @@ async function askers({ sessionId, connector }: ToolCall): Promise<[ConnectionPe
 
 // ── Cards ────────────────────────────────────────────────────────────
 
+type CardOutcome = "yes" | "no" | "late" | { failed: string }
+
 interface SharedCard {
   waiters: number
   controller: AbortController
-  outcome: Promise<"yes" | "no" | "late">
+  outcome: Promise<CardOutcome>
 }
 
 const cards = new Map<string, SharedCard>()
 
 /** Calls that need the same answer share one card, which goes once none waits for it. */
-async function oneCard(key: string, signal: AbortSignal, raise: (signal: AbortSignal) => Promise<"yes" | "no" | "late">): Promise<"yes" | "no" | "late"> {
+async function oneCard(key: string, signal: AbortSignal, raise: (signal: AbortSignal) => Promise<CardOutcome>): Promise<CardOutcome> {
   let card = cards.get(key)
   if (!card) {
     const controller = new AbortController()
@@ -97,8 +100,8 @@ async function oneCard(key: string, signal: AbortSignal, raise: (signal: AbortSi
   }
 }
 
-/** Until the person has signed in since `stale`, the login the call cannot use. */
-function waitForSignIn(call: ToolCall, person: ConnectionPerson, stale: ConnectionStatus): Promise<"yes" | "no" | "late"> {
+/** Until the person has signed in since `stale`, the login the call cannot use, or a sign-in of theirs to it failed. */
+function waitForSignIn(call: ToolCall, person: ConnectionPerson, stale: ConnectionStatus): Promise<CardOutcome> {
   const { sessionId, connector } = call
   const owner = ownerFor(connector, person.userId)
   const connected = () => {
@@ -107,8 +110,16 @@ function waitForSignIn(call: ToolCall, person: ConnectionPerson, stale: Connecti
   }
   return oneCard(`connect ${sessionId} ${connector.id} ${person.userId}`, call.signal, async (signal) => {
     const settled = new AbortController()
+    let failed: string | null = null
     const stopListening = onConnectionChange(() => {
       if (connected()) settled.abort()
+    })
+    const link = startLinkFor(connector, person.userId)
+    // The service's page cannot tell this server's verdict, so a sign-in from this card's link that ends without a connection ends the wait.
+    const stopFailures = onSignInFailed((failure) => {
+      if (link.token === null || failure.link !== link.token) return
+      failed = failure.message
+      settled.abort()
     })
     try {
       if (connected()) return "yes"
@@ -117,11 +128,13 @@ function waitForSignIn(call: ToolCall, person: ConnectionPerson, stale: Connecti
         person,
         connector,
         signal: AbortSignal.any([signal, settled.signal, AbortSignal.timeout(ANSWER_WAIT_MS)]),
-      }, stale.state !== "disconnected")
+      }, stale.state !== "disconnected", link.url)
       if (connected()) return "yes"
+      if (failed !== null) return { failed }
       return answer.action === "decline" ? "no" : "late"
     } finally {
       stopListening()
+      stopFailures()
     }
   })
 }
@@ -139,6 +152,9 @@ async function requireConnection(call: ToolCall, person: ConnectionPerson, unusa
   const name = nameOf(person.userId)
   if (outcome === "no") throw new Refused("declined", `${connector.name}: ${name} chose not to connect it now. Go on without it and do not ask again in this turn.`)
   if (outcome === "late") throw new Refused("not_connected", `${connector.name}: ${name} has not connected it yet. They can do it under Connections, then ask again.`)
+  if (typeof outcome === "object") {
+    throw new Refused("sign_in_failed", `${connector.name}: ${name}'s sign-in did not connect. ${outcome.failed} Tell them, and go on without it in this turn.`)
+  }
   return true
 }
 

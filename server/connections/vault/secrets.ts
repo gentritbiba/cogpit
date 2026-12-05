@@ -33,10 +33,15 @@ const ownerSchema = z.discriminatedUnion("type", [
 const providerSchema = z.enum(["google", "slack"]).nullable()
 const authMethodSchema = z.enum(["client_secret_basic", "client_secret_post", "none"])
 
-/** The OAuth client a login belongs to. An app's secret stays with the app, so replacing it there is enough. */
+/**
+ * The OAuth client a login belongs to. An app's secret stays with the app, so
+ * replacing it there is enough. A sign-in service's stays with the service at
+ * `url`, which renews the login.
+ */
 const grantClientSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("app"), appId: z.string(), clientId: z.string() }),
   z.object({ type: z.literal("registered"), clientId: z.string(), clientSecret: z.string().nullable() }),
+  z.object({ type: z.literal("service"), url: z.string(), clientId: z.string() }),
 ])
 
 const grantSchema = z.object({
