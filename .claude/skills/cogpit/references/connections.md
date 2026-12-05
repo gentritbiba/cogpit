@@ -35,8 +35,11 @@ see a password or token, and you never need one.
   turned it off for this session with the Connections chip beside the
   composer.
 - A connection set up mid-session reaches you from the session's next message.
-- Google and Slack need the user's own app, registered once under Connections →
-  Manage → Sign-in apps, which shows every step. Other services register
-  themselves.
+- Google works without setup, through Cogpit's sign-in service. On the same
+  computer as Cogpit the connection finishes by itself; from another computer,
+  Google's page shows a short code the user enters in Cogpit, on the card's
+  page or under Connections. Never ask for that code in the chat.
+  Slack needs the user's own app, registered once under Connections → Manage →
+  Sign-in apps, which shows every step. Other services register themselves.
 - Read-only tools, or a chosen list of tools, are a setting of the
   connection. You can't get around it; tell the user if a task needs more.

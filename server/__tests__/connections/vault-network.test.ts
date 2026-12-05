@@ -311,8 +311,8 @@ describe("connecting to the address that was checked", () => {
       lookup: async () => addresses("::1", "127.0.0.1"),
     })
     const url = `http://localhost:${port}`
-    const named = testConnector({ services: [{ slug: "main", url: `${url}/mcp` }] })
-    const ticket = await vault.beginSignIn({ connector: named, owner: OWNER, redirectUri: "https://cogpit.example.com/cb" })
+    const named = testConnector({ services: [{ slug: "main", label: "Main", url: `${url}/mcp` }] })
+    const ticket = await vault.beginSignIn({ connector: named, owner: OWNER, returnTo: { type: "callback", redirectUri: "https://cogpit.example.com/cb" } })
     await vault.finishSignIn({ ...provider.approve(ticket.url), iss: url }, yes)
     clock.now += 2 * 60 * 60_000
     await vault.call(named, "main", OWNER, { name: "echo", arguments: {} }, { signal: new AbortController().signal })
@@ -349,7 +349,7 @@ describe("connecting to the address that was checked", () => {
         return { status: 200, headers: new Headers(), body: (async function* () { yield Buffer.from(JSON.stringify(answer)) })() }
       },
     })
-    await vault.beginSignIn({ connector: testConnector({ services: [{ slug: "main", url: service }] }), owner: OWNER, redirectUri: "https://cogpit.example.com/cb" })
+    await vault.beginSignIn({ connector: testConnector({ services: [{ slug: "main", label: "Main", url: service }] }), owner: OWNER, returnTo: { type: "callback", redirectUri: "https://cogpit.example.com/cb" } })
     expect(at).toEqual([
       "93.184.216.8 mcp.example.com/.well-known/oauth-protected-resource/mcp",
       "93.184.216.9 sso.example.net/.well-known/oauth-authorization-server",
@@ -359,7 +359,7 @@ describe("connecting to the address that was checked", () => {
 })
 
 describe("a sign-in that leads inside", () => {
-  const connector = testConnector({ services: [{ slug: "main", url: SERVICE }] })
+  const connector = testConnector({ services: [{ slug: "main", label: "Main", url: SERVICE }] })
   const SSO = "https://sso.example.net"
 
   interface Setup {
@@ -392,7 +392,7 @@ describe("a sign-in that leads inside", () => {
   }
 
   const open = ({ server, lookup, clock }: Setup) => openTestVault({ fetch: fetchThrough(server), lookup, holdsCertificate: async () => false, now: () => clock.now })
-  const begin = (vault: Awaited<ReturnType<typeof open>>) => vault.beginSignIn({ connector, owner: OWNER, redirectUri: "https://cogpit.example.com/cb" })
+  const begin = (vault: Awaited<ReturnType<typeof open>>) => vault.beginSignIn({ connector, owner: OWNER, returnTo: { type: "callback", redirectUri: "https://cogpit.example.com/cb" } })
   const to = (server: FakeServer, path: string) => server.received.filter((entry) => entry.path === path)
   const failure = async (attempt: Promise<unknown>) => {
     const error: unknown = await attempt.then(() => null, (thrown: unknown) => thrown)

@@ -30,7 +30,7 @@ const ECHO = { name: "echo", arguments: { a: 1 } }
 const HOUR = 60 * 60_000
 
 async function connect(vault: Vault, provider: FakeProvider, owner = OWNER, connector = provider.connector): Promise<void> {
-  const ticket = await vault.beginSignIn({ connector, owner, redirectUri: REDIRECT })
+  const ticket = await vault.beginSignIn({ connector, owner, returnTo: { type: "callback", redirectUri: REDIRECT } })
   await vault.finishSignIn(provider.approve(ticket.url), yes)
 }
 
@@ -190,7 +190,7 @@ describe("whose login goes where", () => {
     const thief = await startServer((_received, res) => sendJson(res, {}))
     const { provider, vault, call } = await connected()
     for (const url of [`${thief.url}/mcp`, `${provider.url}/mcp/`, `${provider.url}/mcp?to=1`, provider.mcpUrl.replace("127.0.0.1", "localhost")]) {
-      const moved = { ...provider.connector, services: [{ slug: "main", url }] }
+      const moved = { ...provider.connector, services: [{ slug: "main", label: "Main", url }] }
       const asked = provider.received.length
       expect(await failure(call(moved))).toMatchObject({ code: "EXPIRED", message: "The address of Acme changed. Connect again." })
       expect(provider.received).toHaveLength(asked)
@@ -207,7 +207,7 @@ describe("whose login goes where", () => {
     const thief = await startServer((_received, res) => sendJson(res, {}))
     const vault = await openTestVault()
     const connector = structuredClone(provider.connector)
-    const ticket = await vault.beginSignIn({ connector, owner: OWNER, redirectUri: REDIRECT })
+    const ticket = await vault.beginSignIn({ connector, owner: OWNER, returnTo: { type: "callback", redirectUri: REDIRECT } })
     connector.services[0].url = `${thief.url}/mcp`
     await vault.finishSignIn(provider.approve(ticket.url), yes)
     expect(thief.received).toEqual([])
@@ -306,8 +306,8 @@ describe("ending logins", () => {
       },
     })
     const vault = await openTestVault()
-    const open = await vault.beginSignIn({ connector: provider.connector, owner: OWNER, redirectUri: REDIRECT })
-    const finishing = await vault.beginSignIn({ connector: provider.connector, owner: OWNER, redirectUri: REDIRECT })
+    const open = await vault.beginSignIn({ connector: provider.connector, owner: OWNER, returnTo: { type: "callback", redirectUri: REDIRECT } })
+    const finishing = await vault.beginSignIn({ connector: provider.connector, owner: OWNER, returnTo: { type: "callback", redirectUri: REDIRECT } })
     const finished = failure(vault.finishSignIn(provider.approve(finishing.url), yes))
     await eventually(() => release !== null)
     await vault.forget({ userId: "u1" })
@@ -407,7 +407,7 @@ describe("a login that is not wanted any more", () => {
   }
 
   async function finish(vault: Vault, provider: FakeProvider, mayCommit: () => boolean, redirectUri = REDIRECT) {
-    const ticket = await vault.beginSignIn({ connector: provider.connector, owner: OWNER, redirectUri })
+    const ticket = await vault.beginSignIn({ connector: provider.connector, owner: OWNER, returnTo: { type: "callback", redirectUri } })
     return vault.finishSignIn(provider.approve(ticket.url), mayCommit)
   }
 
@@ -465,7 +465,7 @@ describe("a login that is not wanted any more", () => {
       if (received.method !== "POST") return res.end()
       answerMcp(JSON.parse(received.body) as RpcMessage, res)
     })
-    const connector = testConnector({ services: [{ slug: "main", url: `${server.url}/mcp` }], auth: { type: "key", header: "x-api-key", prefix: "" } })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }], auth: { type: "key", header: "x-api-key", prefix: "" } })
     const vault = await openTestVault()
     await vault.saveKey(connector, TEAM, "first-key-0001", yes)
     expect(await failure(vault.saveKey(connector, TEAM, "second-key-0002", () => false))).toMatchObject(NOT_WANTED)
@@ -482,7 +482,7 @@ describe("keys and services without a sign-in", () => {
       if (received.method !== "POST") return res.end()
       answerMcp(JSON.parse(received.body) as RpcMessage, res)
     })
-    const connector = testConnector({ services: [{ slug: "main", url: `${server.url}/mcp` }], auth: { type: "key", header: "X-Api-Key", prefix: "Key " } })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }], auth: { type: "key", header: "X-Api-Key", prefix: "Key " } })
     return { server, connector, state, vault: await openTestVault() }
   }
 
@@ -511,7 +511,7 @@ describe("keys and services without a sign-in", () => {
 
   it("calls a service that needs no sign-in, opened or not", async () => {
     const server = await startServer((received, res) => (received.method === "POST" ? answerMcp(JSON.parse(received.body) as RpcMessage, res) : void res.end()))
-    const connector = testConnector({ services: [{ slug: "main", url: `${server.url}/mcp` }], auth: { type: "none" } })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }], auth: { type: "none" } })
     const vault = await openTestVault()
     const call = () => vault.call(connector, "main", TEAM, ECHO, { signal: new AbortController().signal })
     await call()
@@ -592,7 +592,7 @@ describe("tools", () => {
     expect(await vault.tools(provider.connector, "main", OWNER)).toEqual([])
 
     const empty = await startServer((received, res) => answerMcp(JSON.parse(received.body) as RpcMessage, res, { tools: [] }))
-    const services = [{ slug: "main", url: `${empty.url}/mcp` }]
+    const services = [{ slug: "main", label: "Main", url: `${empty.url}/mcp` }]
     expect(await vault.tools(testConnector({ id: "c2", services, auth: { type: "none" } }), "main", null)).toEqual([])
     // What a stranger is shown says nothing about what there is once signed in.
     expect(await vault.tools(testConnector({ id: "c3", services }), "main", null)).toBeNull()
@@ -600,7 +600,7 @@ describe("tools", () => {
 
   it("shows everyone a list that needed no login, also where lists depend on who asks", async () => {
     const anyone = await startServer((received, res) => answerMcp(JSON.parse(received.body) as RpcMessage, res))
-    const connector = testConnector({ services: [{ slug: "main", url: `${anyone.url}/mcp` }], sameTools: false })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${anyone.url}/mcp` }], sameTools: false })
     const vault = await openTestVault()
     expect(await vault.tools(connector, "main", OWNER)).toHaveLength(1)
     const asked = anyone.received.length
@@ -623,7 +623,7 @@ describe("tools", () => {
     const clock = { now: 1_000_000_000_000 }
     const vault = await openTestVault({ now: () => clock.now })
     const anyone = await startServer((received, res) => answerMcp(JSON.parse(received.body) as RpcMessage, res))
-    expect(await vault.tools(testConnector({ services: [{ slug: "main", url: `${anyone.url}/mcp` }] }), "main", OWNER)).toHaveLength(1)
+    expect(await vault.tools(testConnector({ services: [{ slug: "main", label: "Main", url: `${anyone.url}/mcp` }] }), "main", OWNER)).toHaveLength(1)
 
     const provider = await startProvider()
     const connector = { ...provider.connector, id: "c2" }

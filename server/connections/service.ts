@@ -4,6 +4,7 @@ import { connectionsDirectory } from "./directory"
 import { openVault } from "./vault"
 import type { CredentialOwner, StoredConnection, UpstreamTool, Vault, VaultConnector } from "./vault/types"
 import { identifyFor, presetById } from "./presets"
+import { SERVICE_ADDRESS_PROBLEM, signInServiceSetting } from "./signInService"
 import { connectorById, listConnectors, mayUse, wasOnDisk } from "./store"
 
 /** The open vault, and what the server remembers of it so a list never waits on it. */
@@ -142,7 +143,7 @@ export function vaultConnector(connector: Connector): VaultConnector {
   return {
     id: connector.id,
     name: connector.name,
-    services: connector.services.map(({ slug, url }) => ({ slug, url })),
+    services: connector.services.map(({ slug, label, url }) => ({ slug, label, url })),
     auth: connector.auth,
     provider: provider ?? apps.find((app) => connector.auth.type === "oauth" && app.id === connector.auth.appId)?.provider ?? null,
     sameTools: hasSameTools(connector),
@@ -155,6 +156,17 @@ function hasSameTools(connector: Connector): boolean {
   return connector.presetId !== null || connector.kind === "shared"
 }
 
+/** Google's, without an app of its own. */
+function signsInThroughService(connector: Connector): boolean {
+  const { auth } = connector
+  return auth.type === "oauth" && auth.appId === null && vaultConnector(connector).provider === "google"
+}
+
+/** The sign-in service a connector signs in through; null for one that does not, or while the service's address is wrong. */
+export function signInServiceFor(connector: Connector): string | null {
+  return signsInThroughService(connector) ? signInServiceSetting().url : null
+}
+
 /** What keeps anyone from signing in to a connector; null when nothing does. */
 export function setupProblem(connector: Connector): string | null {
   const preset = presetById(connector.presetId)
@@ -162,6 +174,7 @@ export function setupProblem(connector: Connector): string | null {
   if (connector.auth.type !== "oauth" || (provider === null && connector.auth.appId === null)) return null
   const { appId } = connector.auth
   if (appId !== null && apps.some((app) => app.id === appId)) return null
+  if (signsInThroughService(connector)) return signInServiceSetting().url === null ? SERVICE_ADDRESS_PROBLEM : null
   if (provider === "google") return "Set up Google sign-in first"
   if (provider === "slack") return "Set up the Slack app first"
   return "Its sign-in app is missing"

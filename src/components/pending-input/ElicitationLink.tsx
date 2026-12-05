@@ -2,7 +2,7 @@ import { useState } from "react"
 import { ExternalLink } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/Spinner"
-import { START_HASH } from "@/components/connections/startHash"
+import { cardStartHash, START_HASH } from "@/components/connections/startHash"
 import { useDeviceId } from "@/contexts/DevicePaneContext"
 import type { ElicitationAnswer } from "@/lib/agentPromptsApi"
 import { deviceLink, LOCAL_DEVICE_ID } from "@/lib/device"
@@ -25,16 +25,25 @@ function signInReturnsTo(url: string, here: URL): string | null {
   }
 }
 
+/** The card a sign-in link starts for. */
+function cardOf(url: string): string | null {
+  const path = url.startsWith("/") ? url : URL.canParse(url) ? new URL(url).pathname : ""
+  return path.startsWith(`${CONNECTION_START_PATH}/`) ? path.slice(CONNECTION_START_PATH.length + 1) || null : null
+}
+
 /**
  * Where a card's link opens, on the machine the request came from. A sign-in
  * that would come back anywhere but the address this browser is at, which is
  * only ever this machine's, signs in from that machine's Connections page
- * instead, which comes back to the address the browser reached it at.
+ * instead, which comes back to the address the browser reached it at, and
+ * answers for the card.
  */
 function linkOnDevice(url: string, deviceId: string, here: URL): string {
   const returnsTo = signInReturnsTo(url, here)
   const opensHere = returnsTo === null || (deviceId === LOCAL_DEVICE_ID && returnsTo === here.origin)
-  return deviceLink(opensHere ? url : `/${START_HASH}`, deviceId)
+  if (opensHere) return deviceLink(url, deviceId)
+  const card = cardOf(url)
+  return deviceLink(`/${card === null ? START_HASH : cardStartHash(card)}`, deviceId)
 }
 
 interface ElicitationLinkProps {

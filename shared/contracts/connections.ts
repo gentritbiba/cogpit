@@ -47,6 +47,13 @@ export const CONNECTIONS_API = 1
 export const CONNECTION_START_PATH = "/api/connections/start"
 export const CARD_CALLBACK_HOST = "127.0.0.1"
 
+/**
+ * Where the sign-in service sends a browser on this computer back to once
+ * Google answered: `?id=<sign-in>&handle=<one-time handle>`. It is the only
+ * address the service sends a browser to with a handle, always on loopback.
+ */
+export const SERVICE_RETURN_PATH = "/api/connections/service-return"
+
 // ── What a member sees ─────────────────────────────────────────────
 
 export interface MyConnection {
@@ -74,11 +81,30 @@ export interface MyConnectionsResponse {
   shared: boolean
 }
 
-/** POST /api/connections/:id/sign-in — own account, or an admin for a shared one. */
+/** POST /api/connections/:id/sign-in — own account, or an admin for a shared one. Answers `SignInStart`. */
+export interface StartSignIn {
+  /**
+   * `code`: whoever signs in types the code Google's page shows into Cogpit,
+   * rather than their browser coming back to it on this computer. Asked for
+   * where coming back is uncertain, as through the hub, or did not work.
+   */
+  handoff?: "code"
+  /** The card whose link led here, when the sign-in answers for it. */
+  card?: string
+}
+
 export interface SignInStart {
   /** The service's sign-in page, for a new tab. */
   url: string
   expiresAt: number
+  /** This sign-in, as its status and code name it. */
+  attempt: string
+  /**
+   * Through the sign-in service: the browser comes back to Cogpit on this
+   * computer (`return`), or its person types a code (`code`). Null for a
+   * sign-in that comes back to Cogpit's callback.
+   */
+  handoff: "return" | "code" | null
 }
 
 /** POST /api/connections/:id/key. Answers `ConnectionStatus`. */
@@ -86,7 +112,28 @@ export interface SaveKeyRequest {
   key: string
 }
 
-// POST /api/connections/:id/cancel-sign-in answers { ok: true }: what the caller started can no longer finish.
+/**
+ * GET /api/connections/:id/sign-in?attempt=<attempt> — how one of the caller's
+ * sign-ins to it stands, for one that does not finish on a page of Cogpit's.
+ */
+export interface SignInOutcome {
+  /** It connected: this sign-in, whatever others to the connection did. */
+  connected: boolean
+  /** Whose account it connected, when it did and the service said; null otherwise. */
+  account: string | null
+  /** Why it did not connect; null while it is under way or connected. */
+  failed: string | null
+  /**
+   * It waits for the code Google's page showed, to be entered here with
+   * POST /api/connections/:id/sign-in/code `{ attempt, code }`; `wrong` when the
+   * last one entered was not it. Null otherwise.
+   */
+  code: "needed" | "wrong" | null
+}
+
+// POST /api/connections/:id/cancel-sign-in { attempt } answers `SignInOutcome`: that sign-in of the caller's can no
+// longer finish, unless it already connected or failed, which it says. Without `attempt`, every one of theirs to it
+// ends, and it answers { ok: true }.
 // POST /api/connections/:id/disconnect answers `ConnectionStatus`.
 
 export interface ConnectorTool {
@@ -202,6 +249,23 @@ export interface ConnectorPreset {
   services: PresetService[]
 }
 
+/**
+ * The sign-in service Google sign-ins go through where no Google app of your
+ * own is set up: Cogpit's at auth.cogpit.dev, or a deployment of the same
+ * Worker. It holds the app's secret, so this server needs none.
+ */
+export interface SignInServiceSetting {
+  /** Null while COGPIT_SIGNIN_SERVICE_URL names no service and no admin chose one: Google then needs an app of your own. */
+  url: string | null
+  /** Where an empty setting goes back to; null while COGPIT_SIGNIN_SERVICE_URL names no service. */
+  defaultUrl: string | null
+}
+
+/** PUT /api/connections/sign-in-service — admin. An empty `url` goes back to the default. Answers `SignInServiceSetting`. */
+export interface SaveSignInService {
+  url: string
+}
+
 /** GET /api/connections/admin — admin. */
 export interface AdminConnectionsResponse {
   connectors: AdminConnector[]
@@ -210,6 +274,8 @@ export interface AdminConnectionsResponse {
   hostAccess: HostAccess
   /** The redirect URL to register with a provider, at the server's public address or, where the edition allows it, the one this browser reached; null while there is none. */
   callbackUrl: string | null
+  /** Absent from a server that predates the sign-in service, which needs a Google app before anyone signs in to Google. */
+  signInService?: SignInServiceSetting
 }
 
 /** POST /api/connections/admin — from a preset, or a custom address. Answers `AdminConnector`. */

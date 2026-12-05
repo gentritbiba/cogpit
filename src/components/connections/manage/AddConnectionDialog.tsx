@@ -54,6 +54,7 @@ function AddConnection({ start, onClose, admin, mine, onSetUpApp }: AddConnectio
         <NewConnectorForm
           preset={step.preset}
           apps={admin.apps}
+          signInService={admin.signInService}
           onBack={() => setStep({ name: "pick" })}
           onCreated={(connector) => setStep({ name: "added", connector })}
         />

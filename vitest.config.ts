@@ -61,6 +61,7 @@ export default defineConfig({
             "packages/plugin-sdk/**/*.test.ts",
             "packages/plugin-tools/**/*.test.ts",
             "packages/telemetry-ingest/**/*.test.ts",
+            "packages/auth-relay/**/*.test.ts",
             ...(withTeam ? ["editions/team/tests/**/*.test.{ts,tsx}"] : []),
           ],
           exclude: ["**/node_modules/**", ...(withTeam ? ["editions/team/tests/ui/**"] : [])],

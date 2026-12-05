@@ -259,6 +259,20 @@ describe("the tools to connect, on a personal server's home", () => {
     expect(server.sent("POST", `${MINE}/google-1/sign-in`)).toHaveLength(1)
   })
 
+  it("connects Google through the sign-in service, asking for no client ID", async () => {
+    server.admin = { ...server.admin, signInService: { url: "https://auth.cogpit.dev", defaultUrl: "https://auth.cogpit.dev" } }
+    acceptConnect("google-1")
+    vi.stubGlobal("open", vi.fn(() => ({ opener: window })))
+    const { user } = renderCard()
+
+    await user.click(within(await card()).getByRole("button", { name: "Connect Google Workspace" }))
+
+    expect(await screen.findByText("Waiting for you to finish signing in…")).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(server.sent("POST", ADMIN)).toEqual([expect.objectContaining({ presetId: "google", kind: "personal", appId: null })])
+    expect(server.sent("POST", `${MINE}/google-1/sign-in`)).toHaveLength(1)
+  })
+
   it("adds nothing when the sign-in app setup is left", async () => {
     const { user } = renderCard()
 

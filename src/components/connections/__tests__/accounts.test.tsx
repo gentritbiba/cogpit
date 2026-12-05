@@ -2,10 +2,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { EditionIdentity } from "@/edition/contract"
-import { setActiveIdentity } from "@/lib/device"
-import type { NewConnector } from "../../../../shared/contracts/connections"
+import { commitDeviceSwitch, pinActiveDevice, setActiveIdentity } from "@/lib/device"
+import type { NewConnector, SignInOutcome, SignInStart } from "../../../../shared/contracts/connections"
 import { ConnectionsView } from "../ConnectionsView"
 import { CONNECTIONS_VIEW } from "../registration"
+import { __resetSignInsForTest } from "../signIn"
+import { takeCardFor, takeStartHash } from "../startHash"
 import { connection, connectionsServer, connector, json, resetConnections, status, type ConnectionsServer } from "./connectionsUi"
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
@@ -16,10 +18,26 @@ const SIGN_IN_URL = "https://app.clickup.example.com/oauth"
 let server: ConnectionsServer
 let open: ReturnType<typeof vi.fn>
 
+/** How a sign-in under way stands, as a cancel of it says once it is over. */
+const STILL_OPEN: SignInOutcome = { connected: false, account: null, failed: null, code: null }
+/** The sign-in a switch to a code starts. */
+const CODE_START: SignInStart = { url: "https://auth.example.com/google/begin?id=2", expiresAt: 0, attempt: "attempt-2", handoff: "code" }
+
 /** A sign-in the service answers, in a tab the browser opened or blocked. */
-function allowSignIn(page: object | null = { opener: window }) {
+/** The server starts sign-in `attempt-1`, which connected once the connection shows a new sign-in. */
+function allowSignIn(page: object | null = { opener: window }, handoff: SignInStart["handoff"] = null) {
   open.mockReturnValue(page)
-  server.on("POST", "/api/connections/clickup/sign-in", () => json({ url: SIGN_IN_URL, expiresAt: 0 }))
+  const clickup = () => server.mine.find(({ id }) => id === "clickup")?.status
+  let before: number | null = null
+  server.on("POST", "/api/connections/clickup/sign-in", () => {
+    before = clickup()?.connectedAt ?? null
+    return json({ url: SIGN_IN_URL, expiresAt: 0, attempt: "attempt-1", handoff } satisfies SignInStart)
+  })
+  server.on("GET", "/api/connections/clickup/sign-in", () => {
+    const now = clickup()
+    const connected = now?.state === "connected" && now.connectedAt !== before
+    return json({ connected, account: connected ? now.account : null, failed: null, code: null } satisfies SignInOutcome)
+  })
   return page
 }
 
@@ -158,6 +176,264 @@ describe("signing in", () => {
     expect(server.reads("/api/connections")).toHaveLength(reads)
   })
 
+  it("says why a sign-in that ends on the server did not connect, and stops waiting", async () => {
+    allowSignIn()
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ failed: null }))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(toast.error).not.toHaveBeenCalled()
+
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ failed: "ClickUp did not accept this sign-in. Connect again." }))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith("ClickUp did not accept this sign-in. Connect again.")
+    expect(screen.queryByText("Waiting for you to finish signing in…")).not.toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Connect ClickUp" })).toBeInTheDocument()
+  })
+
+  it("asks for the code Google's page shows when the sign-in waits for it, and says when it was wrong", async () => {
+    allowSignIn()
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+    expect(screen.queryByLabelText("Enter the code Google's page shows")).not.toBeInTheDocument()
+
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ failed: null, code: "needed" }))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    server.on("POST", "/api/connections/clickup/sign-in/code", () => json({ ok: true }))
+    await user.type(await screen.findByLabelText("Enter the code Google's page shows"), "abc-234")
+    await user.click(screen.getByRole("button", { name: "Connect" }))
+    // For the sign-in it was shown for, whatever else was started meanwhile.
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/sign-in/code")).toEqual([{ attempt: "attempt-1", code: "abc-234" }]))
+    expect(server.reads("/api/connections/clickup/sign-in").at(-1)).toBe("/api/connections/clickup/sign-in?attempt=attempt-1")
+    await waitFor(() => expect(screen.queryByLabelText("Enter the code Google's page shows")).not.toBeInTheDocument())
+
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ failed: null, code: "wrong" }))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(await screen.findByText("That code is not right. Check it and enter it again.")).toBeInTheDocument()
+    expect(screen.getByText("Waiting for you to finish signing in…")).toBeInTheDocument()
+  })
+
+  it("cancels a sign-in whose browser did not come back to this computer, and starts another with a code", async () => {
+    allowSignIn({ opener: window }, "return")
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    server.on("POST", "/api/connections/clickup/sign-in", () => json(CODE_START))
+    await user.click(screen.getByRole("button", { name: "Use a code instead" }))
+
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/sign-in")).toEqual([{}, { handoff: "code" }]))
+    expect(server.sent("POST", "/api/connections/clickup/cancel-sign-in")).toEqual([{ attempt: "attempt-1" }])
+    expect(open).toHaveBeenLastCalledWith(CODE_START.url, "_blank")
+    expect(screen.queryByRole("button", { name: "Use a code instead" })).not.toBeInTheDocument()
+  })
+
+  it("keeps a sign-in whose cancel did not get through before another account came on screen, for its own account to go on with", async () => {
+    allowSignIn({ opener: window }, "return")
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => {
+      setActiveIdentity("u_bob")
+      return json({ error: "The server could not be reached." }, 502)
+    })
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    await user.click(screen.getByRole("button", { name: "Use a code instead" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("You switched to another machine or account")))
+
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))
+    server.on("POST", "/api/connections/clickup/sign-in", () => json(CODE_START))
+    act(() => setActiveIdentity(null))
+    await user.click(await screen.findByRole("button", { name: "Use a code instead" }))
+    await waitFor(() => expect(open).toHaveBeenLastCalledWith(CODE_START.url, "_blank"))
+    expect(server.sent("POST", "/api/connections/clickup/cancel-sign-in")).toEqual([{ attempt: "attempt-1" }, { attempt: "attempt-1" }])
+  })
+
+  it("starts one code sign-in for a double click, even when the first would have failed", async () => {
+    allowSignIn({ opener: window }, "return")
+    let answer = (_response: Response) => {}
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => new Promise<Response>((resolve) => {
+      answer = resolve
+    }))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    server.on("POST", "/api/connections/clickup/sign-in", () => json(CODE_START))
+    await user.dblClick(screen.getByRole("button", { name: "Use a code instead" }))
+    answer(json(STILL_OPEN))
+
+    await waitFor(() => expect(open).toHaveBeenLastCalledWith(CODE_START.url, "_blank"))
+    expect(server.sent("POST", "/api/connections/clickup/cancel-sign-in")).toEqual([{ attempt: "attempt-1" }])
+    expect(server.sent("POST", "/api/connections/clickup/sign-in")).toEqual([{}, { handoff: "code" }])
+    expect(screen.getByText("Waiting for you to finish signing in…")).toBeInTheDocument()
+  })
+
+  it("says the sign-in connected, rather than starting another with a code, when it connected first", async () => {
+    allowSignIn({ opener: window }, "return")
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json({ ...STILL_OPEN, connected: true, account: "dana@example.com" }))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    await user.click(screen.getByRole("button", { name: "Use a code instead" }))
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("ClickUp connected as dana@example.com"))
+    expect(server.sent("POST", "/api/connections/clickup/sign-in")).toEqual([{}])
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("Waiting for you to finish signing in…")).not.toBeInTheDocument()
+  })
+
+  it("starts the sign-in with a code for a card whose link is still saved, and for no card otherwise", async () => {
+    allowSignIn({ opener: window }, "return")
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+    window.history.replaceState(null, "", "/#connections/card/card-2")
+    expect(takeStartHash()).toBe(true)
+
+    server.on("POST", "/api/connections/clickup/sign-in", () => json(CODE_START))
+    await user.click(screen.getByRole("button", { name: "Use a code instead" }))
+
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/sign-in")).toEqual([{}, { handoff: "code", card: "card-2" }]))
+  })
+
+  it("asks for a code for a sign-in on a machine through the hub, and answers for the card the address names", async () => {
+    window.history.replaceState(null, "", "/d/box/#connections/card/card-1")
+    expect(takeStartHash()).toBe(true)
+    open.mockReturnValue({ opener: window })
+    server.on("POST", "/hub/box/api/connections/clickup/sign-in", () => json({ url: SIGN_IN_URL, expiresAt: 0, attempt: "attempt-1", handoff: "code" } satisfies SignInStart))
+    const { user } = renderView()
+
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+
+    await waitFor(() => expect(server.sent("POST", "/hub/box/api/connections/clickup/sign-in")).toEqual([{ handoff: "code", card: "card-1" }]))
+  })
+
+  it("waits on its own sign-in, not on one another tab finished", async () => {
+    allowSignIn()
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    // Another tab's sign-in connected; this one still waits for its code.
+    server.mine = [connection("clickup", "ClickUp", { status: status("connected", { account: "Alice", connectedAt: 9 }) })]
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ connected: false, account: null, failed: null, code: "needed" } satisfies SignInOutcome))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Enter the code Google's page shows")).toBeInTheDocument()
+
+    // It names the account this sign-in connected, not the one the connection showed when it was read.
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ connected: true, account: "dana@example.com", failed: null, code: null } satisfies SignInOutcome))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith("ClickUp connected as dana@example.com")
+  })
+
+  it("takes a card's link to the machine and account it was opened on, and to no other", async () => {
+    window.history.replaceState(null, "", "/d/box/#connections/card/card-1")
+    expect(takeStartHash()).toBe(true)
+    open.mockReturnValue({ opener: window })
+    const started = { url: SIGN_IN_URL, expiresAt: 0, attempt: "attempt-1", handoff: "code" } satisfies SignInStart
+    server.on("POST", "/hub/other/api/connections/clickup/sign-in", () => json(started))
+    server.on("POST", "/hub/box/api/connections/clickup/sign-in", () => json(started))
+    // Another machine came on screen in the same tab.
+    commitDeviceSwitch("other")
+    const { user, unmount } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await waitFor(() => expect(server.sent("POST", "/hub/other/api/connections/clickup/sign-in")).toEqual([{ handoff: "code" }]))
+    unmount()
+
+    // Back on the machine it was for, it is gone: a switch left it behind.
+    __resetSignInsForTest()
+    window.history.replaceState(null, "", "/d/box/")
+    renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await waitFor(() => expect(server.sent("POST", "/hub/box/api/connections/clickup/sign-in")).toEqual([{ handoff: "code" }]))
+  })
+
+  it("leaves a card's link behind at a switch of machine or account, even with nothing started meanwhile", async () => {
+    allowSignIn()
+    const { user } = renderView()
+    const throughHistory = (path: string) => {
+      window.history.pushState(null, "", path)
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    }
+    for (const away of [() => commitDeviceSwitch("other"), () => setActiveIdentity("u_bob"), () => throughHistory("/d/other/")]) {
+      window.history.replaceState(null, "", "/#connections/card/card-1")
+      setActiveIdentity("u_alice")
+      expect(takeStartHash()).toBe(true)
+      away()
+      // Straight back, without a sign-in anywhere in between.
+      throughHistory("/")
+      setActiveIdentity("u_alice")
+      expect(takeCardFor(pinActiveDevice())).toBeNull()
+    }
+    // The first account signed in after the link was opened is its own.
+    window.history.replaceState(null, "", "/#connections/card/card-2")
+    setActiveIdentity(null)
+    expect(takeStartHash()).toBe(true)
+    setActiveIdentity("u_alice")
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/sign-in")).toEqual([{ card: "card-2" }]))
+  })
+
+  it("takes a card's link to no other account signed in on the same machine", async () => {
+    window.history.replaceState(null, "", "/#connections/card/card-1")
+    setActiveIdentity("u_alice")
+    expect(takeStartHash()).toBe(true)
+    allowSignIn()
+    setActiveIdentity("u_bob")
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/sign-in")).toEqual([{}]))
+  })
+
+  it("opens nothing for a switch to a code that comes back after Cancel, and cancels what it started", async () => {
+    allowSignIn({ opener: window }, "return")
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+    expect(open).toHaveBeenCalledTimes(1)
+
+    let answer = (_response: Response) => {}
+    server.on("POST", "/api/connections/clickup/sign-in", () => new Promise<Response>((resolve) => {
+      answer = resolve
+    }))
+    await user.click(screen.getByRole("button", { name: "Use a code instead" }))
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/sign-in")).toHaveLength(2))
+    await user.click(screen.getByRole("button", { name: "Cancel signing in to ClickUp" }))
+    answer(json(CODE_START))
+
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/cancel-sign-in")).toEqual([{ attempt: "attempt-1" }, { attempt: "attempt-1" }, { attempt: "attempt-2" }]))
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("Waiting for you to finish signing in…")).not.toBeInTheDocument()
+  })
+
+  it("takes no failure for the sign-in that was read after another account came on screen", async () => {
+    allowSignIn()
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    server.on("GET", "/api/connections/clickup/sign-in", () => {
+      setActiveIdentity("u_bob")
+      return json({ failed: "Bob's sign-in to ClickUp did not connect." })
+    })
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(toast.error).not.toHaveBeenCalled()
+
+    // Back as the account that started it, it is still waiting.
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ failed: null }))
+    act(() => setActiveIdentity(null))
+    expect(await screen.findByText("Waiting for you to finish signing in…")).toBeInTheDocument()
+  })
+
   it("looks again as soon as the person comes back to the window", async () => {
     allowSignIn()
     const { user } = renderView()
@@ -188,6 +464,26 @@ describe("signing in", () => {
     expect(screen.queryByText("Waiting for you to finish signing in…")).not.toBeInTheDocument()
   })
 
+  it.each([
+    ["start", "/api/connections/clickup/sign-in"],
+    ["cancel", "/api/connections/clickup/cancel-sign-in"],
+  ] as const)("says nothing of the account left behind when a switch to a code fails at its %s after another account came on screen", async (_step, path) => {
+    allowSignIn({ opener: window }, "return")
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+
+    server.on("POST", path, () => {
+      setActiveIdentity("u_bob")
+      return json({ error: "The sign-in service at auth.alice.example could not be reached." }, 502)
+    })
+    await user.click(screen.getByRole("button", { name: "Use a code instead" }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("You switched to another machine or account")))
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining("auth.alice.example"))
+  })
+
   it("gives the page as a link when the browser would not open it", async () => {
     allowSignIn(null)
     const { user } = renderView()
@@ -215,14 +511,15 @@ describe("signing in", () => {
 
   it("can be given up, so the page left open cannot finish it", async () => {
     allowSignIn()
-    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json({ ok: true }))
+    server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))
     const { user } = renderView()
     await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
 
     await user.click(await screen.findByRole("button", { name: "Cancel signing in to ClickUp" }))
 
     expect(screen.getByRole("button", { name: "Connect ClickUp" })).toBeInTheDocument()
-    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/cancel-sign-in")).toEqual([{}]))
+    // That sign-in alone: one in another tab goes on.
+    await waitFor(() => expect(server.sent("POST", "/api/connections/clickup/cancel-sign-in")).toEqual([{ attempt: "attempt-1" }]))
     expect(toast.error).not.toHaveBeenCalled()
   })
 
@@ -242,7 +539,7 @@ describe("signing in", () => {
     allowSignIn()
     server.on("POST", "/api/connections/clickup/cancel-sign-in", () => {
       server.mine = [connection("clickup", "ClickUp", { status: status("connected", { account: "Alice" }) })]
-      return json({ ok: true })
+      return json({ ...STILL_OPEN, connected: true, account: "Alice" })
     })
     const { user } = renderView()
     await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))

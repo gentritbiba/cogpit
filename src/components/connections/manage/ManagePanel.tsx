@@ -32,7 +32,7 @@ interface ManagePanelProps {
 
 /** What there is to connect, who may, and how. */
 export function ManagePanel({ admin, onAdd, onSetUp, onSetUpProvider, onHostAccess }: ManagePanelProps) {
-  const { connectors, presets, apps, hostAccess, callbackUrl } = admin
+  const { connectors, presets, apps, hostAccess, callbackUrl, signInService } = admin
   const shared = useConnectionSharing() !== null
   return (
     <div className="flex flex-col gap-4">
@@ -76,7 +76,7 @@ export function ManagePanel({ admin, onAdd, onSetUp, onSetUpProvider, onHostAcce
           )}
         </Card>
       )}
-      <SignInAppsPanel apps={apps} onSetUp={onSetUp} />
+      <SignInAppsPanel apps={apps} signInService={signInService} onSetUp={onSetUp} />
       <HostAccessPanel access={hostAccess} onChange={onHostAccess} />
       <p className="px-1 text-xs text-muted-foreground">Sign-ins are encrypted on this {shared ? "server" : "computer"}.</p>
     </div>

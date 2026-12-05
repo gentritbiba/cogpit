@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import type { AdminConnector, ConnectorAudience, ConnectorKind, ConnectorPreset, SignInApp } from "../../../../shared/contracts/connections"
+import type { AdminConnector, ConnectorAudience, ConnectorKind, ConnectorPreset, SignInApp, SignInServiceSetting } from "../../../../shared/contracts/connections"
 import { DialogForm } from "@/components/shared/DialogForm"
 import { useJsonMutation } from "@/hooks/useJsonMutation"
 import { pinActiveDevice } from "@/lib/device"
@@ -15,7 +15,7 @@ import { hasAudience } from "../model"
 import { useConnectionSharing } from "../sharing"
 import { SWITCHED } from "../signIn"
 import { CUSTOM_AUTH, CustomFields, isServiceAddress, type CustomAddress } from "./CustomFields"
-import { PROVIDER_LABEL, providerOf } from "./labels"
+import { needsSignInApp, PROVIDER_LABEL, providerOf } from "./labels"
 import { ServicesField } from "./ServicesField"
 import { SignInAppField } from "./SignInAppField"
 import { ToolsField } from "./ToolsField"
@@ -24,11 +24,12 @@ interface NewConnectorFormProps {
   /** Null for a custom address. */
   preset: ConnectorPreset | null
   apps: readonly SignInApp[]
+  signInService: SignInServiceSetting | undefined
   onBack: () => void
   onCreated: (connector: AdminConnector) => void
 }
 
-export function NewConnectorForm({ preset, apps, onBack, onCreated }: NewConnectorFormProps) {
+export function NewConnectorForm({ preset, apps, signInService, onBack, onCreated }: NewConnectorFormProps) {
   const id = useId()
   const sharing = useConnectionSharing()
   const provider = providerOf(preset)
@@ -135,7 +136,7 @@ export function NewConnectorForm({ preset, apps, onBack, onCreated }: NewConnect
         )}
       </FieldGroup>
 
-      {provider !== null && providerApps.length === 0 && (
+      {provider !== null && needsSignInApp(provider, apps, signInService) && (
         <Alert role="note">
           <Info />
           <AlertDescription>

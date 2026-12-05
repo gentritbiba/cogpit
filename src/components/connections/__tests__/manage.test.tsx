@@ -433,6 +433,82 @@ describe("sign-in apps", () => {
   })
 })
 
+describe("Google's sign-in service", () => {
+  const SERVICE = "https://auth.cogpit.dev"
+  const PATH = "/api/connections/sign-in-service"
+
+  beforeEach(() => {
+    server.admin = { ...server.admin, signInService: { url: SERVICE, defaultUrl: SERVICE } }
+  })
+
+  it("signs people in to Google with no app of yours, which you can point elsewhere, or override with your own app", async () => {
+    const user = await openManage()
+
+    const google = await row("Google sign-in")
+    expect(google.getByText("Signs in through the sign-in service")).toBeInTheDocument()
+    expect(google.getByLabelText("Sign-in service")).toHaveValue(SERVICE)
+    expect(google.queryByRole("button", { name: "Set up Google" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Set up Slack" })).toBeInTheDocument()
+
+    await user.click(google.getByRole("button", { name: "Use your own Google app" }))
+    expect(await screen.findByRole("dialog", { name: "Set up Google sign-in" })).toBeInTheDocument()
+  })
+
+  it("saves the address of your own deployment, and says what is wrong with one", async () => {
+    server.on("PUT", PATH, (body) => {
+      const { url } = body as { url: string }
+      if (url.endsWith("/path")) return json({ error: "Enter the service's address alone, such as https://auth.example.com" }, 400)
+      server.admin = { ...server.admin, signInService: { url, defaultUrl: SERVICE } }
+      return json(server.admin.signInService)
+    })
+    const user = await openManage()
+    const google = await row("Google sign-in")
+    const field = google.getByLabelText("Sign-in service")
+    expect(google.getByRole("button", { name: "Save" })).toBeDisabled()
+
+    await user.clear(field)
+    await user.type(field, "https://auth.example.com/path")
+    await user.click(google.getByRole("button", { name: "Save" }))
+    expect(await google.findByText("Enter the service's address alone, such as https://auth.example.com")).toBeInTheDocument()
+
+    await user.clear(field)
+    await user.type(field, "https://auth.example.com")
+    await user.click(google.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Google sign-ins go through the new address"))
+    expect(server.sent("PUT", PATH).at(-1)).toEqual({ url: "https://auth.example.com" })
+    await waitFor(() => expect(google.getByLabelText("Sign-in service")).toHaveValue("https://auth.example.com"))
+  })
+
+  it("says so while COGPIT_SIGNIN_SERVICE_URL names no service", async () => {
+    server.admin = { ...server.admin, signInService: { url: null, defaultUrl: null } }
+    await openManage()
+
+    const google = await row("Google sign-in")
+    expect(google.getByText("Not set up: the sign-in service's address is wrong")).toBeInTheDocument()
+    expect(google.getByText(/COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address/)).toBeInTheDocument()
+    expect(google.getByLabelText("Sign-in service")).toHaveValue("")
+  })
+
+  it("steps aside once you have a Google app of your own", async () => {
+    server.admin.apps = [GOOGLE_APP]
+    await openManage()
+
+    const google = await row("Google sign-in")
+    expect(google.getByText("Your own app, used instead of the sign-in service")).toBeInTheDocument()
+    expect(google.queryByLabelText("Sign-in service")).not.toBeInTheDocument()
+  })
+
+  it("adds Google with nothing left to set up", async () => {
+    server.admin.connectors = [connector("clickup", "ClickUp")]
+    acceptNewConnector()
+    const user = await openManage()
+
+    await user.click(screen.getByRole("button", { name: "Add connection" }))
+    await user.click(await screen.findByRole("button", { name: /^Google Workspace/ }))
+    expect(screen.queryByText(/Google needs a one-time setup/)).not.toBeInTheDocument()
+  })
+})
+
 describe("accounts signed in on this computer", () => {
   const PATH = "/api/connections/host-access"
 

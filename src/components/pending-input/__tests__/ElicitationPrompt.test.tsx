@@ -128,13 +128,14 @@ describe("ElicitationPrompt", () => {
       ["an API link, through the hub's proxy", "/api/files/report.pdf", "box", LOOPBACK, "/hub/box/api/files/report.pdf"],
       ["a link into its app, in that machine's app", "/#connections", "box", LOOPBACK, "/d/box/#connections"],
       ["an address of its own, as it is", "https://linear.app/oauth/authorize", "box", LOOPBACK, "https://linear.app/oauth/authorize"],
-      ["a hub machine's sign-in without a public address, as its Connections page", START, "box", LOOPBACK, "/d/box/#connections"],
-      ["a hub machine's sign-in at its public address, as its Connections page", PUBLIC_START, "box", LOOPBACK, "/d/box/#connections"],
+      // The card goes along, so a sign-in on Connections answers for it.
+      ["a hub machine's sign-in without a public address, as its Connections page", START, "box", LOOPBACK, "/d/box/#connections/card/tok"],
+      ["a hub machine's sign-in at its public address, as its Connections page", PUBLIC_START, "box", LOOPBACK, "/d/box/#connections/card/tok"],
       ["this machine's sign-in, at the loopback address it comes back to", START, LOCAL_DEVICE_ID, LOOPBACK, START],
-      ["this machine's sign-in, as its Connections page from localhost, which it does not come back to", START, LOCAL_DEVICE_ID, "http://localhost:19384/", "/#connections"],
-      ["this machine's sign-in, as its Connections page from another computer", START, LOCAL_DEVICE_ID, "http://192.168.1.20:19384/", "/#connections"],
+      ["this machine's sign-in, as its Connections page from localhost, which it does not come back to", START, LOCAL_DEVICE_ID, "http://localhost:19384/", "/#connections/card/tok"],
+      ["this machine's sign-in, as its Connections page from another computer", START, LOCAL_DEVICE_ID, "http://192.168.1.20:19384/", "/#connections/card/tok"],
       ["this machine's sign-in at its public address, from that address", PUBLIC_START, LOCAL_DEVICE_ID, "https://cogpit.example.com/", PUBLIC_START],
-      ["this machine's sign-in at its public address, as its Connections page from another address", PUBLIC_START, LOCAL_DEVICE_ID, "http://localhost:19384/", "/#connections"],
+      ["this machine's sign-in at its public address, as its Connections page from another address", PUBLIC_START, LOCAL_DEVICE_ID, "http://localhost:19384/", "/#connections/card/tok"],
     ])("opens %s", async (_case, url, device, browserAt, opened) => {
       const location = window.location
       Object.defineProperty(window, "location", { value: new URL(browserAt), configurable: true })

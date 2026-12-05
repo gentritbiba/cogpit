@@ -31,6 +31,7 @@ export interface ConnectionEventData {
   "connection.app_save": { appId: string; provider: string | null; clientId: string }
   "connection.app_remove": { appId: string }
   "connection.host_access": { from: Record<string, unknown>; to: Record<string, unknown> }
+  "connection.sign_in_service": { from: string | null; to: string | null }
 }
 
 /** A tool call an agent made through the gateway, once it ended. */

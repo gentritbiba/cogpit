@@ -1,0 +1,28 @@
+{
+  "name": "cogpit-auth",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "auth.cogpit.dev", "custom_domain": true }],
+  "vars": {
+    // The client ID of "Cogpit sign-in service" in the Google Cloud project cogpit-signin. It is public.
+    // Its secret is set with: bunx wrangler@4 secret put GOOGLE_CLIENT_SECRET
+    "GOOGLE_CLIENT_ID": "352117091766-cfbarpa8jle5ouphf0ctfn1ri9tfm3t3.apps.googleusercontent.com"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "SIGN_INS", "class_name": "SignIn" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SignIn"] }],
+  // Requests a minute, each counted at every Cloudflare location on its own: per address, but NEW_SIGN_INS,
+  // which counts starts from all addresses at that location. Polling has its own budget, so it never uses up a
+  // renewal's. The ten-minute lifetime of every sign-in, not these, is what bounds storage.
+  "ratelimits": [
+    { "name": "START_LIMIT", "namespace_id": "4101", "simple": { "limit": 30, "period": 60 } },
+    { "name": "NEW_SIGN_INS", "namespace_id": "4102", "simple": { "limit": 3000, "period": 60 } },
+    { "name": "CLAIM_LIMIT", "namespace_id": "4103", "simple": { "limit": 900, "period": 60 } },
+    { "name": "TOKEN_LIMIT", "namespace_id": "4104", "simple": { "limit": 300, "period": 60 } },
+    { "name": "BROWSER_LIMIT", "namespace_id": "4105", "simple": { "limit": 60, "period": 60 } }
+  ],
+  // Off: a request log would keep the one-time code from the callback's address.
+  "observability": { "enabled": false }
+}

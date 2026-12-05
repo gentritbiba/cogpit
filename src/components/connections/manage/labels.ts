@@ -3,6 +3,8 @@ import type {
   ConnectorPreset,
   ConnectorToolPolicy,
   ProviderId,
+  SignInApp,
+  SignInServiceSetting,
 } from "../../../../shared/contracts/connections"
 
 export const KIND_LABEL: Record<ConnectorKind, string> = { personal: "Personal", shared: "Shared" }
@@ -24,6 +26,12 @@ export function toolsLabel(tools: ConnectorToolPolicy): string {
 /** The provider whose sign-in app a preset needs; null when it needs none. */
 export function providerOf(preset: ConnectorPreset | null): ProviderId | null {
   return preset?.auth.type === "oauth" ? preset.auth.provider : null
+}
+
+/** Whether a provider waits for a sign-in app of yours before anyone signs in: Google needs none where the server has a sign-in service. */
+export function needsSignInApp(provider: ProviderId | null, apps: readonly SignInApp[], signInService: SignInServiceSetting | undefined): boolean {
+  if (provider === null || apps.some((app) => app.provider === provider)) return false
+  return provider !== "google" || !signInService?.url
 }
 
 export function presetOf(presets: readonly ConnectorPreset[], id: string | null): ConnectorPreset | null {
