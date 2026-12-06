@@ -117,8 +117,8 @@ function applyContext(
   if (branch) current.gitBranch = branch
 }
 
-function extractMetadata(events: CopilotEvent[]): CopilotMetadata {
-  const metadata: CopilotMetadata = {
+function emptyMetadata(): CopilotMetadata {
+  return {
     sessionId: "",
     version: "",
     gitBranch: "",
@@ -134,75 +134,84 @@ function extractMetadata(events: CopilotEvent[]): CopilotMetadata {
     isSubagent: false,
     parentSessionId: null,
   }
+}
 
-  for (const event of events) {
-    if (!isRootEvent(event)) continue
-    const { data } = event
-    const timestamp = eventTimestamp(event)
-    if (timestamp) metadata.lastTimestamp = timestamp
+/** Folds one event into a session's metadata. */
+function foldMetadata(metadata: CopilotMetadata, event: CopilotEvent): void {
+  if (!isRootEvent(event)) return
+  const { data } = event
+  const timestamp = eventTimestamp(event)
+  if (timestamp) metadata.lastTimestamp = timestamp
 
-    if (event.type === "session.start") {
-      metadata.sessionId ||= readString(data.sessionId)
-      metadata.version ||= readString(data.copilotVersion)
-        || (typeof data.version === "number" ? String(data.version) : readString(data.version))
-      applyContext(data.context, metadata)
-      metadata.model = readString(data.selectedModel) || metadata.model
-      continue
-    }
-
-    if (event.type === "session.resume") {
-      applyContext(data.context, metadata)
-      metadata.model = readString(data.selectedModel) || metadata.model
-      continue
-    }
-
-    if (event.type === "session.context_changed") {
-      applyContext(data, metadata)
-      continue
-    }
-
-    if (event.type === "session.auto_mode_resolved") {
-      metadata.model = readString(data.chosenModel) || metadata.model
-      continue
-    }
-
-    if (event.type === "session.model_change") {
-      metadata.model = readString(data.newModel) || metadata.model
-      continue
-    }
-
-    if (event.type === "session.title_changed") {
-      metadata.name = readString(data.title) || metadata.name
-      continue
-    }
-
-    if (event.type === "session.shutdown") {
-      metadata.model = readString(data.currentModel) || metadata.model
-      continue
-    }
-
-    if (
-      event.type === "assistant.turn_start"
-      || event.type === "assistant.turn_end"
-      || event.type === "assistant.message"
-      || event.type === "assistant.usage"
-      || event.type === "tool.execution_start"
-      || event.type === "tool.execution_complete"
-    ) {
-      metadata.model = readString(data.model) || metadata.model
-    }
-
-    if (event.type !== "user.message") continue
-    metadata.turnCount++
-    metadata.timestamp ||= timestamp
-    const content = composerPromptText(readString(data.content)).trim()
-    if (!content) continue
-    metadata.firstUserMessage ||= content
-    metadata.lastUserMessage = content
+  if (event.type === "session.start") {
+    metadata.sessionId ||= readString(data.sessionId)
+    metadata.version ||= readString(data.copilotVersion)
+      || (typeof data.version === "number" ? String(data.version) : readString(data.version))
+    applyContext(data.context, metadata)
+    metadata.model = readString(data.selectedModel) || metadata.model
+    return
   }
 
+  if (event.type === "session.resume") {
+    applyContext(data.context, metadata)
+    metadata.model = readString(data.selectedModel) || metadata.model
+    return
+  }
+
+  if (event.type === "session.context_changed") {
+    applyContext(data, metadata)
+    return
+  }
+
+  if (event.type === "session.auto_mode_resolved") {
+    metadata.model = readString(data.chosenModel) || metadata.model
+    return
+  }
+
+  if (event.type === "session.model_change") {
+    metadata.model = readString(data.newModel) || metadata.model
+    return
+  }
+
+  if (event.type === "session.title_changed") {
+    metadata.name = readString(data.title) || metadata.name
+    return
+  }
+
+  if (event.type === "session.shutdown") {
+    metadata.model = readString(data.currentModel) || metadata.model
+    return
+  }
+
+  if (
+    event.type === "assistant.turn_start"
+    || event.type === "assistant.turn_end"
+    || event.type === "assistant.message"
+    || event.type === "assistant.usage"
+    || event.type === "tool.execution_start"
+    || event.type === "tool.execution_complete"
+  ) {
+    metadata.model = readString(data.model) || metadata.model
+  }
+
+  if (event.type !== "user.message") return
+  metadata.turnCount++
+  metadata.timestamp ||= timestamp
+  const content = composerPromptText(readString(data.content)).trim()
+  if (!content) return
+  metadata.firstUserMessage ||= content
+  metadata.lastUserMessage = content
+}
+
+function settledMetadata(metadata: CopilotMetadata): CopilotMetadata {
   metadata.lastTimestamp ||= metadata.timestamp
   return metadata
+}
+
+function extractMetadata(events: CopilotEvent[]): CopilotMetadata {
+  const metadata = emptyMetadata()
+  for (const event of events) foldMetadata(metadata, event)
+  return settledMetadata(metadata)
 }
 
 /** How many records detection reads before it decides; a paged read may open on a partial line. */
@@ -237,6 +246,18 @@ export function extractCopilotMetadataFromLines(lines: string[]): CopilotMetadat
     (event): event is CopilotEvent => event !== null,
   )
   return extractMetadata(events)
+}
+
+/** `extractCopilotMetadataFromLines` for a transcript read a line at a time, so no reader holds it whole. */
+export async function extractCopilotMetadataFromLineStream(
+  lines: AsyncIterable<string> | Iterable<string>,
+): Promise<CopilotMetadata> {
+  const metadata = emptyMetadata()
+  for await (const line of lines) {
+    const event = safeParseLine(line.trim())
+    if (event) foldMetadata(metadata, event)
+  }
+  return settledMetadata(metadata)
 }
 
 function safeStringify(value: unknown): string {

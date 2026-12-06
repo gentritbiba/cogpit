@@ -8,6 +8,7 @@ import {
 import { isQuestionUnanswered, isUserQuestionAnswers } from "../agents/runtimeTypes"
 import type { AgentKind } from "../../shared/session/agent-descriptors"
 import { sendJson, type UseFn, withJsonBody } from "../http"
+import { answeringTurn } from "../connections/actors"
 import { authorizeSession, reportSessionEvent, sendTurn, type ActivitySessionRef } from "../edition"
 import { ErrorCodes, RouteError, sendError } from "../lib/routeError"
 import { sendAgentError } from "./agentErrors"
@@ -82,6 +83,10 @@ export function registerAskUserRoutes(
         sendJson(res, 400, { error: "unanswered must be 'skipped' or 'replied_in_chat'" })
         return
       }
+      if (commandId !== undefined && typeof commandId !== "string") {
+        sendJson(res, 400, { error: "commandId must be a string" })
+        return
+      }
 
       const authorized = await authorizeSession(req, res, { sessionId }, "interact")
       if (authorized === null) return
@@ -96,14 +101,18 @@ export function registerAskUserRoutes(
         return
       }
       const session: ActivitySessionRef = { sessionId: authorized.sessionId, agent: kind }
+      let refused = (): void => {}
       try {
         const old = typeof commandId === "string" ? orchestrationStore().command(commandScope(req), commandId) : null
         if (old) {
           if (old.receipt.sessionId !== sessionId || old.payload.questionId !== toolUseId || fingerprint(old.payload.answerInput) !== fingerprint(answers)) return sendJson(res, 409, { error: "commandId was reused with another answer" })
           return sendJson(res, 202, { ok: true, receipt: old.receipt })
         }
+        // In the turn before the agent can act on the answer, and out again if it never took it.
+        refused = answeringTurn(req, authorized.sessionId, "question")
         const accepted = await runtime.answerQuestion(sessionId, toolUseId, answers, unanswered)
         if (!accepted) {
+          refused()
           sendJson(res, 404, { error: "Question not found or already answered" })
           return
         }
@@ -111,7 +120,6 @@ export function registerAskUserRoutes(
           reportSessionEvent(req, "session.answer", session, { toolUseId, answers, ...(unanswered && { unanswered }) })
         } else {
           if (commandId !== undefined) {
-            if (typeof commandId !== "string") { sendJson(res, 400, { error: "commandId must be a string" }); return }
             const receipt = await admitSessionCommand({ sessionId, commandId, request: { ...accepted.message, filePath }, req, runtime, answer: accepted, answerInput: answers })
             sendJson(res, 202, { ok: true, receipt })
             return
@@ -119,6 +127,7 @@ export function registerAskUserRoutes(
           // A message may start a turn, so it goes to the agent as a send: the turn is the answerer's.
           const outcome = await sendTurn(req, runtime, sessionId, { ...accepted.message, filePath }, { receivedAt, route: "answer", session, toolUseId })
           if (outcome.delivery === "busy") {
+            refused()
             sendError(res, new RouteError(409, ErrorCodes.CONFLICT, "Session is busy; the question is still waiting for an answer"))
             return
           }
@@ -126,6 +135,7 @@ export function registerAskUserRoutes(
         }
         sendJson(res, 200, { ok: true })
       } catch (error) {
+        refused()
         sendAgentError(res, error, "Failed to answer the question")
       }
     })

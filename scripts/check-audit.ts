@@ -34,10 +34,30 @@ const targets: AuditTarget[] = [
     label: "application",
     cwd: repoRoot,
     acceptedFindings: new Map<string, AcceptedSeverity>([
-      // glob is fixed only in 14.0.2; cacache (under tuf-js) pins ^10.
-      ["glob:1244013", "moderate"],
-      // minimatch is fixed only in 11.0.1; electron-builder, typescript-eslint and filelist pin ^3, ^5, ^9 and ^10.
+      // glob is fixed only after 14.0.5; @electron/asar and rimraf 2, both under electron-builder, pin ^7 and only walk our own build output.
+      ["glob:1251594", "moderate"],
+      // minimatch is fixed only in 11.0.1 and 11.0.8; electron-builder, typescript-eslint and filelist pin ^3, ^5, ^9 and ^10.
       ["minimatch:1244623", "moderate"],
+      ["minimatch:1251034", "moderate"],
+      // tar is fixed only in 8, which node-gyp (^7, through @electron/rebuild) cannot use, and only the
+      // build tools unpack with it: Electron and Node downloads and our own build output, never untrusted archives.
+      ["tar:1251110", "high"],
+      ["tar:1251111", "high"],
+      ["tar:1251112", "high"],
+      ["tar:1251113", "moderate"],
+      ["tar:1251114", "high"],
+      ["tar:1251100", "high"],
+      ["tar:1251101", "high"],
+      ["tar:1251102", "high"],
+      ["tar:1251103", "high"],
+      ["tar:1251105", "high"],
+      ["tar:1251106", "high"],
+      ["tar:1251115", "high"],
+      ["tar:1251116", "high"],
+      ["tar:1251118", "high"],
+      ["tar:1251319", "high"],
+      ["tar:1251320", "high"],
+      ["tar:1251643", "high"],
     ]),
   },
   {

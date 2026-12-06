@@ -18,6 +18,7 @@ import { OrchestrationError, type ClaimedOccurrence, type DispatcherLease, type 
 import { isTerminalOccurrence, type GrantRef } from "../../shared/contracts/triggers"
 import { setSessionsArchived } from "./sessionArchive"
 import { publishError } from "./streamBus"
+import { clientSurface, isClientSurface } from "../telemetry/events"
 import { liveAuthority, resolveExecution } from "./triggers/authority"
 
 let active: { store: ReturnType<typeof orchestrationStore>; dispatcher: CommandDispatcher } | undefined
@@ -142,13 +143,14 @@ export function attachCommandAuthority(scope: string, conversationId: string, ru
         route: typeof command.payload.questionId === "string" ? "answer" : "send-message",
         session: { sessionId: command.receipt.sessionId, agent: runtime.kind },
         ...(typeof command.payload.questionId === "string" ? { toolUseId: command.payload.questionId } : {}),
+        ...(isClientSurface(command.payload.telemetryClient) ? { client: command.payload.telemetryClient } : {}),
       }
       const fencedRuntime = { ...runtime, send: async (id: string, input: SendRequest) => {
         await authorizeHandoff()
         assertCurrent()
         return runtime.send(id, input)
       } }
-      const { executionGrant: _grant, trigger: _trigger, ...payload } = command.payload
+      const { executionGrant: _grant, trigger: _trigger, telemetryClient: _client, ...payload } = command.payload
       const outcome = await sendTurn(request, fencedRuntime, command.receipt.sessionId, { ...payload, deliveryIntent: command.receipt.intent, commandId: command.receipt.nativeMessageId } as SendRequest, context)
       if (outcome.delivery !== "busy" && outcome.turnId && !outcome.completion && runtime.waitForCompletion) outcome.completion = runtime.waitForCompletion(command.receipt.sessionId, outcome.turnId)
       if (outcome.delivery !== "busy") void setSessionsArchived([command.receipt.sessionId], false).catch(() => {})
@@ -185,7 +187,7 @@ async function commandConversation(options: CommandTarget, extra: Record<string,
   if (conversation.binding.sessionId !== sessionId) throw new OrchestrationError(409, "This conversation moved to another native session; open its current binding")
   if (executionGrant) attachCommandAuthority(scope, conversation.id, runtime, undefined, true, dispatcher)
   else attachCommandAuthority(scope, conversation.id, runtime, req, false, dispatcher)
-  const payload: Record<string, unknown> = { ...request, filePath: resolved.filePath ?? binding.filePath, ...extra, ...(executionGrant ? { executionGrant } : {}) }
+  const payload: Record<string, unknown> = { ...request, filePath: resolved.filePath ?? binding.filePath, ...extra, ...(executionGrant ? { executionGrant } : {}), ...(req ? { telemetryClient: clientSurface(req) } : {}) }
   return { dispatcher, store: dispatcher.store, scope, conversation, payload }
 }
 

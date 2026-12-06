@@ -5,7 +5,7 @@ import type { SourceFile } from "../../shared/memory/types"
 import { embedPending } from "../../shared/memory/vectors"
 import { parseSession } from "../../shared/session/parser"
 import { allStores } from "../agents"
-import { readTranscriptText } from "../agents/transcriptFile"
+import { readTranscriptText, TranscriptTooLargeError } from "../agents/transcriptFile"
 import { subscribeTouchedFiles } from "../sessionCatalog/changes"
 import { catalogRow } from "../sessionCatalog/rows"
 import { stopLibrary, syncLibraryFrom } from "../library"
@@ -35,13 +35,19 @@ export async function listSourceFiles(): Promise<SourceFile[]> {
   return listings.flat()
 }
 
-async function parseTranscript(file: SourceFile) {
+/**
+ * A transcript parsed for the store; null when it is gone. One too large to
+ * read whole is filed as empty, so nothing of an earlier version of it stays
+ * searchable and it is read again only once it changes.
+ */
+export async function parseTranscript(file: SourceFile) {
   let text: string
   try {
     text = await readTranscriptText(file.path)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw error
+    if (!(error instanceof TranscriptTooLargeError)) throw error
+    text = ""
   }
   return parseSession(text, { skipStats: true })
 }

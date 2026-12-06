@@ -34,22 +34,22 @@ export function devicePathPrefix(): string {
 }
 
 /**
- * The server-side proxy prefix for the active device: "" for the local device,
- * "/hub/<id>" for a remote device.
+ * The server-side proxy prefix for a device, the active one unless named: ""
+ * for the local device, "/hub/<id>" for a remote device.
  */
-export function devicePrefix(): string {
-  const id = getActiveDeviceId()
+export function devicePrefix(id = getActiveDeviceId()): string {
   return id === LOCAL_DEVICE_ID ? "" : `/hub/${id}`
 }
 
 /**
- * Prefix a same-origin URL with the active device's proxy prefix. Only "/api/*"
- * and the socket transports ("/__pty", "/__browser") are routed to a remote
- * device. Hub-scoped URLs ("/api/hub/*" device management, "/api/auth/*" hub
- * authentication) are never prefixed — they always target the hub itself.
+ * Prefix a same-origin URL with a device's proxy prefix, the active device's
+ * unless `deviceId` names another. Only "/api/*" and the socket transports
+ * ("/__pty", "/__browser") are routed to a remote device. Hub-scoped URLs
+ * ("/api/hub/*" device management, "/api/auth/*" hub authentication) are never
+ * prefixed — they always target the hub itself.
  */
-export function withBase(url: string): string {
-  const prefix = devicePrefix()
+export function withBase(url: string, deviceId = getActiveDeviceId()): string {
+  const prefix = devicePrefix(deviceId)
   if (!prefix) return url
   if (url.startsWith("/api/hub/") || url.startsWith("/api/auth/")) return url
   if (url.startsWith("/api") || url.startsWith("/__pty") || url.startsWith("/__browser")) {
@@ -113,6 +113,41 @@ export function deviceScope(deviceId: string): string {
 /** The active device's {@link deviceScope}. */
 export function getActiveDeviceScope(): string {
   return deviceScope(getActiveDeviceId())
+}
+
+/** A flow of requests that must all reach the machine, and come from the account, it started on. */
+export interface DevicePin {
+  readonly deviceId: string
+  /** The hub's registry revision of a remote machine when the flow began, which the hub checks each request against. */
+  readonly revision: number
+  /** The account this browser was signed in to the hub as, which this machine's own server checks; null without accounts. */
+  readonly account: string | null
+  /** The active machine, its connection and the signed-in account are still the ones the flow started on. */
+  current(): boolean
+}
+
+/** Pins a flow to the active machine and account, so a switch mid-way stops it rather than sending the rest elsewhere. */
+export function pinActiveDevice(): DevicePin {
+  const deviceId = getActiveDeviceId()
+  const scope = deviceScope(deviceId)
+  const identity = activeUserId
+  return {
+    deviceId,
+    revision: getDeviceConnectionRevision(deviceId),
+    account: identity,
+    current: () => getActiveDeviceScope() === scope && activeUserId === identity,
+  }
+}
+
+/**
+ * A link a device's server gave, as this browser opens it on that device: a
+ * root-relative API path through the hub's proxy, any other root-relative path
+ * in the device's own app. Absolute links, and the local device's, stay as
+ * they are.
+ */
+export function deviceLink(url: string, deviceId: string): string {
+  if (deviceId === LOCAL_DEVICE_ID || !url.startsWith("/") || url.startsWith("//")) return url
+  return url.startsWith("/api/") ? `${devicePrefix(deviceId)}${url}` : `/d/${deviceId}${url}`
 }
 
 export function __resetIdentityForTest(): void {

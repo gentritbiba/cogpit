@@ -103,6 +103,9 @@ describe("agent registry", () => {
     expect(findProjectDirNameForCwd(projects, "/tmp/project", "claude")).toBe(CLAUDE_DIR)
     expect(findProjectDirNameForCwd(projects, "/tmp/project", "codex")).toBe(CODEX_DIR)
     expect(findProjectDirNameForCwd(projects, "/elsewhere", "claude")).toBeNull()
+    const elsewhere = { dirName: `instance__work__${CLAUDE_DIR}`, path: "/tmp/project" }
+    expect(findProjectDirNameForCwd([elsewhere, ...projects], "/tmp/project", "claude")).toBe(CLAUDE_DIR)
+    expect(findProjectDirNameForCwd([elsewhere], "/tmp/project", "claude")).toBeNull()
   })
 })
 

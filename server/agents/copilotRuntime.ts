@@ -9,7 +9,8 @@ import {
   type CopilotPermissionDecision,
 } from "./copilotTransport"
 import { fetchCopilotModels } from "./copilotModels"
-import { join, randomUUID, readFile } from "../helpers"
+import { join, randomUUID } from "../helpers"
+import { readInitialContent } from "./transcriptFile"
 import { storeFor } from "./index"
 import { withTimeout } from "./timeout"
 import { resolveSessionCwd } from "./sessionCwd"
@@ -314,7 +315,7 @@ export const copilotRuntime: AgentRuntime = {
       let initialContent: string | undefined
       for (let attempt = 0; attempt < TRANSCRIPT_POLL_ATTEMPTS; attempt++) {
         try {
-          initialContent = await readFile(filePath, "utf-8")
+          initialContent = await readInitialContent(filePath)
           break
         } catch {
           await new Promise((resolve) => setTimeout(resolve, TRANSCRIPT_POLL_INTERVAL_MS))

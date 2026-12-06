@@ -7,6 +7,7 @@
  */
 
 import { jsonFetch } from "@/lib/auth"
+import { readError } from "@/lib/httpJson"
 import { answerShareQuestion } from "@/lib/shareApi"
 import type { QuestionUnanswered, UserQuestionAnswers } from "../../shared/contracts/pendingInput"
 import { isSharedPath } from "@/lib/sharePath"
@@ -24,13 +25,18 @@ export interface AnswerResult {
   ok: boolean
   /** True when the server no longer knows about this question. */
   gone: boolean
+  /** Why the server refused the answer, when it said. */
+  error?: string
 }
 
 /** Resolves rather than throwing so each caller can choose its own fallback. */
 export async function postAnswer(url: string, body: unknown): Promise<AnswerResult> {
   try {
     const res = await jsonFetch(url, body)
-    return { ok: res.ok, gone: res.status === 404 }
+    if (res.ok) return { ok: true, gone: false }
+    if (res.status === 404) return { ok: false, gone: true }
+    const error = await readError(res, "")
+    return { ok: false, gone: false, ...(error && { error }) }
   } catch {
     return { ok: false, gone: false }
   }

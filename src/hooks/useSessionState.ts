@@ -8,7 +8,7 @@ import type { SessionSource } from "@/lib/sessionSource"
 
 export type MobileTab = "chat" | "sessions" | "workspace"
 
-/** "extension" is a main view an edition registers, named by `extensionViewId`. */
+/** "extension" is one of the main views beside these (core's Connections, or an edition's), named by `extensionViewId`. */
 export type MainView = "sessions" | "config" | "mission" | "extension"
 
 export interface SessionState {
@@ -43,7 +43,7 @@ export interface SessionState {
   currentMemberName: string | null
   loadingMember: string | null
   mainView: MainView
-  /** The edition main view on screen; read only while `mainView` is "extension". */
+  /** The main view on screen that core or an edition registers; read only while `mainView` is "extension". */
   extensionViewId: string | null
   configFilePath: string | null
   mobileTab: MobileTab

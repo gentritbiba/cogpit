@@ -16,6 +16,7 @@ import {
   needsPasswordRehash,
   verifyPasswordAsync,
   isAuthenticatedHttpStreamRequest,
+  requestOrigin,
 } from "../security"
 import { getConfig } from "../config"
 import { getRequestPrincipal } from "../requestPrincipal"
@@ -545,6 +546,17 @@ describe("authMiddleware path protection", () => {
     const r = run("http://cogpit.local:19384/api/projects", { authHeader: `Bearer ${token}` })
     expect(r.next).toHaveBeenCalledOnce()
   })
+
+  // ── Connections answer a token of their own ──
+
+  it("lets connections' ingress through without a sign-in, and nothing else below /api/connections", () => {
+    for (const path of ["/api/connections/mcp/acme", "/api/connections/start/token", "/api/connections/callback?state=s"]) {
+      expect([path, run(path).next.mock.calls.length]).toEqual([path, 1])
+    }
+    for (const path of ["/api/connections", "/api/connections/admin", "/api/connections/callbacks"]) {
+      expect([path, run(path).statusCode]).toEqual([path, 401])
+    }
+  })
 })
 
 describe("websocketUpgradeRejection", () => {
@@ -635,5 +647,22 @@ describe("websocketUpgradeRejection", () => {
       forwarded: "for=203.0.113.8;proto=https",
     }))).toBe(false)
     expect(isTrustedDirectLocalRequest(upgradeReq({ host: "cogpit.example" }))).toBe(false)
+  })
+})
+
+describe("requestOrigin", () => {
+  function req(headers: Record<string, string>): IncomingMessage {
+    return { socket: { remoteAddress: "127.0.0.1" }, headers } as unknown as IncomingMessage
+  }
+
+  it("is the address the browser reached the server at, over the protocol in front of it", () => {
+    expect(requestOrigin(req({ host: "127.0.0.1:19384" }))).toBe("http://127.0.0.1:19384")
+    expect(requestOrigin(req({ host: "Cogpit.Example", "x-forwarded-proto": "https" }))).toBe("https://cogpit.example")
+  })
+
+  it("is none for a Host that names more than an address", () => {
+    for (const host of ["", "evil.example/path", "user:pass@cogpit.example", "cogpit.example#x"]) {
+      expect([host, requestOrigin(req(host ? { host } : {}))]).toEqual([host, null])
+    }
   })
 })

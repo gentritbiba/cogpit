@@ -6,6 +6,7 @@ vi.mock("@/lib/auth", () => ({ authFetch: mocks.authFetch, jsonFetch: mocks.json
 import {
   createFolder,
   fetchFolderListing,
+  fetchStartFolder,
   onFolderBrowserRequest,
   openFolderBrowser,
   pathCrumbs,
@@ -87,6 +88,18 @@ describe("folder API", () => {
 
     mocks.jsonFetch.mockResolvedValue(json({ error: "new already exists in /home/me" }, 409))
     await expect(createFolder("/home/me", "new")).rejects.toThrow("new already exists in /home/me")
+  })
+
+  it("asks where to start, and takes a refusal or an older server as no answer", async () => {
+    mocks.authFetch.mockResolvedValueOnce(json({ path: "/home/me/work" }))
+    await expect(fetchStartFolder()).resolves.toBe("/home/me/work")
+    expect(mocks.authFetch).toHaveBeenCalledWith("/api/folders/start", { method: "POST" })
+
+    mocks.authFetch.mockResolvedValueOnce(json({ path: null }))
+    await expect(fetchStartFolder()).resolves.toBeNull()
+
+    mocks.authFetch.mockResolvedValueOnce(json({ error: "Not found" }, 404))
+    await expect(fetchStartFolder()).resolves.toBeNull()
   })
 })
 

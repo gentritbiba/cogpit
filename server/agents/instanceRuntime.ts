@@ -18,6 +18,7 @@ import { pluginSkillContext } from "../plugins/skillContext"
 import type { CodexAsyncQuestion } from "./codexQuestions"
 import type { UsageCostRecord } from "./usageScanners"
 import * as streamBus from "../lib/streamBus"
+import { connectionsForAgent, relayable } from "../connections/launches"
 import { AgentRuntimeError, NO_ACTIVITY, reportSessionId, type AgentRuntime, type PendingApproval, type PendingQuestion, type PendingPlan, type RuntimeActivity, type SendOutcome, type StartSessionRequest, type TurnResult } from "./runtimeTypes"
 
 interface Call { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; identity?: (id: string) => void; beforeFirstTurn?: StartSessionRequest["beforeFirstTurn"]; startupError?: Error }
@@ -147,15 +148,18 @@ export function createInstanceRuntime(instance: ProviderInstance, dataRoot: stri
     isBusy: () => pending.size > 0 || completions.size > 0 || active.length > 0,
     async start(request: StartSessionRequest) {
       let announced: string | undefined
+      // The worker has neither the vault nor the bearers: it launches with what this server relays, bound here to the scoped id.
+      const connections = descriptor.capabilities.connections ? connectionsForAgent(instance.agent, null) : null
       try {
-        const { value } = await call<Awaited<ReturnType<AgentRuntime["start"]>>>("start", [{ ...request, signal: undefined, beforeFirstTurn: Boolean(request.beforeFirstTurn), onSessionId: undefined, dirName: splitInstanceDirName(request.dirName).nativeDirName }], (id) => { announced = id; reportSessionId(request, id) }, request.beforeFirstTurn ? 24 * 60 * 60_000 : 120_000, request.beforeFirstTurn ? (identity) => beforeFirstTurn(request, identity) : undefined, request.signal)
+        const { value } = await call<Awaited<ReturnType<AgentRuntime["start"]>>>("start", [{ ...request, signal: undefined, beforeFirstTurn: Boolean(request.beforeFirstTurn), onSessionId: undefined, dirName: splitInstanceDirName(request.dirName).nativeDirName, connections: relayable(connections) }], (id) => { announced = id; connections?.bind(id); reportSessionId(request, id) }, request.beforeFirstTurn ? 24 * 60 * 60_000 : 120_000, request.beforeFirstTurn ? (identity) => beforeFirstTurn(request, identity) : undefined, request.signal)
         return { ...value, sessionId: qualified(value.sessionId), dirName: instanceDirName(instance.id, value.dirName) }
       } finally { if (announced) finishSessionStartup(announced) }
     },
     async send(sessionId, request) {
       if (isSessionStarting(sessionId)) return { delivery: "busy" }
       watched.add(native(sessionId))
-      const { id, value } = await call<SendOutcome & { hasCompletion?: boolean }>("send", [native(sessionId), request])
+      const connections = descriptor.capabilities.connections ? relayable(connectionsForAgent(instance.agent, sessionId)) : null
+      const { id, value } = await call<SendOutcome & { hasCompletion?: boolean }>("send", [native(sessionId), { ...request, connections }])
       if (!value.hasCompletion) return value
       const completion = new Promise<TurnResult>((resolve, reject) => {
         const early = earlyCompletions.get(id)

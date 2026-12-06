@@ -1,20 +1,26 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { makeProviderUpdateInfo } from "@/__tests__/fixtures"
 import type { PendingHumanInput } from "@/contexts/PendingHumanInputContext"
 import type { ActiveSessionInfo } from "@/components/LiveSessions/types"
 
 const state = vi.hoisted(() => ({
   sessions: [] as ActiveSessionInfo[], input: {} as PendingHumanInput, canInteract: true,
   processes: [] as Array<{ pid: number; sessionId: string | null }>,
-  agents: null as unknown[] | null, recheck: vi.fn(),
+  agents: null as unknown[] | null, recheck: vi.fn(), loading: false,
   fetchProviderUpdates: vi.fn(async () => [] as unknown[]),
+  fetchStartFolder: vi.fn(async (): Promise<string | null> => null),
+}))
+vi.mock("@/lib/folders", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/folders")>()),
+  fetchStartFolder: state.fetchStartFolder,
 }))
 vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
   fetchProviderUpdates: state.fetchProviderUpdates,
 }))
 vi.mock("@/contexts/SessionInventoryContext", () => ({
-  useSessionInventory: () => ({ sessions: state.sessions, procBySession: new Map(), processes: state.processes }),
+  useSessionInventory: () => ({ sessions: state.sessions, procBySession: new Map(), processes: state.processes, loading: state.loading }),
 }))
 vi.mock("@/hooks/useAgentCheck", () => ({
   useAgentCheck: () => ({ agents: state.agents, checking: false, error: null, recheck: state.recheck }),
@@ -48,6 +54,13 @@ vi.mock("@/components/ChatInput/ChatInputSettings", () => ({
 }))
 import { MissionHome } from "../MissionHome"
 import { _resetAgentAvailabilityForTests } from "@/lib/agents/availability"
+import { projectDirNameFor } from "@/lib/agents"
+import { AppProvider, type AppContextValue } from "@/contexts/AppContext"
+import { connection } from "@/components/connections/__tests__/connectionsUi"
+import { __resetEditionUiForTest } from "@/edition/registry"
+import { __resetCapabilitiesForTest, setMe } from "@/lib/capabilities"
+import { resetDynamicModelOptions, setDynamicModelOptions } from "@/lib/utils"
+import { ALL_CAPABILITIES, NO_CAPABILITIES } from "../../../../shared/contracts/identity"
 
 const row = (sessionId: string, overrides: Partial<ActiveSessionInfo> = {}): ActiveSessionInfo => ({
   sessionId, dirName: "-workspace", fileName: `${sessionId}.jsonl`, projectShortName: "workspace", cwd: "/workspace",
@@ -58,7 +71,15 @@ const start = (sent = true) => ({
   model: { selectedModel: "", onModelChange: vi.fn(), selectedEffort: "", onEffortChange: vi.fn() },
   onStart: vi.fn(async () => sent),
 })
-const projectChip = (name: string) => within(screen.getByRole("group", { name: "Projects" })).getByRole("button", { name })
+const folderButton = (name: string) => screen.getByRole("button", { name: `Folder: ${name}. Change` })
+const firstMessage = () => screen.getByRole("textbox", { name: "First message" })
+function send(text: string) {
+  fireEvent.change(firstMessage(), { target: { value: text } })
+  fireEvent.keyDown(firstMessage(), { key: "Enter" })
+}
+function signIn(capabilities = NO_CAPABILITIES, displayName = "Amanda Lee") {
+  setMe({ authenticated: true, edition: "team", user: { id: "u_amanda", username: "amanda", displayName }, capabilities })
+}
 const permission = (sessionId: string, requestId: string, timestamp = 1) => ({
   sessionId, requestId, timestamp, toolName: "Bash", summary: "bun test",
 })
@@ -67,6 +88,10 @@ beforeEach(() => {
   localStorage.clear()
   renameSession.mockClear()
   openAgentCheck.mockClear()
+  _resetAgentAvailabilityForTests()
+  state.fetchProviderUpdates.mockReset().mockResolvedValue([])
+  state.fetchStartFolder.mockReset().mockResolvedValue(null)
+  state.loading = false
   state.processes = []
   state.agents = null
   state.sessions = [row("lead"), row("lane", { crew: { rootId: "lead", parentId: "lead", startedAt: 1 } })]
@@ -79,6 +104,12 @@ beforeEach(() => {
   }
 })
 
+afterEach(() => {
+  __resetCapabilitiesForTest()
+  __resetEditionUiForTest()
+  resetDynamicModelOptions()
+})
+
 describe("MissionHome", () => {
   it("lists roots once and opens the coordinator, keeping members in its crew", () => {
     const onOpenSession = vi.fn()
@@ -87,7 +118,7 @@ describe("MissionHome", () => {
     expect(within(yours).getAllByRole("listitem")).toHaveLength(1)
     fireEvent.click(within(yours).getByRole("button", { name: /^lead/ }))
     expect(onOpenSession).toHaveBeenCalledWith("-workspace", "lead.jsonl")
-    expect(screen.getByText("Nothing is waiting on you.")).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument()
     fireEvent.click(within(yours).getByRole("button", { name: "Show crew (1)" }))
     fireEvent.click(within(yours).getByRole("button", { name: "Open lane" }))
     expect(onOpenSession).toHaveBeenLastCalledWith("-workspace", "lane.jsonl")
@@ -148,7 +179,7 @@ describe("MissionHome", () => {
     state.canInteract = false
     state.input.permissionsBySession = new Map([["unlisted", [permission("unlisted", "p")]]])
     render(<MissionHome onOpenSession={vi.fn()} />)
-    expect(screen.getByText("Nothing is waiting on you.")).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Allow" })).not.toBeInTheDocument()
   })
 
@@ -162,7 +193,7 @@ describe("MissionHome", () => {
   it("starts a session in the latest project with the message typed on the home", async () => {
     const starter = start()
     render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
-    expect(projectChip("workspace")).toHaveAttribute("aria-pressed", "true")
+    expect(folderButton("workspace")).toHaveAttribute("title", "/workspace")
     expect(screen.getByRole("button", { name: "Model claude default" })).toBeInTheDocument()
     const field = screen.getByRole("textbox", { name: "First message" })
     expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
@@ -174,12 +205,12 @@ describe("MissionHome", () => {
     await waitFor(() => expect(field).toHaveValue(""))
   })
 
-  it("says before sending that the project's agent is not installed", async () => {
-    _resetAgentAvailabilityForTests()
-    state.fetchProviderUpdates.mockResolvedValueOnce([{ provider: "claude", installed: false }])
+  it("says before sending that nothing can take the task", async () => {
+    state.fetchProviderUpdates.mockResolvedValue([makeProviderUpdateInfo({ installed: false })])
     render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
-    expect(await screen.findByText("Claude Code isn't installed on this computer.")).toBeInTheDocument()
-    _resetAgentAvailabilityForTests()
+    expect(await screen.findByText("No AI is ready here yet.")).toBeInTheDocument()
+    fireEvent.change(screen.getByRole("textbox", { name: "First message" }), { target: { value: "hello" } })
+    expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
   })
 
   it("keeps the typed message when the session could not start", async () => {
@@ -229,11 +260,55 @@ describe("MissionHome", () => {
     render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
     fireEvent.click(screen.getByRole("button", { name: "Model claude default" }))
     expect(screen.getByRole("button", { name: "Model codex default" })).toBeInTheDocument()
-    expect(projectChip("workspace")).toHaveAttribute("aria-pressed", "true")
-    const field = screen.getByRole("textbox", { name: "First message" })
-    fireEvent.change(field, { target: { value: "hello" } })
-    fireEvent.keyDown(field, { key: "Enter" })
-    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith(expect.not.stringMatching(/^-workspace$/), "/workspace", "hello", undefined, undefined)
+    expect(folderButton("workspace")).toBeInTheDocument()
+    send("hello")
+    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith(projectDirNameFor("codex", "/workspace"), "/workspace", "hello", undefined, undefined)
+  })
+
+  it("switches provider before any folder is chosen, and starts the chosen folder with it", async () => {
+    state.sessions = []
+    const starter = start()
+    render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
+    fireEvent.click(screen.getByRole("button", { name: "Model claude default" }))
+    fireEvent.click(screen.getByRole("button", { name: "Choose a folder" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Pick from folders, select only" }))
+    send("hello")
+    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith(projectDirNameFor("codex", "/home/me/site"), "/home/me/site", "hello", undefined, undefined)
+  })
+
+  it("starts with an agent that is set up when the project's is signed out", async () => {
+    state.fetchProviderUpdates.mockResolvedValue([
+      makeProviderUpdateInfo({ provider: "claude", signedIn: false }),
+      makeProviderUpdateInfo({ provider: "codex" }),
+    ])
+    const starter = start()
+    render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
+    expect(await screen.findByRole("button", { name: "Model codex default" })).toBeInTheDocument()
+    send("hello")
+    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith(projectDirNameFor("codex", "/workspace"), "/workspace", "hello", undefined, undefined)
+  })
+
+  it("keeps a folder under an account of its own with that account's agent", async () => {
+    state.sessions = [row("work", { dirName: "instance__work__-workspace" })]
+    state.fetchProviderUpdates.mockResolvedValue([
+      makeProviderUpdateInfo({ provider: "claude", signedIn: false }),
+      makeProviderUpdateInfo({ provider: "codex" }),
+    ])
+    const starter = start()
+    render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole("button", { name: "Model claude default" }))
+    expect(screen.getByRole("button", { name: "Model claude default" })).toBeInTheDocument()
+    send("hello")
+    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("instance__work__-workspace", "/workspace", "hello", undefined, undefined)
+  })
+
+  it("leaves a model the agent does not offer behind when the provider is switched", () => {
+    setDynamicModelOptions("claude", [{ value: "", label: "Default" }, { value: "opus", label: "Opus" }])
+    const starter = start()
+    render(<MissionHome onOpenSession={vi.fn()} start={{ ...starter, model: { ...starter.model, selectedModel: "opus" } }} />)
+    fireEvent.click(screen.getByRole("button", { name: "Model claude opus" }))
+    expect(screen.getByRole("button", { name: "Model codex default" })).toBeInTheDocument()
   })
 
   it("keeps the project shown when typing began, even as sessions reorder", () => {
@@ -243,25 +318,19 @@ describe("MissionHome", () => {
     fireEvent.change(field, { target: { value: "ship it" } })
     state.sessions = [row("newer", { dirName: "-elsewhere", cwd: "/elsewhere", lastModified: new Date(Date.now() + 60_000).toISOString() }), ...state.sessions]
     rerender(<MissionHome onOpenSession={vi.fn()} start={starter} />)
-    expect(projectChip("workspace")).toHaveAttribute("aria-pressed", "true")
-    expect(projectChip("elsewhere")).toHaveAttribute("aria-pressed", "false")
+    expect(folderButton("workspace")).toBeInTheDocument()
     fireEvent.keyDown(field, { key: "Enter" })
     expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("-workspace", "/workspace", "ship it", undefined, undefined)
   })
 
-  it("switches where the session starts from a recent-project chip", () => {
-    state.sessions = [row("here"), row("there", { dirName: "-elsewhere", cwd: "/elsewhere", lastModified: new Date(Date.now() - 60_000).toISOString() })]
+  it("switches where the session starts from the folder button", async () => {
     const starter = start()
     render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
-    expect(projectChip("workspace")).toHaveAttribute("aria-pressed", "true")
-    fireEvent.click(projectChip("elsewhere"))
-    expect(projectChip("elsewhere")).toHaveAttribute("aria-pressed", "true")
-    expect(projectChip("workspace")).toHaveAttribute("aria-pressed", "false")
-    expect(screen.getByRole("button", { name: "Other project" })).toBeInTheDocument()
-    const field = screen.getByRole("textbox", { name: "First message" })
-    fireEvent.change(field, { target: { value: "go" } })
-    fireEvent.keyDown(field, { key: "Enter" })
-    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("-elsewhere", "/elsewhere", "go", undefined, undefined)
+    fireEvent.click(folderButton("workspace"))
+    fireEvent.click(await screen.findByRole("button", { name: "Pick from projects, select only" }))
+    expect(folderButton("site")).toHaveAttribute("title", "/home/me/site")
+    send("go")
+    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("-home-me-site", "/home/me/site", "go", undefined, undefined)
   })
 
   it("marks rows whose session or crew is working or waiting", () => {
@@ -279,20 +348,41 @@ describe("MissionHome", () => {
     state.sessions = [row("wt", { dirName: "-repo--worktrees-feature", cwd: "/repo/.worktrees/feature" })]
     const starter = start()
     render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
-    expect(projectChip("repo")).toHaveAttribute("aria-pressed", "true")
+    expect(folderButton("repo")).toBeInTheDocument()
     fireEvent.change(screen.getByRole("textbox", { name: "First message" }), { target: { value: "hi" } })
     fireEvent.keyDown(screen.getByRole("textbox", { name: "First message" }), { key: "Enter" })
     expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("-repo", "/repo", "hi", undefined, undefined)
   })
 
-  it("offers to open a folder, straight in the folder browser, when no session suggests one", async () => {
+  it("offers to choose a folder, straight in the folder browser, when nothing suggests one", async () => {
     state.sessions = []
     render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
-    fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Pick from folders, select only" }))
-    expect(projectChip("site")).toHaveAttribute("aria-pressed", "true")
+    await act(async () => {})
     // The model and access chips show before a folder is chosen, too.
     expect(screen.getByRole("button", { name: /^Model claude/ })).toBeInTheDocument()
+    expect(firstMessage()).toHaveAttribute("placeholder", "Choose a folder, then describe the task…")
+    fireEvent.click(screen.getByRole("button", { name: "Choose a folder" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Pick from folders, select only" }))
+    expect(folderButton("site")).toBeInTheDocument()
+  })
+
+  it("starts someone with nothing recent in the server's folder", async () => {
+    state.sessions = []
+    state.fetchStartFolder.mockResolvedValue("/home/amanda")
+    const starter = start()
+    render(<MissionHome onOpenSession={vi.fn()} start={starter} />)
+    expect(await screen.findByRole("button", { name: "Folder: amanda. Change" })).toBeInTheDocument()
+    send("hello")
+    expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("-home-amanda", "/home/amanda", "hello", undefined, undefined)
+  })
+
+  it("asks for that folder only when nothing is recent, once the list is known", () => {
+    const { unmount } = render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+    unmount()
+    state.sessions = []
+    state.loading = true
+    render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+    expect(state.fetchStartFolder).not.toHaveBeenCalled()
   })
 
   it("keeps access chosen here as the next session's draft, per agent, and starts with it", () => {
@@ -330,11 +420,19 @@ describe("MissionHome", () => {
     expect(starter.onStart).toHaveBeenCalledExactlyOnceWith("-workspace", "/workspace", "fix the login form", undefined, "acceptEdits")
   })
 
-  it("explains itself and names its shortcuts", () => {
+  it("asks what to work on and names its shortcuts", () => {
     render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
-    expect(screen.getByRole("heading", { name: "Mission Control" })).toBeInTheDocument()
-    expect(screen.getByText("Start a task here, and answer anything your agents are waiting on.")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 1, name: "What would you like to work on?" })).toBeInTheDocument()
     expect(screen.getByText(/for shortcuts ·/)).toHaveTextContent(/^Press \? for shortcuts · (?:⌘|Ctrl\+)K for commands$/)
+  })
+
+  it.each([
+    ["Amanda Lee", "Hi Amanda, what can I help you with?"],
+    ["  ", "What would you like to work on?"],
+  ])("greets an account named %j", (displayName, heading) => {
+    signIn(NO_CAPABILITIES, displayName)
+    render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+    expect(screen.getByRole("heading", { level: 1, name: heading })).toBeInTheDocument()
   })
 
   it("counts only the agents of sessions listed here as running", () => {
@@ -365,13 +463,11 @@ describe("MissionHome", () => {
       fireEvent.click(within(guide).getByRole("button", { name: "Check agent setup" }))
       expect(openAgentCheck).toHaveBeenCalledOnce()
 
-      // The guide holds the folder button; the empty project row does not repeat it.
-      expect(screen.queryByRole("group", { name: "Projects" })).not.toBeInTheDocument()
-      fireEvent.click(within(guide).getByRole("button", { name: "Open a folder…" }))
+      fireEvent.click(within(guide).getByRole("button", { name: "Choose a folder" }))
       fireEvent.click(await screen.findByRole("button", { name: /Pick from folders/ }))
       expect(within(guide).getByText("site")).toBeInTheDocument()
       expect(within(guide).getAllByLabelText("Done")).toHaveLength(2)
-      expect(projectChip("site")).toHaveAttribute("aria-pressed", "true")
+      expect(folderButton("site")).toBeInTheDocument()
     })
 
     it("says what is missing when no agent is ready", () => {
@@ -417,6 +513,87 @@ describe("MissionHome", () => {
       render(<MissionHome onOpenSession={vi.fn()} start={start()} freshInstall />)
       expect(screen.queryByRole("region", { name: "Get started" })).not.toBeInTheDocument()
     })
+  })
+
+  describe("for an account with no sessions yet", () => {
+    beforeEach(() => {
+      state.sessions = []
+    })
+    const examples = () => screen.queryByRole("group", { name: "Example tasks" })
+    const guide = () => screen.queryByRole("region", { name: "Get started" })
+
+    it("leaves setting agents up to whoever runs the server", () => {
+      signIn()
+      const { unmount } = render(<MissionHome onOpenSession={vi.fn()} start={start()} freshInstall />)
+      expect(guide()).not.toBeInTheDocument()
+      unmount()
+
+      signIn(ALL_CAPABILITIES)
+      render(<MissionHome onOpenSession={vi.fn()} start={start()} freshInstall />)
+      expect(guide()).toBeInTheDocument()
+    })
+
+    it("suggests office work, and fills the composer with it", () => {
+      signIn()
+      render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+      expect(examples()).toHaveTextContent("What can you help me with?")
+      expect(examples()).not.toHaveTextContent("Explain what this project does")
+      fireEvent.click(within(examples()!).getByRole("button", { name: "Compare three competitors in a table." }))
+      expect(firstMessage()).toHaveValue("Compare three competitors in a table.")
+    })
+
+    it("shows no session list, and no examples once there is something to list", () => {
+      signIn()
+      const { unmount } = render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+      expect(screen.queryByRole("region", { name: "Your sessions" })).not.toBeInTheDocument()
+      unmount()
+
+      state.sessions = [row("first")]
+      render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+      expect(screen.getByRole("region", { name: "Your sessions" })).toBeInTheDocument()
+      expect(examples()).not.toBeInTheDocument()
+    })
+
+    it("takes nobody for a newcomer while the list is still being read", () => {
+      signIn()
+      state.loading = true
+      render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+      expect(examples()).not.toBeInTheDocument()
+      expect(screen.getByRole("region", { name: "Your sessions" })).toBeInTheDocument()
+    })
+  })
+
+  it("asks the person to connect their tools, and opens Connections", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/connections"
+      ? new Response(JSON.stringify({ connections: [connection("clickup", "ClickUp")], manage: true }), { status: 200 })
+      : new Response("Not found", { status: 404 })))
+    try {
+      const dispatch = vi.fn()
+      render(
+        <AppProvider value={{ dispatch } as unknown as AppContextValue}>
+          <MissionHome onOpenSession={vi.fn()} start={start()} />
+        </AppProvider>,
+      )
+      const card = within(await screen.findByRole("region", { name: "Connect the tools you use" }))
+      expect(card.getByRole("button", { name: "Connect ClickUp" })).toBeInTheDocument()
+      fireEvent.click(card.getByRole("button", { name: "All connections" }))
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "OPEN_EXTENSION_VIEW", id: "connections" })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("leaves the shortcuts and the project list out of the simple view", () => {
+    const home = <MissionHome onOpenSession={vi.fn()} onBrowseProjects={vi.fn()} start={start()} />
+    const { unmount } = render(home)
+    expect(screen.getByRole("button", { name: "All projects" })).toBeInTheDocument()
+    unmount()
+
+    signIn()
+    render(home)
+    expect(screen.queryByText(/for shortcuts/)).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "All projects" })).not.toBeInTheDocument()
+    expect(screen.getByRole("region", { name: "Your sessions" })).toBeInTheDocument()
   })
 
   it("never shows getting started on an install from before", () => {

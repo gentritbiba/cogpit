@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { ProviderInstance } from "../../shared/contracts/orchestration"
 import { AGENT_KINDS, descriptorFor, type AgentKind } from "@/lib/agents"
+import { setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
 import { authFetch } from "@/lib/auth"
 import { conversationStateFor } from "@/lib/conversationState"
 import { Button } from "@/components/ui/button"
@@ -14,7 +15,10 @@ export function ConversationActions({ sessionId, onOpen, open, onOpenChange }: {
   const owner = useMemo(() => conversationStateFor(sessionId), [sessionId])
   const state = useSyncExternalStore(owner.subscribe, owner.snapshot)
   const [instances, setInstances] = useState<ProviderInstance[]>([])
-  const [target, setTarget] = useState(AGENT_KINDS.at(-1)! as string)
+  const ready = setUpAgents(useAgentAvailability())
+  const offered: readonly AgentKind[] = ready.length > 0 ? ready : AGENT_KINDS
+  const [chosen, setTarget] = useState<string | null>(null)
+  const target = chosen ?? offered.find((kind) => kind !== state.conversation?.binding.agent) ?? offered[0]!
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
   const [recoveredSessionId, setRecoveredSessionId] = useState("")
@@ -74,7 +78,7 @@ export function ConversationActions({ sessionId, onOpen, open, onOpenChange }: {
     <Dialog open={open} onOpenChange={(next) => { if (next) setCloseCompleted(false); onOpenChange(next) }} onOpenChangeComplete={(isOpen) => {
       setCloseCompleted(!isOpen)
     }}><DialogContent><DialogHeader><DialogTitle>Continue this conversation</DialogTitle><DialogDescription>Native resume keeps the current provider and account. Context handoff starts a new native session with up to 12 recent turns and 24,000 characters of text context. Files remain in the same project.</DialogDescription></DialogHeader><FieldDescription>Conversation: {state.conversation?.id || "Loading…"}</FieldDescription>{error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}<FieldGroup>
-      <Field><FieldLabel>Target provider or account</FieldLabel><Select value={target} onValueChange={(value) => value && setTarget(value)}><SelectTrigger aria-label="Handoff provider"><SelectValue>{instances.find((instance) => instance.id === target)?.label || descriptorFor(target as AgentKind)?.displayName}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{AGENT_KINDS.map((kind) => <SelectItem key={kind} value={kind}>{descriptorFor(kind).displayName} · Default profile</SelectItem>)}{instances.map((instance) => <SelectItem key={instance.id} value={instance.id}>{instance.label}</SelectItem>)}</SelectGroup></SelectContent></Select></Field>
+      <Field><FieldLabel>Target provider or account</FieldLabel><Select value={target} onValueChange={(value) => value && setTarget(value)}><SelectTrigger aria-label="Handoff provider"><SelectValue>{instances.find((instance) => instance.id === target)?.label || descriptorFor(target as AgentKind)?.displayName}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{offered.map((kind) => <SelectItem key={kind} value={kind}>{descriptorFor(kind).displayName} · Default profile</SelectItem>)}{instances.map((instance) => <SelectItem key={instance.id} value={instance.id}>{instance.label}</SelectItem>)}</SelectGroup></SelectContent></Select></Field>
       <Field><FieldLabel htmlFor="handoff-message">Next request</FieldLabel><Input id="handoff-message" value={message} onChange={(event) => setMessage(event.target.value)} /><FieldDescription>Tool state and permissions are established by the new provider.</FieldDescription></Field>
       <Button disabled={busy || !state.conversation} onClick={() => void transition("handoff")}>Start context handoff</Button><Button variant="outline" disabled={busy || !state.conversation} onClick={() => void transition("resume")}>Keep current native session</Button>
     </FieldGroup></DialogContent></Dialog>

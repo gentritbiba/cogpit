@@ -1,10 +1,13 @@
 import { ALL_CAPABILITIES, type MeResponse } from "../../shared/contracts/identity"
 import { descriptorForDirName } from "../../shared/session/agent-descriptors"
+import { handingTurn, sessionRuntime, startingTurn } from "../connections/actors"
 import type { AuthorizedSession, EditionModule, SessionRef, VisibilityCheck, VisibleSession } from "./types"
 
 /**
  * Personal edition: one trusted owner, so every hook answers without a check,
- * a store or any I/O. This is what runs until an edition is installed.
+ * a store or any I/O. Turns only note, in memory, whether the owner or a share
+ * guest wrote in them, which decides whose accounts connections may use. This
+ * is what runs until an edition is installed.
  */
 
 const PERSONAL_ME: MeResponse = Object.freeze({
@@ -70,9 +73,17 @@ export const PERSONAL_EDITION: EditionModule = {
     accountOf: () => null,
   },
   turns: {
-    start: (_req, _receivedAt, runtime, request) => runtime.start(request),
-    send: (_req, runtime, sessionId, request) => runtime.send(sessionId, request),
-    hand: (_req, _prompt, deliver) => deliver(),
+    start: (req, _receivedAt, runtime, request) => startingTurn(req, (turnStarts) => runtime.start({
+      ...request,
+      onSessionId: (sessionId) => {
+        turnStarts(sessionId)
+        request.onSessionId?.(sessionId)
+      },
+    })),
+    send: (req, runtime, sessionId, request) => handingTurn(req, runtime, sessionId, () => runtime.send(sessionId, request), ({ delivery }) => delivery),
+    hand: (req, { session }, deliver, delivered) => (session
+      ? handingTurn(req, sessionRuntime(session.sessionId), session.sessionId, deliver, () => delivered)
+      : deliver()),
   },
   // The one owner's delete is final.
   deletions: { keep: async () => null },

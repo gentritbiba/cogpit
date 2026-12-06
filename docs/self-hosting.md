@@ -312,7 +312,10 @@ What is actually there:
   passphrase is host code execution.
 - No account. It talks to localhost, to your CLIs, to your ntfy topic if you configured one,
   and to `telemetry.cogpit.dev` for anonymous [usage data](telemetry.md), which never includes
-  prompts, code, paths or your IP address. `COGPIT_TELEMETRY=0` turns it off.
+  prompts, code, paths or your IP address. `COGPIT_TELEMETRY=0` turns it off. Connecting
+  Google without an app of your own goes through Cogpit's sign-in service at
+  `auth.cogpit.dev` ([Connections](connections.md#google-sign-in)); `COGPIT_SIGNIN_SERVICE_URL`
+  points it at your own copy.
 
 What is not there:
 

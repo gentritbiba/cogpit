@@ -6,7 +6,8 @@ import { __resetCapabilitiesForTest } from "@/lib/capabilities"
 import { __resetIdentityForTest } from "@/lib/device"
 import { clearSessionListCache } from "@/lib/sessionListCache"
 import { ALL_CAPABILITIES, type MeResponse } from "../../../shared/contracts/identity"
-import { useEditionUi, useMainViews } from "../hooks"
+import { useMainViews } from "@/hooks/useMainViews"
+import { useEditionUi } from "../hooks"
 import { editionUiState } from "../registry"
 
 const editionUi = vi.hoisted(() => ({ imports: 0 }))
@@ -85,11 +86,11 @@ describe("App on a personal server", () => {
     expect(lists.map((url) => url.search)).toEqual(lists.map(() => ""))
   })
 
-  it("renders no account control, header actions, badges or main views", async () => {
+  it("renders no account control, header actions or badges, and only core's own main views", async () => {
     render(<DeviceRoot />)
 
     const shell = await screen.findByTestId("app-shell", {}, { timeout: 5_000 })
     expect(shell).toHaveAttribute("data-slots", "")
-    expect(shell).toHaveAttribute("data-main-views", "")
+    expect(shell).toHaveAttribute("data-main-views", "connections")
   })
 })

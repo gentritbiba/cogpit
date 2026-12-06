@@ -3,7 +3,7 @@ import type { AgentFormat } from "../../../shared/session/agents"
 import { RESULT_PROJECTION } from "../../../shared/contracts/toolResults"
 import { linesBeforeFirstTurn } from "../../../shared/session/pageCuts"
 import { projectLine, type TranscriptAddress } from "../../agents/resultRefs"
-import { openTranscript, readTranscriptText } from "../../agents/transcriptFile"
+import { openTranscript, readTranscriptText, TranscriptTooLargeError } from "../../agents/transcriptFile"
 import { sendJson } from "../../http"
 import { DEFAULT_PAGE_BYTE_BUDGET, DEFAULT_TAIL_BYTE_BUDGET, lineBytes, oldestKeptLine, parseByteBudget } from "./tailBudget"
 import { extractCompleteLines, splitLines, type LineRun } from "./transcriptLines"
@@ -261,7 +261,8 @@ export async function serveTranscript(
         hasMore: byteOffset > header.bytesRead,
       })
     }
-  } catch {
-    sendJson(res, 404, { error: "File not found" })
+  } catch (error) {
+    if (error instanceof TranscriptTooLargeError) sendJson(res, 413, { error: error.message })
+    else sendJson(res, 404, { error: "File not found" })
   }
 }

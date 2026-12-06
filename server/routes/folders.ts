@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
-import type { CreatedFolder } from "../../shared/contracts/folders"
+import type { CreatedFolder, StartFolder } from "../../shared/contracts/folders"
 import { isRecord } from "../../shared/objects"
 import { getProjectsRoot } from "../config"
-import { mayActHostWide, reportAuthEvent } from "../edition"
+import { mayActHostWide, reportAuthEvent, startFolderFor } from "../edition"
 import { sendJson, withJsonBody, type UseFn } from "../http"
-import { absoluteFolderPath, createFolder, listFolder } from "../lib/folders"
+import { absoluteFolderPath, createFolder, listFolder, requireOpenFolder } from "../lib/folders"
 import { ErrorCodes, RouteError, sendError } from "../lib/routeError"
 
 function sendFailure(res: ServerResponse, error: unknown): void {
@@ -44,6 +44,17 @@ function createRequested(req: IncomingMessage, res: ServerResponse): void {
   })
 }
 
+/** POST /api/folders/start: where the caller's work starts until they choose a folder. */
+async function startRequested(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    const path = await startFolderFor(req)
+    if (path) await requireOpenFolder(path, topFor(req))
+    sendJson(res, 200, { path } satisfies StartFolder)
+  } catch (error) {
+    sendFailure(res, error)
+  }
+}
+
 /**
  * The folder browser a remote client picks a new session's folder with. Anyone
  * who may start a session may use it; only whoever acts host-wide may leave the
@@ -53,6 +64,7 @@ export function registerFolderRoutes(use: UseFn) {
   use("/api/folders", (req, res, next) => {
     // Mounted as a prefix; only the path itself is served here.
     const rest = (req.url || "/").split("?")[0]
+    if (rest === "/start" && req.method === "POST") return startRequested(req, res)
     if (rest !== "/" && rest !== "") return next()
     if (req.method === "GET") return listRequested(req, res)
     if (req.method === "POST") return createRequested(req, res)

@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { describe, it, expect, afterEach } from "vitest"
+import { describe, it, expect, afterEach, vi } from "vitest"
 import { writeFile, rm, mkdtemp } from "node:fs/promises"
+import { zstdCompressSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readCodexSessionIdentity } from "../agents/codexMetadata"
@@ -8,6 +9,7 @@ import { readCopilotSessionIdentity } from "../agents/copilotMetadata"
 import {
   getSessionMeta,
   getSessionStatus,
+  readTranscriptModel,
   searchSessionMessages,
 } from "../sessionMetadata"
 import { formatTaskWakeup } from "../../shared/contracts/taskWakeup"
@@ -729,5 +731,66 @@ describe("searchSessionMessages over raw bytes", () => {
       userLine("the needle is here"),
     ])
     await expect(searchSessionMessages(filePath, "Needle")).resolves.toBe("the needle is here")
+  })
+
+  it("finds a phrase that spans a prompt's pieces, whatever else the file holds", async () => {
+    const blocks = { type: "user", sessionId: "s1", cwd: "/tmp/proj", timestamp: "2026-06-10T10:00:00Z", message: { role: "user", content: [{ type: "text", text: "first" }, { type: "text", text: "second" }] } }
+    for (const others of [[userLine("\u212Aelvin is elsewhere")], []]) {
+      const filePath = await writeSession([blocks, ...others])
+      await expect(searchSessionMessages(filePath, "first second")).resolves.toBe("first second")
+    }
+    // Tagged context cut out of a prompt joins the text around it.
+    const tagged = await writeSession([userLine("first <context>noise</context>second")])
+    await expect(searchSessionMessages(tagged, "first second")).resolves.toBe("first second")
+  })
+
+  it("finds a phrase whose letters or closing tag the line writes as JSON escapes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cogpit-meta-test-"))
+    cleanups.push(dir)
+    const raw = (text: string) => `{"type":"user","sessionId":"s1","cwd":"/tmp/proj","timestamp":"2026-06-10T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"${text}"}]}}`
+    const filePath = join(dir, "escaped.jsonl")
+    await writeFile(filePath, [
+      raw("first <context>noise<\\/context>second"),
+      raw("\\u0066ound \\u0069t"),
+      JSON.stringify(userLine("\u212Aelvin is elsewhere")),
+    ].join("\n") + "\n")
+    await expect(searchSessionMessages(filePath, "first second")).resolves.toBe("first second")
+    await expect(searchSessionMessages(filePath, "found it")).resolves.toBe("found it")
+  })
+
+  it("finds a phrase whose letters lower out of an escaped İ or Kelvin sign", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cogpit-meta-test-"))
+    cleanups.push(dir)
+    const raw = (text: string) => `{"type":"user","sessionId":"s1","cwd":"/tmp/proj","timestamp":"2026-06-10T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"${text}"}]}}`
+    const filePath = join(dir, "escaped-letters.jsonl")
+    await writeFile(filePath, [raw("\\u212aey card"), raw("Q\\u0130 point"), JSON.stringify(userLine("\u212Aelvin is elsewhere"))].join("\n") + "\n")
+    await expect(searchSessionMessages(filePath, "key")).resolves.toBe("\u212Aey card")
+    await expect(searchSessionMessages(filePath, "qi")).resolves.toBe("Q\u0130 point")
+  })
+})
+
+describe("readTranscriptModel", () => {
+  const modelLine = { type: "assistant", sessionId: "s1", timestamp: "2026-06-10T10:00:01Z", message: { role: "assistant", model: "claude-opus-5", content: [{ type: "text", text: "ok" }] } }
+
+  it("reads back past a line longer than its scan chunks, joining that line once", async () => {
+    const long = 4 * 1024 * 1024
+    const filePath = await writeSession([modelLine, userLine("x".repeat(long))])
+    const joins = vi.spyOn(Buffer, "concat")
+    try {
+      await expect(readTranscriptModel(filePath)).resolves.toBe("claude-opus-5")
+      const joined = joins.mock.calls.reduce((total, [list]) => total + list.reduce((sum, part) => sum + part.length, 0), 0)
+      expect(joined).toBeLessThan(long * 1.5)
+    } finally {
+      joins.mockRestore()
+    }
+  })
+
+  it("finds a setting before an archive's kept end by reading the archive forward", async () => {
+    const lines = [modelLine, ...Array.from({ length: 1200 }, (_, index) => userLine(`${index} ${"y".repeat(4000)}`))]
+    const filePath = await writeSession(lines)
+    const archive = `${filePath}.zst`
+    await writeFile(archive, zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join("\n") + "\n")))
+    await expect(readTranscriptModel(filePath)).resolves.toBe("claude-opus-5")
+    await expect(readTranscriptModel(archive)).resolves.toBe("claude-opus-5")
   })
 })

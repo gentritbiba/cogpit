@@ -3,9 +3,11 @@ import { CalendarClock, Pause, Play, Plus, Trash2, Webhook, Zap } from "lucide-r
 import { Button } from "@/components/ui/button"
 import { useAutomations, type RunAction } from "@/hooks/useAutomations"
 import { useCapability } from "@/hooks/useCapability"
+import { useOfferedAgents } from "@/components/ChatInput/settings/modelOptions"
 import { useModelOptions } from "@/hooks/useModelOptions"
 import { authFetch } from "@/lib/auth"
-import { AGENT_KINDS, DEFAULT_AGENT_KIND, descriptorFor, projectDirNameFor, type AgentKind } from "@/lib/agents"
+import { DEFAULT_AGENT_KIND, descriptorFor, projectDirNameFor, type AgentKind } from "@/lib/agents"
+import { chooseAgent, readAgentAvailability } from "@/lib/agents/availability"
 import { copyToClipboard } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import { WEEKDAYS, type AutomationDefinition, type AutomationRun, type AutomationSchedule, type AutomationTask, type Weekday } from "../../shared/contracts/automations"
@@ -62,7 +64,7 @@ function draftOf(task: AutomationTask | null, cwd: string | null): Draft {
     name: task?.name ?? "",
     prompt: task?.prompt ?? "",
     cwd: task?.project.cwd ?? cwd ?? "",
-    agent: task?.provider.agent ?? DEFAULT_AGENT_KIND,
+    agent: task?.provider.agent ?? chooseAgent(readAgentAvailability(), [DEFAULT_AGENT_KIND]),
     instanceId: task?.provider.instanceId ?? "default",
     model: task?.provider.model ?? "",
     workspace: task?.workspace ?? "project",
@@ -109,6 +111,7 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
   const [saving, setSaving] = useState(false)
   const [instances, setInstances] = useState<Array<{ id: string; agent: AgentKind; label: string; retired?: boolean }>>([])
   const models = useModelOptions(draft.agent, draft.instanceId)
+  const offeredAgents = useOfferedAgents(draft.agent, instances)
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }))
   useEffect(() => {
     void authFetch("/api/provider-instances").then((response) => response.ok ? response.json() : { instances: [] }).then((body: { instances?: typeof instances }) => setInstances(body.instances ?? []), () => {})
@@ -135,7 +138,7 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
       <div className="grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-1">Provider
           <select className={INPUT} value={draft.agent} onChange={(event) => setDraft((current) => ({ ...current, agent: event.target.value as AgentKind, instanceId: "default", model: "" }))}>
-            {AGENT_KINDS.map((kind) => <option key={kind} value={kind}>{descriptorFor(kind).displayName}</option>)}
+            {offeredAgents.map((kind) => <option key={kind} value={kind}>{descriptorFor(kind).displayName}</option>)}
           </select>
         </label>
         <label className="flex flex-col gap-1">Account

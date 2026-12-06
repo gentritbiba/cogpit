@@ -26,6 +26,7 @@ vi.mock("@/lib/sessionLoader", () => ({
       suspend: vi.fn(() => { token++; suspended = shown; shown = null }),
       resume: vi.fn(() => { if (suspended && !shown) shown = suspended; suspended = null }),
       showing: vi.fn(() => shown),
+      navigation: vi.fn(() => 0),
     }
     return controller
   },

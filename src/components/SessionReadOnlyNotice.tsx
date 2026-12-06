@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react"
 import { Bot, Eye, ShieldEllipsis, ShieldX } from "lucide-react"
 import { PermissionRequestBar } from "@/components/ChatInput/PermissionRequestBar"
 import { PlanApprovalBar } from "@/components/ChatInput/PlanApprovalBar"
+import { SessionElicitations } from "@/components/pending-input/SessionElicitations"
 import { useOpenSession, useSessionControls } from "@/contexts/SessionContext"
 import { useEditionUi } from "@/edition/hooks"
 import type { SessionAccess } from "@/hooks/useSessionAccess"
@@ -48,9 +49,11 @@ function ViewOnlyNote() {
 
 /** A reader still sees what the session is waiting on, without the controls to answer it. */
 function ReaderBanner({ icon, children }: { icon: LucideIcon; children: React.ReactNode }) {
+  const sessionId = useOpenSession((open) => open?.sessionId ?? null)
   return (
     <div className="shrink-0">
       <PendingPrompts />
+      <SessionElicitations sessionId={sessionId} />
       <Banner icon={icon} status>{children}</Banner>
     </div>
   )

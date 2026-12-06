@@ -30,6 +30,8 @@ interface DesktopWorkspacePanelsProps {
   onTogglePanel: (panelId: string) => void
   actions?: readonly WorkspaceActivityAction[]
   railFooter?: ReactNode
+  /** Names under the rail's icons. */
+  labelled?: boolean
 }
 
 function mainPanelDefaultSize(panelSize?: string): string {
@@ -49,6 +51,7 @@ export function DesktopWorkspacePanels({
   onTogglePanel,
   actions,
   railFooter,
+  labelled,
 }: DesktopWorkspacePanelsProps) {
   useReportFeature(panelFeature(activePanel?.id), activePanel !== null)
   return (
@@ -91,6 +94,7 @@ export function DesktopWorkspacePanels({
         onTogglePanel={onTogglePanel}
         actions={actions}
         footer={railFooter}
+        labelled={labelled}
       />
     </>
   )

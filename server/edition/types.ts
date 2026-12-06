@@ -17,6 +17,8 @@ import type {
 import type { NextFn, UseFn } from "../http"
 import type { SessionConfigUpdate } from "../lib/sessionConfigStore"
 import type { SessionLifetime, SessionPrincipal } from "../sessionConstants"
+import type { ConnectionsDirectory } from "../connections/directory"
+import type { ClientSurface } from "../telemetry/events"
 
 // ── Session access ───────────────────────────────────────────────────
 
@@ -252,6 +254,8 @@ export interface SendContext {
   session: ActivitySessionRef
   /** The question an `answer` send answers, as `session.answer` names it. */
   toolUseId?: string
+  /** The client that asked for a queued send, which delivery's own request no longer shows. */
+  client?: ClientSurface
 }
 
 /** An item a prompt hands the agent besides its text: an image, a file, a skill. */
@@ -473,4 +477,16 @@ export interface EditionModule {
    * the edition cannot authorize unattended work.
    */
   readonly unattended?: EditionUnattended
+  /**
+   * Who connections belong to: the edition's people and their sessions.
+   * Absent is personal Cogpit's one owner. The store, the vault and the
+   * gateway agents call are core's in every edition.
+   */
+  readonly connectionsDirectory?: ConnectionsDirectory
+  /**
+   * The folder the caller's work starts in until they choose another, as an
+   * absolute path inside what they may browse; null leaves the choice to them,
+   * as does an edition without it. Makes the folder when it is the caller's own.
+   */
+  readonly startFolder?: (req: IncomingMessage) => Promise<string | null>
 }

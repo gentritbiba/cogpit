@@ -37,6 +37,8 @@ qa-notes.md
 /plugin-host-classification/
 /install-state.json
 /telemetry.json
+# Connections an earlier dev shell kept in the checkout, vault key included
+/connections/
 
 # Rust core build output, and the release builds staged for packaging
 /target

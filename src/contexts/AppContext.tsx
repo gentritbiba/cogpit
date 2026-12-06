@@ -54,7 +54,7 @@ export function AppProvider({ value, children }: AppProviderProps): ReactNode {
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }
 
-// ── Hook ────────────────────────────────────────────────────────────────────
+// ── Hooks ───────────────────────────────────────────────────────────────────
 
 export function useAppContext(): AppContextValue {
   const ctx = useContext(AppContext)
@@ -62,4 +62,9 @@ export function useAppContext(): AppContextValue {
     throw new Error("useAppContext must be used within an AppProvider")
   }
   return ctx
+}
+
+/** Null outside the app, such as a composer rendered on its own. */
+export function useAppContextOptional(): AppContextValue | null {
+  return useContext(AppContext)
 }

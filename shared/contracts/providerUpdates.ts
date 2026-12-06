@@ -8,6 +8,7 @@
  * the exact command that would upgrade it.
  */
 import type { AgentKind } from "../session/types"
+import type { SignInState } from "./agentCheck"
 
 export type ProviderUpdateId = AgentKind
 
@@ -43,6 +44,8 @@ export interface ProviderUpdateInfo {
   /** npm package the version check reads, for display and support. */
   packageName: string
   installed: boolean
+  /** Whether the default account is signed in, from local evidence only; "unknown" when it does not say plainly. */
+  signedIn: SignInState
   /** The command that installs this CLI on the server's own platform, when a person installs it. */
   installCommand: string | null
   /** The command that signs the default account in, with the binary Cogpit runs, quoted for the server's shell. */

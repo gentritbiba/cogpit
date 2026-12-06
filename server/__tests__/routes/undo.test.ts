@@ -33,11 +33,14 @@ vi.mock("../../sessionPaths", () => ({
 
 const mockStoreForPath = vi.hoisted(() => vi.fn())
 const mockReadTranscriptText = vi.hoisted(() => vi.fn())
+const mockReadWholeFile = vi.hoisted(() => vi.fn())
 
-vi.mock("../../agents/transcriptFile", () => ({
+vi.mock("../../agents/transcriptFile", async () => ({
   isCompressedTranscript: (filePath: string) => filePath.endsWith(".zst"),
   uncompressedTranscriptName: (fileName: string) => fileName.replace(/\.zst$/, ""),
   readTranscriptText: mockReadTranscriptText,
+  readWholeFile: mockReadWholeFile,
+  TranscriptTooLargeError: (await vi.importActual<typeof import("../../agents/transcriptFile")>("../../agents/transcriptFile")).TranscriptTooLargeError,
 }))
 
 vi.mock("../../agents", () => ({ storeForPath: mockStoreForPath }))
@@ -62,9 +65,12 @@ const checkpointControls = vi.hoisted(() => ({
 vi.mock("../../sdk-session", () => checkpointControls)
 
 import { readFile, writeFile, unlink } from "../../helpers"
+import { TranscriptTooLargeError } from "../../agents/transcriptFile"
 import { lstat, realpath } from "node:fs/promises"
 
 const mockedReadFile = vi.mocked(readFile)
+// Operation targets are read through the capped reader, fed by the same mocked file reads.
+mockReadWholeFile.mockImplementation(async (path: string) => Buffer.from(String(await mockedReadFile(path, "utf-8"))))
 const mockedWriteFile = vi.mocked(writeFile)
 const mockedUnlink = vi.mocked(unlink)
 const mockedLstat = vi.mocked(lstat)
@@ -217,8 +223,8 @@ describe("undo routes", () => {
       const missingState = Object.assign(new Error("ENOENT"), { code: "ENOENT" })
       mockedReadFile
         .mockResolvedValueOnce("new value" as unknown as Buffer)
-        .mockResolvedValueOnce("original-session\n" as unknown as Buffer)
         .mockRejectedValueOnce(missingState)
+      mockReadTranscriptText.mockResolvedValueOnce("original-session\n")
 
       const pending = handler(req, res, next)
       sendBody()
@@ -253,8 +259,9 @@ describe("undo routes", () => {
       mockedReadFile
         .mockResolvedValueOnce("new value" as unknown as Buffer)
         .mockRejectedValueOnce(missing())
+      mockReadTranscriptText
         .mockRejectedValueOnce(missing())
-      mockReadTranscriptText.mockResolvedValueOnce("original-session\n")
+        .mockResolvedValueOnce("original-session\n")
 
       const pending = handler(req, res, next)
       sendBody()
@@ -279,8 +286,8 @@ describe("undo routes", () => {
       const missingState = Object.assign(new Error("ENOENT"), { code: "ENOENT" })
       mockedReadFile
         .mockResolvedValueOnce("new value" as unknown as Buffer)
-        .mockResolvedValueOnce("original-session\n" as unknown as Buffer)
         .mockRejectedValueOnce(missingState)
+      mockReadTranscriptText.mockResolvedValueOnce("original-session\n")
       atomicFiles.writeOwnerOnlyJson.mockRejectedValueOnce(new Error("disk full"))
 
       const pending = handler(req, res, next)
@@ -316,9 +323,8 @@ describe("undo routes", () => {
         "/api/undo/transaction",
         body,
       )
-      mockedReadFile
-        .mockResolvedValueOnce("new value" as unknown as Buffer)
-        .mockResolvedValueOnce("original-session\n" as unknown as Buffer)
+      mockedReadFile.mockResolvedValueOnce("new value" as unknown as Buffer)
+      mockReadTranscriptText.mockResolvedValueOnce("original-session\n")
 
       const pending = handler(req, res, next)
       sendBody()
@@ -328,6 +334,106 @@ describe("undo routes", () => {
       expect(mockedWriteFile).not.toHaveBeenCalled()
       expect(atomicFiles.writeOwnerOnlyText).not.toHaveBeenCalled()
       expect(JSON.parse(res._getData()).error).toContain("Session changed")
+    })
+
+    it.each([
+      ["plain", "sess.jsonl", [], [new TranscriptTooLargeError(2 ** 29)]],
+      ["compressed", "sess.jsonl.zst", [Object.assign(new Error("ENOENT"), { code: "ENOENT" })], [new TranscriptTooLargeError(2 ** 29)]],
+    ])("refuses a %s transcript too large to hold with 413, before mutating any file", async (_label, fileName, plainReads, transcriptReads) => {
+      const { resolveSessionFilePath } = await import("../../sessionPaths")
+      vi.mocked(resolveSessionFilePath).mockResolvedValueOnce(`/tmp/test-projects/proj/${fileName}`)
+      const handler = getRouteHandler(handlers, "/api/undo/transaction")
+      const { req, res, next, sendBody } = createMockReqRes("POST", "/api/undo/transaction", transactionBody())
+      mockedReadFile.mockResolvedValueOnce("new value" as unknown as Buffer)
+      for (const error of [...plainReads, ...transcriptReads]) mockReadTranscriptText.mockRejectedValueOnce(error)
+
+      const pending = handler(req, res, next)
+      sendBody()
+      await pending
+
+      expect(res._getStatus()).toBe(413)
+      expect(JSON.parse(res._getData()).error).toContain("too large to read whole")
+      expect(mockedWriteFile).not.toHaveBeenCalled()
+      expect(atomicFiles.writeOwnerOnlyText).not.toHaveBeenCalled()
+    })
+
+    it("answers 409 only when neither form of the transcript exists", async () => {
+      const { resolveSessionFilePath } = await import("../../sessionPaths")
+      vi.mocked(resolveSessionFilePath).mockResolvedValueOnce("/tmp/test-projects/proj/sess.jsonl.zst")
+      const handler = getRouteHandler(handlers, "/api/undo/transaction")
+      const { req, res, next, sendBody } = createMockReqRes("POST", "/api/undo/transaction", transactionBody())
+      const missing = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      mockedReadFile.mockResolvedValueOnce("new value" as unknown as Buffer)
+      mockReadTranscriptText.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing())
+
+      const pending = handler(req, res, next)
+      sendBody()
+      await pending
+
+      expect(res._getStatus()).toBe(409)
+      expect(JSON.parse(res._getData()).error).toBe("Session file no longer exists")
+    })
+
+    it("refuses an operation target too large to hold with 413, before reading it", async () => {
+      const handler = getRouteHandler(handlers, "/api/undo/transaction")
+      const { req, res, next, sendBody } = createMockReqRes("POST", "/api/undo/transaction", transactionBody())
+      mockReadWholeFile.mockRejectedValueOnce(new TranscriptTooLargeError(2 ** 29))
+
+      const pending = handler(req, res, next)
+      sendBody()
+      await pending
+
+      expect(mockReadWholeFile).toHaveBeenCalledWith("/home/testuser/project/file.ts")
+      expect(res._getStatus()).toBe(413)
+      expect(mockedReadFile).not.toHaveBeenCalled()
+      expect(mockedWriteFile).not.toHaveBeenCalled()
+      expect(atomicFiles.writeOwnerOnlyText).not.toHaveBeenCalled()
+    })
+
+    it("refuses its own transcript reached through a symlinked parent, before reading any file", async () => {
+      const { resolveSessionFilePath } = await import("../../sessionPaths")
+      vi.mocked(resolveSessionFilePath).mockResolvedValueOnce("/home/testuser/link/proj/sess.jsonl")
+      mockedRealpath.mockImplementation(async (path) => String(path).replace("/home/testuser/link/", "/home/testuser/real/"))
+      try {
+        const handler = getRouteHandler(handlers, "/api/undo/transaction")
+        const body = JSON.stringify({ ...JSON.parse(transactionBody()), operations: [{ type: "delete-write", filePath: "/home/testuser/real/proj/sess.jsonl" }] })
+        const { req, res, next, sendBody } = createMockReqRes("POST", "/api/undo/transaction", body)
+
+        const pending = handler(req, res, next)
+        sendBody()
+        await pending
+
+        expect(res._getStatus()).toBe(400)
+        expect(JSON.parse(res._getData()).error).toBe("File operations cannot target managed undo files")
+        expect(mockedReadFile).not.toHaveBeenCalled()
+        expect(mockReadTranscriptText).not.toHaveBeenCalled()
+      } finally {
+        mockedRealpath.mockImplementation((path) => Promise.resolve(String(path)))
+      }
+    })
+
+    it("refuses an operation on its own transcript before reading any file", async () => {
+      const transcript = "/home/testuser/.claude/projects/proj/sess.jsonl"
+      const { resolveSessionFilePath } = await import("../../sessionPaths")
+      vi.mocked(resolveSessionFilePath).mockResolvedValueOnce(transcript)
+      const handler = getRouteHandler(handlers, "/api/undo/transaction")
+      const body = JSON.stringify({
+        ...JSON.parse(transactionBody()),
+        operations: [
+          { type: "reverse-edit", filePath: "/home/testuser/project/file.ts", oldString: "new", newString: "old" },
+          { type: "delete-write", filePath: transcript },
+        ],
+      })
+      const { req, res, next, sendBody } = createMockReqRes("POST", "/api/undo/transaction", body)
+
+      const pending = handler(req, res, next)
+      sendBody()
+      await pending
+
+      expect(res._getStatus()).toBe(400)
+      expect(JSON.parse(res._getData()).error).toBe("File operations cannot target managed undo files")
+      expect(mockedReadFile).not.toHaveBeenCalled()
+      expect(mockReadTranscriptText).not.toHaveBeenCalled()
     })
 
     it("preflights and applies a native checkpoint inside the transaction", async () => {
@@ -348,8 +454,8 @@ describe("undo routes", () => {
       const missingState = Object.assign(new Error("ENOENT"), { code: "ENOENT" })
       mockedReadFile
         .mockResolvedValueOnce("new value" as unknown as Buffer)
-        .mockResolvedValueOnce("original-session\n" as unknown as Buffer)
         .mockRejectedValueOnce(missingState)
+      mockReadTranscriptText.mockResolvedValueOnce("original-session\n")
       checkpointControls.rewindClaudeFiles
         .mockResolvedValueOnce({ canRewind: true })
         .mockResolvedValueOnce({ canRewind: true })
@@ -380,10 +486,10 @@ describe("undo routes", () => {
       )
       // Resuming a cold session for the preflight appends bookkeeping records,
       // so the transcript is measured against expectedLineCount before it.
-      const sessionRead = mockedReadFile.mock.calls.findIndex(
+      const sessionRead = mockReadTranscriptText.mock.calls.findIndex(
         ([path]) => path === "/tmp/test-projects/proj/sess.jsonl",
       )
-      expect(mockedReadFile.mock.invocationCallOrder[sessionRead]).toBeLessThan(
+      expect(mockReadTranscriptText.mock.invocationCallOrder[sessionRead]).toBeLessThan(
         checkpointControls.rewindClaudeFiles.mock.invocationCallOrder[0],
       )
     })
@@ -405,8 +511,8 @@ describe("undo routes", () => {
       )
       mockedReadFile
         .mockResolvedValueOnce("new value" as unknown as Buffer)
-        .mockResolvedValueOnce("original-session\n" as unknown as Buffer)
         .mockResolvedValueOnce('{"old":true}' as unknown as Buffer)
+      mockReadTranscriptText.mockResolvedValueOnce("original-session\n")
       checkpointControls.rewindClaudeFiles
         .mockResolvedValueOnce({ canRewind: true })
         .mockResolvedValueOnce({ canRewind: false })

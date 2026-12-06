@@ -7,7 +7,7 @@ import type {
   SetStateAction,
 } from "react"
 import type { ChatInputHandle } from "@/components/ChatInput"
-import type { PendingSessionInfo } from "@/components/session-browser/types"
+import type { PendingSessionInfo, StartInStartFolder } from "@/components/session-browser/types"
 import type { BgAgent } from "@/hooks/useBackgroundAgents"
 import type { useAppHandlers } from "@/hooks/useAppHandlers"
 import type { usePanelState } from "@/hooks/usePanelState"
@@ -70,6 +70,7 @@ export interface SessionStartNavigation {
   onStartNewSessionWith: HomeStart["onStart"]
   newSessionModel: HomeModelControls
   onStartNewFolder: (cwd: string) => void
+  onStartInStartFolder: StartInStartFolder
   onSelectProject: (dirName: string | null) => void
   liveSessionsRefreshRef: MutableRefObject<(() => void) | null>
   onPrefetchSession: (dirName: string, fileName: string) => void

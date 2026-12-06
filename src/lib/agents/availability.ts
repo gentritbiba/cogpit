@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react"
 
 import type { AgentKind } from "../../../shared/session/agent-descriptors"
 import { deviceScopedKey } from "@/lib/device"
+import { AGENT_DISPLAY_ORDER } from "./presentation"
 import { fetchProviderUpdates, type ProviderUpdateInfo } from "@/lib/providerUpdates"
 
 /**
@@ -13,6 +14,8 @@ import { fetchProviderUpdates, type ProviderUpdateInfo } from "@/lib/providerUpd
  */
 
 const snapshots = new Map<string, readonly ProviderUpdateInfo[]>()
+/** When each scope's agents were last asked about. */
+const askedAt = new Map<string, number>()
 const inFlight = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
 
@@ -34,6 +37,7 @@ export function refreshAgentAvailability(): Promise<void> {
     .then((next) => {
       if (agentAvailabilityScope() !== scope) return
       snapshots.set(scope, next)
+      askedAt.set(scope, Date.now())
       notify()
     }, () => undefined)
     .finally(() => { inFlight.delete(scope) })
@@ -58,11 +62,12 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-const readSnapshot = () => snapshots.get(agentAvailabilityScope()) ?? null
-
 /** Every agent's entry on the active machine, or null until its first check answers. */
+export const readAgentAvailability = (): readonly ProviderUpdateInfo[] | null => snapshots.get(agentAvailabilityScope()) ?? null
+
+/** {@link readAgentAvailability}, followed. */
 export function useAgentAvailability(): readonly ProviderUpdateInfo[] | null {
-  const current = useSyncExternalStore(subscribe, readSnapshot, readSnapshot)
+  const current = useSyncExternalStore(subscribe, readAgentAvailability, readAgentAvailability)
   const scope = agentAvailabilityScope()
   useEffect(() => {
     if (!snapshots.has(scope)) void refreshAgentAvailability()
@@ -83,9 +88,56 @@ export function isAgentInstalled(snapshot: readonly ProviderUpdateInfo[] | null,
   return agentAvailability(snapshot, kind)?.installed ?? true
 }
 
+/**
+ * Whether a task can start with the agent: false only when the server has
+ * answered that nothing can run it, or that its account is signed out.
+ */
+export function isAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
+  return isAgentInstalled(snapshot, kind) && agentAvailability(snapshot, kind)?.signedIn !== false
+}
+
+/** The agents the server says are set up, in display order; none until it has answered. */
+export function setUpAgents(snapshot: readonly ProviderUpdateInfo[] | null): AgentKind[] {
+  return AGENT_DISPLAY_ORDER.filter((kind) => agentAvailability(snapshot, kind) && isAgentSetUp(snapshot, kind))
+}
+
+/** The server has answered, and no agent could take a task. */
+export function noAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null): boolean {
+  return snapshot !== null && snapshot.length > 0 && setUpAgents(snapshot).length === 0
+}
+
+/** The first of `preferred` that is set up, else any agent that is, else the first of `preferred`. */
+export function chooseAgent(
+  snapshot: readonly ProviderUpdateInfo[] | null,
+  preferred: readonly [AgentKind, ...AgentKind[]],
+): AgentKind {
+  return preferred.find((kind) => isAgentSetUp(snapshot, kind)) ?? setUpAgents(snapshot)[0] ?? preferred[0]
+}
+
+const FIRST_ANSWER_TIMEOUT_MS = 4_000
+const FRESH_ANSWER_TIMEOUT_MS = 1_500
+/** Someone signs an agent in or out rarely, but then expects the next session to know. */
+const MAX_AGE_MS = 60_000
+
+/**
+ * What the active machine can run, asked again when the last answer is old:
+ * waits a moment for it, then makes do with the one it had; null for none.
+ */
+export async function loadAgentAvailability(): Promise<readonly ProviderUpdateInfo[] | null> {
+  const known = readAgentAvailability()
+  const age = Date.now() - (askedAt.get(agentAvailabilityScope()) ?? 0)
+  if (known && age < MAX_AGE_MS) return known
+  await Promise.race([
+    refreshAgentAvailability(),
+    new Promise((resolve) => setTimeout(resolve, known ? FRESH_ANSWER_TIMEOUT_MS : FIRST_ANSWER_TIMEOUT_MS)),
+  ])
+  return readAgentAvailability()
+}
+
 /** @internal test-only */
 export function _resetAgentAvailabilityForTests(): void {
   snapshots.clear()
+  askedAt.clear()
   inFlight.clear()
   listeners.clear()
 }
