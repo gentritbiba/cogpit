@@ -17,7 +17,7 @@ function makeSession(overrides: Partial<ActiveSessionInfo> = {}): ActiveSessionI
     projectShortName: "agent-window",
     fileName: "session.jsonl",
     sessionId: "session-1",
-    firstUserMessage: "Clean up the working section",
+    firstUserMessage: "Clean up the sidebar",
     lastModified: "2026-08-19T08:00:00.000Z",
     size: 1024,
     isActive: true,
@@ -26,104 +26,15 @@ function makeSession(overrides: Partial<ActiveSessionInfo> = {}): ActiveSessionI
   }
 }
 
-const WORKING_OPEN_KEY = "live-sessions-working-open"
+afterEach(cleanup)
 
-afterEach(() => {
-  cleanup()
-  localStorage.clear()
-})
-
-function renderWorking(working: ActiveSessionInfo[], extra: Partial<Parameters<typeof AttentionStrip>[0]> = {}) {
-  return render(
-    <AttentionStrip
-      groups={{ needsYou: [], working }}
-      activeSessionKey="agent-window/session.jsonl"
-      procBySession={new Map()}
-      killingPids={new Set()}
-      sessionNames={{}}
-      projectNames={{ "agent-window": "gentritbiba/agent-window" }}
-      onSelectSession={vi.fn()}
-      {...extra}
-    />,
-  )
-}
-
-describe("AttentionStrip working list", () => {
-  it("folds the roll call by default and says how many are working", () => {
-    const { container } = renderWorking([makeSession()])
-
-    const toggle = screen.getByRole("button", { name: /Working/ })
-    expect(toggle).toHaveTextContent("Working")
-    expect(toggle).toHaveTextContent("1")
-    expect(toggle).toHaveAttribute("aria-expanded", "false")
-    expect(container.querySelector("[data-working-list]")).toBeNull()
-    expect(screen.queryByText("Thinking")).not.toBeInTheDocument()
-  })
-
-  it("unfolds the roll call on click as one line per session, without time or project", () => {
-    const onSelectSession = vi.fn()
-    const { container } = renderWorking([makeSession()], { onSelectSession })
-
-    const toggle = screen.getByRole("button", { name: /Working/ })
-    fireEvent.click(toggle)
-
-    expect(toggle).toHaveAttribute("aria-expanded", "true")
-    expect(container.querySelector("[data-working-list]")).toBeInTheDocument()
-    expect(screen.getByText("Thinking")).toBeInTheDocument()
-    expect(screen.getByText("Clean up the working section")).toBeInTheDocument()
-    expect(screen.queryByText("gentritbiba/agent-window")).not.toBeInTheDocument()
-    expect(container.querySelector("[data-relative-time]")).toBeNull()
-
-    fireEvent.click(container.querySelector("[data-working-list] [data-attention-session]")!)
-    expect(onSelectSession).toHaveBeenCalledWith("agent-window", "session.jsonl")
-
-    fireEvent.click(toggle)
-    expect(container.querySelector("[data-working-list]")).toBeNull()
-  })
-
-  it("remembers whether the roll call is open", () => {
-    renderWorking([makeSession()])
-    fireEvent.click(screen.getByRole("button", { name: /Working/ }))
-    expect(localStorage.getItem(WORKING_OPEN_KEY)).toBe("true")
-    cleanup()
-
-    const { container } = renderWorking([makeSession()])
-    expect(screen.getByRole("button", { name: /Working/ })).toHaveAttribute("aria-expanded", "true")
-    expect(container.querySelector("[data-working-list]")).toBeInTheDocument()
-  })
-
-  it("shows the first rows of a long roll call and the rest on request", () => {
-    const sessions = Array.from({ length: 8 }, (_, i) => makeSession({
-      sessionId: `s${i}`,
-      fileName: `s${i}.jsonl`,
-      firstUserMessage: `Task ${i}`,
-    }))
-    const { container } = renderWorking(sessions)
-
-    fireEvent.click(screen.getByRole("button", { name: /Working/ }))
-    expect(container.querySelectorAll("[data-working-list] [data-attention-session]")).toHaveLength(6)
-
-    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }))
-    expect(container.querySelectorAll("[data-working-list] [data-attention-session]")).toHaveLength(8)
-  })
-
-  it("keeps needs-you rows visible while the roll call is folded", () => {
-    const waiting = makeSession({ sessionId: "w", fileName: "w.jsonl", firstUserMessage: "Approve the plan" })
-    renderWorking([makeSession()], {
-      groups: { needsYou: [{ session: waiting, reason: "plan" }], working: [makeSession()] },
-    })
-
-    expect(screen.getByText("Approve the plan")).toBeInTheDocument()
-    expect(screen.getByText("Review plan")).toBeInTheDocument()
-    expect(screen.queryByText("Thinking")).not.toBeInTheDocument()
-  })
-
+describe("AttentionStrip", () => {
   it("opens a session that needs Copilot plan review", () => {
     const session = makeSession()
     const onSelectSession = vi.fn()
     render(
       <AttentionStrip
-        groups={{ needsYou: [{ session, reason: "plan" }], working: [] }}
+        items={[{ session, reason: "plan" }]}
         activeSessionKey={null}
         procBySession={new Map()}
         killingPids={new Set()}
@@ -156,7 +67,7 @@ describe("AttentionStrip working list", () => {
 
     render(
       <AttentionStrip
-        groups={{ needsYou: [{ session, reason: "deferred" }], working: [] }}
+        items={[{ session, reason: "deferred" }]}
         activeSessionKey={null}
         procBySession={new Map([[session.sessionId, process]])}
         killingPids={new Set()}
@@ -187,7 +98,7 @@ describe("AttentionStrip working list", () => {
 
     render(
       <AttentionStrip
-        groups={{ needsYou: [{ session, reason: "deferred" }], working: [] }}
+        items={[{ session, reason: "deferred" }]}
         activeSessionKey={null}
         procBySession={new Map([[session.sessionId, process]])}
         killingPids={new Set()}
@@ -211,7 +122,7 @@ describe("AttentionStrip crews", () => {
     const longestWaitSince = new Date(Date.now() - 42 * 60_000).toISOString()
     render(
       <AttentionStrip
-        groups={{ needsYou: [{ session: root, reason: "crew", crew: { size: 15, needsYou: 2, working: 2, done: 11, longestWaitSince } }], working: [] }}
+        items={[{ session: root, reason: "crew", crew: { size: 15, needsYou: 2, working: 2, done: 11, longestWaitSince } }]}
         activeSessionKey={null}
         procBySession={new Map()}
         killingPids={new Set()}
@@ -224,21 +135,5 @@ describe("AttentionStrip crews", () => {
     expect(screen.getByText("Wave 3 coordinator")).toBeInTheDocument()
     expect(screen.getByText("2 waiting")).toBeInTheDocument()
     expect(screen.getByText("42m")).toBeInTheDocument()
-  })
-
-  it("says a root works through its crew when it does not work itself", () => {
-    render(
-      <AttentionStrip
-        groups={{ needsYou: [], working: [root], workingCrews: new Map([["root", { size: 3, needsYou: 0, working: 2, done: 1 }]]) }}
-        activeSessionKey={null}
-        procBySession={new Map()}
-        killingPids={new Set()}
-        sessionNames={{}}
-        projectNames={{}}
-        onSelectSession={vi.fn()}
-      />,
-    )
-    fireEvent.click(screen.getByRole("button", { name: /Working/ }))
-    expect(screen.getByText("2 in crew")).toBeInTheDocument()
   })
 })
