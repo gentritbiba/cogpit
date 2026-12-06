@@ -6,8 +6,8 @@ import type { SessionPrincipal } from "../../sessionConstants"
 function fakeSessionStore() {
   const rows = new Map<string, RestoredSession>()
   const store = {
-    persist: vi.fn(async (token: string, principal: RestoredSession["principal"], createdAt: number) => {
-      rows.set(token, { createdAt, lastActivity: createdAt, principal })
+    persist: vi.fn(async (token: string, principal: RestoredSession["principal"], createdAt: number, remembered: boolean) => {
+      rows.set(token, { createdAt, lastActivity: createdAt, principal, remembered })
     }),
     restore: vi.fn((token: string) => rows.get(token) ?? null),
     touch: vi.fn(async (token: string, lastActivity: number) => {

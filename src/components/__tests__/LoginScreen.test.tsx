@@ -145,10 +145,32 @@ describe("LoginScreen", () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       username: "Alice",
       password: "correct horse battery staple",
+      remember: false,
     })
     // Success clears both credentials from state
     expect(screen.getByPlaceholderText("Username")).toHaveValue("")
     expect(screen.getByPlaceholderText("Password")).toHaveValue("")
+  })
+
+  it("asks an account server to remember the browser when the box is checked", async () => {
+    const fetchSpy = mockServer({ signIn: "account" })
+    render(<LoginScreen onAuthenticated={vi.fn()} />)
+
+    fireEvent.change(await screen.findByPlaceholderText("Username"), { target: { value: "alice" } })
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "correct horse battery staple" } })
+    fireEvent.click(screen.getByRole("checkbox", { name: "Remember me on this device" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+
+    await waitFor(() => expect(verifyCall(fetchSpy)).toBeTruthy())
+    expect(JSON.parse(String(verifyCall(fetchSpy)[1]?.body))).toMatchObject({ remember: true })
+  })
+
+  it("offers no remember box on a password server", async () => {
+    mockServer({ signIn: "password" })
+    render(<LoginScreen onAuthenticated={vi.fn()} />)
+
+    await screen.findByPlaceholderText("Password")
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
   })
 
   it("holds the credential fields until the sign-in resolves so a late account answer cannot steal focus", async () => {

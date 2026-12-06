@@ -179,8 +179,8 @@ the hub. Register the device by its HTTPS address, or the guest cannot sign in.
 
 What sharing does not do yet: Cogpit rejects Copilot sessions, and a guest sees
 the main transcript but not sub-agent transcripts, and the panel says so rather than sitting
-empty. At most eight guests can hold one session at a time, and a guest login expires on the
-same schedule as any other browser session — 30 minutes idle, 8 hours absolute — and does not
+empty. At most eight guests can hold one session at a time, and a guest login expires after
+30 minutes idle or 8 hours absolute, is never remembered, and does not
 survive a server restart, though the share record does.
 
 ---
@@ -303,6 +303,8 @@ What is actually there:
 - Minimum 16 character password, versioned scrypt hash on the OWASP profile.
 - Auth rate limited to 5 attempts per minute per client.
 - Browser sessions expire after 30 minutes idle or 8 hours absolute, whichever comes first.
+  On a server with accounts, "Remember me" on the sign-in form makes that 30 days idle or 90
+  days absolute for that browser.
 - Changing the password or disabling network access revokes every existing session.
 - Password never written to disk when supplied by environment or credential file.
 - [Session shares](#session-sharing) are per-session credentials, hashed the same way, and a

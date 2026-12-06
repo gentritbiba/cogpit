@@ -16,7 +16,7 @@ import type {
 } from "../agents/runtimeTypes"
 import type { NextFn, UseFn } from "../http"
 import type { SessionConfigUpdate } from "../lib/sessionConfigStore"
-import type { SessionPrincipal } from "../sessionConstants"
+import type { SessionLifetime, SessionPrincipal } from "../sessionConstants"
 import type { ConnectionsDirectory } from "../connections/directory"
 import type { ClientSurface } from "../telemetry/events"
 
@@ -321,15 +321,13 @@ export interface NotificationRetention {
 // ── Authentication ───────────────────────────────────────────────────
 
 /** A persisted login read back after a restart; `principal` is null when its user is gone or disabled. */
-export interface RestoredSession {
-  createdAt: number
-  lastActivity: number
+export interface RestoredSession extends SessionLifetime {
   principal: SessionPrincipal | null
 }
 
 /** Restart-surviving login sessions; the security layer applies the TTLs. */
 export interface PersistentSessionStore {
-  persist(token: string, principal: SessionPrincipal, createdAt: number): Promise<void>
+  persist(token: string, principal: SessionPrincipal, createdAt: number, remembered: boolean): Promise<void>
   restore(token: string): RestoredSession | null
   touch(token: string, lastActivity: number): Promise<void>
   remove(token: string): Promise<void>
