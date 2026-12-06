@@ -1,7 +1,7 @@
 {
   "name": "cogpit",
   "private": true,
-  "version": "3.12.0",
+  "version": "3.12.1",
   "description": "Control center for Claude Code, OpenAI Codex, and GitHub Copilot CLI sessions",
   "license": "MIT",
   "author": {
@@ -142,8 +142,8 @@
     "katex": "0.19.1",
     "lucide-react": "^0.577.0",
     "preact": "11.1.1",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-markdown": "^9.0.3",
     "react-resizable-panels": "^4.7.1",
     "react-zoom-pan-pinch": "^4.0.3",
