@@ -1,7 +1,7 @@
 import { isSessionStarting } from "./runtimeTypes"
 import { beforeFirstTurn } from "./startup"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { randomUUID } from "node:crypto"
@@ -10,6 +10,8 @@ import { resolveAgentCommand } from "../lib/binaryResolver"
 import * as acp from "@agentclientprotocol/sdk"
 import { descriptorFor, type AgentKind } from "../../shared/session/agent-descriptors"
 import { acpStore } from "./acpStore"
+import { readInitialContent } from "./transcriptFile"
+import { readFirstLine } from "./transcriptHead"
 import { createAcpModelCatalog, selectConfig, selectOptions } from "./acpModelCatalog"
 import type { AgentStore } from "./types"
 import { pluginSkillContext } from "../plugins/skillContext"
@@ -76,6 +78,19 @@ const REQUEST_TIMEOUT_MS = 15 * 60 * 1000
 const CANCELLED: acp.RequestPermissionResponse = { outcome: { outcome: "cancelled" } }
 
 const defaultToolUse = (tool: AcpToolCallState): AcpToolUse => ({ name: tool.title || tool.kind || "Tool", input: (tool.rawInput ?? {}) as Record<string, unknown> })
+
+/** The native session a transcript's first record binds it to; null when the record is missing or invalid. */
+function nativeBinding(line: string | undefined): { nativeSessionId: string; cwd: string } | null {
+  let header: unknown
+  try {
+    header = line === undefined ? null : JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (typeof header !== "object" || header === null) return null
+  const { nativeSessionId, cwd } = header as { nativeSessionId?: unknown; cwd?: unknown }
+  return typeof nativeSessionId === "string" && nativeSessionId && typeof cwd === "string" && cwd ? { nativeSessionId, cwd } : null
+}
 
 export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
   const descriptor = descriptorFor(profile.kind)
@@ -234,8 +249,8 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     if (!resume && !initialization?.agentCapabilities?.loadSession) throw error(409, `${profile.label} cannot reload sessions. Start an explicit context handoff.`)
     const filePath = request.filePath ?? await store.findSessionFile(id)
     if (!filePath) throw error(404, `${profile.label} transcript not found`)
-    const header = JSON.parse(readFileSync(filePath, "utf8").split("\n", 1)[0]!) as { nativeSessionId?: string; cwd?: string }
-    if (!header.nativeSessionId || !header.cwd) throw error(400, `${profile.label} transcript is missing its native binding`)
+    const header = nativeBinding(await readFirstLine(filePath))
+    if (!header) throw error(400, `${profile.label} transcript is missing its native binding`)
     const session: LiveSession = { nativeId: header.nativeSessionId, cwd: header.cwd, filePath, running: false, loading: true, tools: new Map() }
     sessions.set(id, session)
     try {
@@ -327,7 +342,7 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
     reportSessionId(request, id)
     try { await beforeFirstTurn(request, { sessionId: id, cwd: request.cwd }) } catch (error) { sessions.delete(id); throw error }
     if (request.message || request.images?.length) { const outcome = await send(id, request); void outcome.completion?.catch(() => {}) }
-    return { sessionId: id, dirName, cwd: request.cwd, ...path, initialContent: readFileSync(path.filePath, "utf8") }
+    return { sessionId: id, dirName, cwd: request.cwd, ...path, initialContent: await readInitialContent(path.filePath) }
   }
   const catalog = createAcpModelCatalog({
     kind: profile.kind,

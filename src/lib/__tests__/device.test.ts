@@ -17,6 +17,8 @@ import {
   switchDevice,
   commitDeviceSwitch,
   setDeviceSwitchTransition,
+  pinActiveDevice,
+  deviceLink,
 } from "@/lib/device"
 
 function setPath(pathname: string) {
@@ -134,6 +136,53 @@ describe("device", () => {
         expect(withBase("relative/path")).toBe("relative/path")
         expect(withBase("https://example.com/api/x")).toBe("https://example.com/api/x")
       })
+    })
+  })
+
+  describe("withBase for a named device", () => {
+    it("routes to the device it names, whichever is active", () => {
+      setPath("/d/dev_x/")
+      expect(withBase("/api/connections", "dev_y")).toBe("/hub/dev_y/api/connections")
+      expect(withBase("/api/connections", LOCAL_DEVICE_ID)).toBe("/api/connections")
+    })
+  })
+
+  describe("pinActiveDevice", () => {
+    afterEach(() => __resetIdentityForTest())
+
+    it("stays current until the machine, its connection or the signed-in account changes", () => {
+      setPath("/d/dev_x/")
+      recordDeviceConnectionRevision("dev_x", 1)
+      const pin = pinActiveDevice()
+      expect(pin).toMatchObject({ deviceId: "dev_x", revision: 1, account: null })
+      expect(pin.current()).toBe(true)
+
+      setPath("/")
+      expect(pin.current()).toBe(false)
+      setPath("/d/dev_x/")
+      expect(pin.current()).toBe(true)
+
+      recordDeviceConnectionRevision("dev_x", 2)
+      expect(pin.current()).toBe(false)
+
+      setActiveIdentity("u_alice")
+      const again = pinActiveDevice()
+      expect(again.account).toBe("u_alice")
+      setActiveIdentity("u_bob")
+      expect(again.current()).toBe(false)
+    })
+  })
+
+  describe("deviceLink", () => {
+    it("opens a device's root-relative links on it: its API through the hub, its app under its path", () => {
+      expect(deviceLink("/api/connections/start/tok", "dev_x")).toBe("/hub/dev_x/api/connections/start/tok")
+      expect(deviceLink("/#connections", "dev_x")).toBe("/d/dev_x/#connections")
+    })
+
+    it("leaves absolute links, protocol-relative ones and the local device's as they are", () => {
+      expect(deviceLink("https://app.clickup.com/oauth", "dev_x")).toBe("https://app.clickup.com/oauth")
+      expect(deviceLink("//evil.example/x", "dev_x")).toBe("//evil.example/x")
+      expect(deviceLink("/api/connections/start/tok", LOCAL_DEVICE_ID)).toBe("/api/connections/start/tok")
     })
   })
 

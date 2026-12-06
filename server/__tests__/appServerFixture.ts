@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { Server } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -39,7 +39,8 @@ export async function createDevAppServer(staticDir: string, userDataDir: string)
     cacheDir: join(userDataDir, "vite"),
     appType: "spa",
     logLevel: "silent",
-    plugins: [sessionApiPlugin()],
+    // Never the real ~/.cogpit/dev: the fixture's own folder, outside what Vite serves.
+    plugins: [sessionApiPlugin({ connectionsRoot: join(fixtureRoot, "dev-connections") })],
     server: { hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
@@ -99,7 +100,8 @@ export async function close(server: Server): Promise<void> {
  */
 export function useAppServerFixture(): void {
   beforeEach(async () => {
-    fixtureRoot = await mkdtemp(join(tmpdir(), "cogpit-app-server-"))
+    // Long names: Vite serves nothing under a path with "~" on Windows, which its 8.3 temp folder (RUNNER~1) has.
+    fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "cogpit-app-server-")))
     staticDir = join(fixtureRoot, "static")
     userDataDir = join(fixtureRoot, "user-data")
     await Promise.all([

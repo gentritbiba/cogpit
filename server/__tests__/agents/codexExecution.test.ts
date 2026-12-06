@@ -3,12 +3,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { join, resolve } from "node:path"
 import { CodexAppServerError, type CodexThread } from "../../agents/codexAppServer"
 import { codexSessionConfig } from "../../agents/codexSessionConfig"
+import type { AgentConnections } from "../../connections/launches"
 
 vi.mock("../../agents/codexSessionConfig", () => ({ codexSessionConfig: vi.fn(async () => ({})) }))
+const edition = vi.hoisted(() => ({ connectionsForAgent: vi.fn((..._args: unknown[]): AgentConnections | null => null) }))
+vi.mock("../../connections/launches", () => edition)
 
 beforeEach(() => {
   vi.mocked(codexSessionConfig).mockReset().mockResolvedValue({})
+  edition.connectionsForAgent.mockReset().mockReturnValue(null)
 })
+
+function connections(revision: string) {
+  return { servers: [], bearer: "launch", hostAccounts: true, hostServers: true, revision, bind: vi.fn<AgentConnections["bind"]>() }
+}
 import {
   buildCodexAccessSettings,
   buildCodexUserInput,
@@ -271,8 +279,51 @@ describe("Codex execution mappings", () => {
     vi.mocked(codexSessionConfig).mockResolvedValue(config)
     const runtime = client()
     await continueCodexExecution(runtime, "thread-1", { cwd: "/work", message: "Continue" })
-    expect(codexSessionConfig).toHaveBeenCalledWith(runtime, "/work", "thread-1")
+    expect(codexSessionConfig).toHaveBeenCalledWith(runtime, "/work", "thread-1", null)
     expect(runtime.resumeThread).toHaveBeenCalledWith("thread-1", expect.objectContaining({ config }))
+  })
+
+  it("names the thread a new session's connections belong to before its first turn", async () => {
+    const given = connections("one")
+    edition.connectionsForAgent.mockReturnValue(given)
+    const runtime = client({ startThread: vi.fn().mockResolvedValue({ thread: thread({ id: "thread-new" }) }) })
+    await startCodexExecution(runtime, { cwd: "/work", message: "Go" })
+    expect(edition.connectionsForAgent).toHaveBeenCalledWith("codex", null)
+    expect(codexSessionConfig).toHaveBeenCalledWith(runtime, "/work", undefined, given)
+    expect(given.bind).toHaveBeenCalledWith("thread-new")
+    expect(given.bind.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(runtime.startTurn).mock.invocationCallOrder[0])
+  })
+
+  it("reloads a loaded thread once its connections change, and only then", async () => {
+    const loaded = thread({ id: "thread-reload" })
+    const runtime = client({ startThread: vi.fn().mockResolvedValue({ thread: loaded }), resumeThread: vi.fn().mockResolvedValue({ thread: loaded }) })
+    await startCodexExecution(runtime, { cwd: "/work", message: "Go" })
+    await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "Again" })
+    expect(runtime.call).not.toHaveBeenCalled()
+
+    edition.connectionsForAgent.mockReturnValue(connections("one"))
+    await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "With connections" })
+    expect(runtime.call).toHaveBeenCalledExactlyOnceWith("thread/unsubscribe", { threadId: "thread-reload" })
+
+    await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "Same ones" })
+    expect(runtime.call).toHaveBeenCalledOnce()
+
+    edition.connectionsForAgent.mockReturnValue(null)
+    await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "None" })
+    expect(runtime.call).toHaveBeenCalledTimes(2)
+
+    edition.connectionsForAgent.mockReturnValue(connections(""))
+    await continueCodexExecution(runtime, "thread-reload", { cwd: "/work", message: "A revision that reads as none" })
+    expect(runtime.call).toHaveBeenCalledTimes(3)
+  })
+
+  it("reloads a thread another one may have loaded, once there is something to hold it to", async () => {
+    const runtime = client({ resumeThread: vi.fn().mockResolvedValue({ thread: thread({ id: "thread-child" }) }) })
+    edition.connectionsForAgent.mockReturnValue(connections("one"))
+    await continueCodexExecution(runtime, "thread-child", { cwd: "/work", message: "Continue" })
+    expect(runtime.call).toHaveBeenCalledExactlyOnceWith("thread/unsubscribe", { threadId: "thread-child" })
+    await continueCodexExecution(runtime, "thread-child", { cwd: "/work", message: "Again" })
+    expect(runtime.call).toHaveBeenCalledOnce()
   })
 
   it("steers an active turn discovered while resuming", async () => {

@@ -55,7 +55,7 @@ describe("LoginScreen", () => {
     render(<LoginScreen onAuthenticated={onAuthenticated} />)
 
     fireEvent.change(await screen.findByPlaceholderText("Password"), { target: { value: "correct horse battery staple" } })
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
 
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce())
     const [url, init] = verifyCall(fetchSpy)
@@ -77,7 +77,7 @@ describe("LoginScreen", () => {
     render(<LoginScreen onAuthenticated={vi.fn()} />)
 
     fireEvent.change(await screen.findByPlaceholderText("Password"), { target: { value: "password" } })
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
 
     expect(await screen.findByText("Secure HTTPS is required for remote browser access")).toBeInTheDocument()
   })
@@ -87,7 +87,7 @@ describe("LoginScreen", () => {
     render(<LoginScreen onAuthenticated={vi.fn()} />)
 
     fireEvent.change(await screen.findByPlaceholderText("Password"), { target: { value: "correct horse battery staple" } })
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
 
     await waitFor(() => expect(verifyCall(fetchSpy)).toBeTruthy())
     expect(screen.queryByPlaceholderText("Username")).not.toBeInTheDocument()
@@ -106,7 +106,7 @@ describe("LoginScreen", () => {
 
     // Both credentials are required before the form submits
     fireEvent.change(password, { target: { value: "pw" } })
-    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled()
     expect(screen.getByText("Sign in with your account to continue.")).toBeInTheDocument()
   })
 
@@ -135,7 +135,7 @@ describe("LoginScreen", () => {
 
     fireEvent.change(await screen.findByPlaceholderText("Username"), { target: { value: "Alice " } })
     fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "correct horse battery staple" } })
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
 
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce())
     const [, init] = verifyCall(fetchSpy)
@@ -188,7 +188,7 @@ describe("LoginScreen", () => {
 
     fireEvent.change(await screen.findByPlaceholderText("Username"), { target: { value: "alice" } })
     fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "pw" } })
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
 
     expect(await screen.findByText("Account disabled")).toBeInTheDocument()
     expect(screen.getByPlaceholderText("Username")).toHaveValue("alice")

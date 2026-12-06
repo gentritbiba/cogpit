@@ -178,8 +178,8 @@ export function extractPullRequests(turns: Turn[]): SessionPullRequest[] {
 // line-at-a-time state machine over both Claude and Codex transcript shapes.
 
 export interface PullRequestScanner {
-  /** Feed the next chunk of the file. Partial trailing lines are buffered. */
-  scan(chunk: string): void
+  /** Feed the file's next whole line. */
+  scanLine(line: string): void
   /** Pull requests found so far, in creation order. */
   readonly pullRequests: SessionPullRequest[]
   /** Pull requests explicitly addressed by the session, including created PRs. */
@@ -211,7 +211,6 @@ export function createPullRequestScanner(): PullRequestScanner {
   const seenReferences = new Set<string>()
   /** tool call id → the create command, awaiting the output that names the PR. */
   const openCreates = new Map<string, { command: string; timestamp: string }>()
-  let remainder = ""
 
   function recordReference(reference: SessionPullRequestReference) {
     const key = `${reference.repo.toLowerCase()}#${reference.number}`
@@ -355,11 +354,7 @@ export function createPullRequestScanner(): PullRequestScanner {
   return {
     pullRequests: collector.pullRequests,
     references,
-    scan(chunk: string) {
-      const lines = (remainder + chunk).split("\n")
-      remainder = lines.pop() ?? ""
-      for (const line of lines) if (line) scanLine(line)
-    },
+    scanLine,
   }
 }
 

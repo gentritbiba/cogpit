@@ -26,26 +26,24 @@ export interface ElicitationAnswer {
   content?: ElicitationContent
 }
 
-function codexElicitations(): MissionControlElicitation[] {
-  return codexAppServer.listElicitationThreadIds().flatMap((threadId) =>
-    codexAppServer.listPendingElicitations(threadId).map((pending) => ({
-      sessionId: threadId,
-      requestId: String(pending.requestId),
-      serverName: pending.serverName,
-      message: pending.message,
-      mode: pending.mode,
-      ...(pending.url && { url: pending.url }),
-      askedAt: pending.requestedAt,
-      fields: pending.fields,
-    })),
-  )
+function codexElicitations(threadId: string): MissionControlElicitation[] {
+  return codexAppServer.listPendingElicitations(threadId).map((pending) => ({
+    sessionId: threadId,
+    requestId: String(pending.requestId),
+    serverName: pending.serverName,
+    message: pending.message,
+    mode: pending.mode,
+    ...(pending.url && { url: pending.url }),
+    askedAt: pending.requestedAt,
+    fields: pending.fields,
+  }))
 }
 
-export function listPendingElicitations(): MissionControlElicitation[] {
-  return [
-    ...listAgentPromptSessionIds().flatMap((sessionId) => getSDKElicitations(sessionId)),
-    ...codexElicitations(),
-  ]
+/** All of them, or one session's. */
+export function listPendingElicitations(sessionId: string | null = null): MissionControlElicitation[] {
+  const sdkSessions = sessionId === null ? listAgentPromptSessionIds() : [sessionId]
+  const threads = sessionId === null ? codexAppServer.listElicitationThreadIds() : [sessionId]
+  return [...sdkSessions.flatMap(getSDKElicitations), ...threads.flatMap(codexElicitations)]
 }
 
 /** False when no agent holds that elicitation any more. */

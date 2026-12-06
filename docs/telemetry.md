@@ -20,8 +20,8 @@ The events themselves:
 | Event | When | What it adds |
 |---|---|---|
 | `app.heartbeat` | When Cogpit starts, then once a day | Whether this is a new install, and the default agent |
-| `session.started` | You or an agent start a session in Cogpit | Agent, model, effort, permission mode, fast mode, whether it runs in a worktree, and which kind of client started it (desktop, browser, phone, agent) |
-| `message.sent` | A message reaches a session | The same, plus whether it started a turn or joined one |
+| `session.started` | You or an agent start a session in Cogpit | Agent, model, whether that model was picked, effort, permission mode, fast mode, whether it runs in a worktree, and which kind of client started it (desktop, browser, phone, agent) |
+| `message.sent` | A message reaches a session | The same, plus whether it started a turn or joined one. When the message picked no model, the model is the one the session last ran on. A message that waited in the queue keeps the kind of client that sent it |
 | `turn.completed` | A turn in a session you started or messaged from Cogpit finishes | Agent, model, effort, how long it took, its input, output, cache and reasoning tokens, whether it ran in fast mode, how many tool calls it made and how many failed, lines added and removed, how many subagents it started, whether it compacted, whether a skill, plugin or MCP server took part (never which one), and how many images you attached |
 | `tool.used` | With each finished turn | For each tool the turn used: the tool's name, how often it was called and how often it failed. Only names the agents ship, such as `Bash` or `apply_patch`, are sent; an MCP server's tool counts as `mcp` and any other tool as `other` |
 | `agent.status` | A couple of minutes after Cogpit starts, then once a day | For each agent: whether it is installed, whether you are signed in, and its version number |

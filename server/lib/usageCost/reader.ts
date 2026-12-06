@@ -5,10 +5,9 @@
  */
 import { readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { createInterface } from "node:readline"
 import type { UsageCostProvider } from "../../../shared/contracts/usageCost"
 import { createUsageScanner, type UsageCostRecord } from "../../agents/usageScanners"
-import { isListableTranscript, transcriptReadStream } from "../../agents/transcriptFile"
+import { isListableTranscript, transcriptLines } from "../../agents/transcriptFile"
 
 export interface TranscriptFile {
   path: string
@@ -73,12 +72,8 @@ export async function readTranscriptRecords(
   const scanner = createUsageScanner(provider, filePath)
 
   try {
-    const lines = createInterface({
-      input: transcriptReadStream(filePath).setEncoding("utf8"),
-      crlfDelay: Infinity,
-    })
-
-    for await (const line of lines) {
+    // A record past the line limit is skipped, and the records after it still read.
+    for await (const line of transcriptLines(filePath)) {
       if (!scanner.wantsLine(line)) continue
       records.push(...scanner.accept(line))
     }

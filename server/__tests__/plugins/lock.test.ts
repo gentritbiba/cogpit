@@ -8,6 +8,12 @@ import { join } from "node:path"
 
 const os = vi.hoisted(() => ({ hostname: "Mac.lan" }))
 vi.mock("node:os", async importOriginal => ({ ...await importOriginal<typeof import("node:os")>(), hostname: () => os.hostname }))
+/** Runs before a file of the store is read, as another process may act just then. */
+const reading = vi.hoisted(() => ({ before: null as null | ((path: string) => Promise<void>) }))
+vi.mock("../../plugins/durable", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../plugins/durable")>()
+  return { ...actual, regularFile: async (path: string) => { await reading.before?.(path); return actual.regularFile(path) } }
+})
 const { acquirePluginStoreLock } = await import("../../plugins/lock")
 
 let root: string
@@ -33,7 +39,7 @@ const acquire = async () => {
   await lock.release()
 }
 
-beforeEach(async () => { os.hostname = "Mac.lan"; root = await mkdtemp(join(tmpdir(), "cogpit-store-lock-")) })
+beforeEach(async () => { os.hostname = "Mac.lan"; reading.before = null; root = await mkdtemp(join(tmpdir(), "cogpit-store-lock-")) })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 describe("plugin store ownership", () => {
@@ -91,6 +97,39 @@ describe("plugin store ownership", () => {
     const lock = await acquirePluginStoreLock(root, () => {})
     await expect(acquirePluginStoreLock(root, () => {})).rejects.toThrow(`live owner process ${process.pid}`)
     await lock.release()
+  })
+
+  it.skipIf(process.platform === "win32")("waits briefly for the record of an owner that has just taken the lock", async () => {
+    const record = await crashLeftover({ lock: false })
+    await rm(join(root, "owner.json"))
+    await mkdir(join(root, ".store.lock"))
+    setTimeout(() => void writeOwner({ ...record, pid: process.ppid }), 100)
+    await expect(acquire()).rejects.toThrow(`live owner process ${process.ppid}`)
+  })
+
+  it("takes a lock whose owner let go while it looked", async () => {
+    await mkdir(join(root, ".store.lock"))
+    setTimeout(() => void rm(join(root, ".store.lock"), { recursive: true }), 100)
+    await expect(acquire()).resolves.toBeUndefined()
+  })
+
+  it("takes a lock whose owner removes its record between the look and the read, then lets go", async () => {
+    const record = await crashLeftover({ lock: false })
+    await writeOwner({ ...record, pid: process.ppid })
+    await mkdir(join(root, ".store.lock"))
+    // The owner shuts down just as its record is read: the record goes first, the lock a moment later.
+    reading.before = async (path) => {
+      if (!path.endsWith("owner.json")) return
+      reading.before = null
+      await rm(path)
+      setTimeout(() => void rm(join(root, ".store.lock"), { recursive: true }), 50)
+    }
+    await expect(acquire()).resolves.toBeUndefined()
+  })
+
+  it("still refuses a lock whose owner record stays missing", async () => {
+    await mkdir(join(root, ".store.lock"))
+    await expect(acquire()).rejects.toThrow("missing or malformed ownership")
   })
 
   it("reports a record from a newer Cogpit as a newer format", async () => {

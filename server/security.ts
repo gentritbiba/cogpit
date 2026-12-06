@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Duplex } from "node:stream"
 import { timingSafeEqual, randomBytes } from "node:crypto"
 import { getConfig } from "./config"
-import { closeInStages, requestTargetPath, sendJson, MAX_REQUEST_BODY_BYTES, type NextFn } from "./http"
+import { closeInStages, prefixMatches, requestTargetPath, sendJson, MAX_REQUEST_BODY_BYTES, type NextFn } from "./http"
 import {
   SESSION_ABSOLUTE_TTL_MS,
   SESSION_IDLE_TTL_MS,
@@ -112,7 +112,7 @@ export function hasTrustedMutationSource(req: IncomingMessage): boolean {
   return true
 }
 
-function requestUsesHttps(req: IncomingMessage): boolean {
+export function requestUsesHttps(req: IncomingMessage): boolean {
   if ((req.socket as (typeof req.socket & { encrypted?: boolean }) | undefined)?.encrypted) return true
   if (!isForwardedRequest(req)) return false
 
@@ -125,7 +125,23 @@ function requestUsesHttps(req: IncomingMessage): boolean {
   return value?.split(",")[0]?.split(";").some((part: string) => part.trim().toLowerCase() === "proto=https") ?? false
 }
 
-function cookieValue(req: IncomingMessage, name: string): string | null {
+/**
+ * The origin the browser reached this server at, as same-origin checks read
+ * it: the Host header, over the protocol in front of the server. Null without
+ * a Host that is one.
+ */
+export function requestOrigin(req: IncomingMessage): string | null {
+  const host = req.headers.host
+  if (!host) return null
+  try {
+    const url = new URL(`${requestUsesHttps(req) ? "https" : "http"}://${host}`)
+    return url.host === host.toLowerCase() && !url.username && !url.password ? url.origin : null
+  } catch {
+    return null
+  }
+}
+
+export function cookieValue(req: IncomingMessage, name: string): string | null {
   const raw = req.headers.cookie
   if (!raw) return null
   for (const pair of raw.split(";")) {
@@ -1056,6 +1072,19 @@ export function isAutomationIngress(req: IncomingMessage): boolean {
   return req.method === "POST" && /^\/api\/automation-hooks\/[a-zA-Z0-9_-]{8,128}$/.test(requestTargetPath(req.url || "/") ?? "")
 }
 
+/**
+ * What answers a token of its own instead of a sign-in: the connections an
+ * agent reaches (its launch bearer), a sign-in link, the page a service sends
+ * the browser back to (its single-use state), and where the sign-in service
+ * sends a browser on this computer back to (its one-time handle).
+ */
+const CONNECTION_INGRESS = ["/api/connections/mcp", "/api/connections/start", "/api/connections/callback", "/api/connections/service-return"]
+
+export function isConnectionIngress(url: string): boolean {
+  const path = requestTargetPath(url)
+  return path !== null && CONNECTION_INGRESS.some((prefix) => prefixMatches(path, prefix))
+}
+
 export function authMiddleware(req: IncomingMessage, res: ServerResponse, next: NextFn): void {
   clearRequestAuthentication(req)
   const editionAuth = editionModule().auth
@@ -1063,7 +1092,7 @@ export function authMiddleware(req: IncomingMessage, res: ServerResponse, next: 
   if (isAutomationIngress(req)) return next()
 
   const url = req.url || "/"
-  const publicPath = isPublicPath(url)
+  const publicPath = isPublicPath(url) || isConnectionIngress(url)
 
   if (!publicPath && isUnforwardedUntrustedLoopback(req)) {
     return sendJson(res, 403, { error: "Untrusted local host" })

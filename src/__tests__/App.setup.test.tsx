@@ -69,7 +69,7 @@ describe("App on a server with no account yet", () => {
     setupRequired = false
     await user.click(finish)
 
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument()
     expect(screen.queryByText("This server has no accounts yet.")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Finish setup" })).not.toBeInTheDocument()
   })

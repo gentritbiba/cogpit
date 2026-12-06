@@ -3,6 +3,7 @@ import { dirs, mkdir, readFile, unlink } from "../../helpers"
 import { writeOwnerOnlyJson, writeOwnerOnlyText } from "../../atomicJsonFile"
 import { rewindClaudeFiles } from "../../sdk-session"
 import {
+  canonicalPath,
   commitFileOperations,
   prepareFileOperations,
   rollbackFileOperations,
@@ -10,7 +11,7 @@ import {
 } from "./fileOperations"
 import { enqueueUndoMutation } from "./mutationQueue"
 import { resolveUndoSessionPath, resolveUndoStatePath } from "./paths"
-import { isCompressedTranscript, readTranscriptText, uncompressedTranscriptName } from "../../agents/transcriptFile"
+import { isCompressedTranscript, readTranscriptText, TranscriptTooLargeError, uncompressedTranscriptName } from "../../agents/transcriptFile"
 import type { UndoSessionMutation } from "../../../shared/contracts/undo"
 
 const MAX_TRANSACTION_BODY_BYTES = 64 * 1024 * 1024
@@ -44,9 +45,12 @@ function isMissingPathError(error: unknown): boolean {
   )
 }
 
-async function readSnapshot(filePath: string): Promise<FileSnapshot> {
+async function readSnapshot(
+  filePath: string,
+  read: (filePath: string) => Promise<string> = (path) => readFile(path, "utf-8"),
+): Promise<FileSnapshot> {
   try {
-    return { content: await readFile(filePath, "utf-8"), existed: true }
+    return { content: await read(filePath), existed: true }
   } catch (error) {
     if (isMissingPathError(error)) return { content: "", existed: false }
     throw error
@@ -66,11 +70,16 @@ async function restoreSnapshot(filePath: string, snapshot: FileSnapshot): Promis
   else await removeIfPresent(filePath)
 }
 
-/** The transcript as it stands: its plain file, else the compressed one beside it. */
+/** The transcript as it stands: its plain file, else the compressed one beside it; null when neither exists. */
 async function currentSessionContent(snapshot: FileSnapshot, compressedPath: string | null): Promise<string | null> {
   if (snapshot.existed) return snapshot.content
-  if (compressedPath) return readTranscriptText(compressedPath).catch(() => null)
-  return null
+  if (!compressedPath) return null
+  try {
+    return await readTranscriptText(compressedPath)
+  } catch (error) {
+    if (isMissingPathError(error)) return null
+    throw error
+  }
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -156,15 +165,17 @@ async function executeTransaction(request: UndoTransactionRequest): Promise<numb
   const compressedPath = isCompressedTranscript(resolvedPath) ? resolvedPath : null
   const sessionPath = compressedPath ? uncompressedTranscriptName(compressedPath) : resolvedPath
 
-  const batch = await prepareFileOperations(request.operations, { allowEmpty: true })
-  if (batch.touchedPaths.has(resolvedPath) || batch.touchedPaths.has(sessionPath) || batch.touchedPaths.has(statePath)) {
-    throw new UndoOperationError(400, "File operations cannot target managed undo files")
-  }
+  const batch = await prepareFileOperations(request.operations, {
+    allowEmpty: true,
+    // Compared with the operation targets, which are canonical too.
+    managedPaths: new Set(await Promise.all([resolvedPath, sessionPath, statePath].map(canonicalPath))),
+  })
 
   // Measured before the preflight: resuming a cold session appends bookkeeping
   // records, which would otherwise read as the transcript having moved on. The
   // write below replaces the file, so those records are dropped with it.
-  const sessionSnapshot = await readSnapshot(sessionPath)
+  // Read through the capped reader: a transcript too large to hold is refused, not read.
+  const sessionSnapshot = await readSnapshot(sessionPath, readTranscriptText)
   const currentContent = await currentSessionContent(sessionSnapshot, compressedPath)
   if (currentContent === null) throw new UndoOperationError(409, "Session file no longer exists")
   const nextSessionContent = applySessionMutation(currentContent, request.session.mutation)
@@ -239,7 +250,9 @@ export function registerUndoTransactionRoute(use: UseFn): void {
       const applied = await enqueueUndoMutation(() => executeTransaction(request))
       sendJson(res, 200, { success: true, applied })
     } catch (error) {
-      const status = error instanceof UndoOperationError ? error.status : 500
+      const status = error instanceof UndoOperationError ? error.status
+        : error instanceof TranscriptTooLargeError ? 413
+          : 500
       sendJson(res, status, { error: error instanceof Error ? error.message : String(error) })
     }
   })

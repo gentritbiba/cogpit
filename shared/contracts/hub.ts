@@ -16,3 +16,11 @@ export interface DeviceRefusal {
   error: string
   retryable?: true
 }
+
+/**
+ * Sent with a request that must reach a device as its sender knew it: the
+ * device's registry revision when the sender's flow began. The hub refuses the
+ * request, before forwarding anything, once the device's connection has
+ * changed since, answering `DEVICE_CHANGED`.
+ */
+export const EXPECTED_DEVICE_REVISION_HEADER = "x-cogpit-device-revision"

@@ -1,9 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react"
+import { useEffect, useState } from "react"
 
 import { descriptorFor, type AgentKind } from "../../../shared/session/agent-descriptors"
 import { splitInstanceDirName } from "../../../shared/session/instances"
 import { authFetch } from "@/lib/auth"
 import { deviceScopedKey } from "@/lib/device"
+import { createProvidedSlot } from "@/lib/providedSlot"
 import { agentAvailability, useAgentAvailability } from "./availability"
 
 /**
@@ -33,33 +34,12 @@ export interface SignInLaunch {
   name: string
 }
 
-type Runner = (launch: SignInLaunch) => void
-
-let runner: Runner | null = null
-const listeners = new Set<() => void>()
-
-function notify(): void {
-  for (const listener of listeners) listener()
-}
-
-export function registerSignInRunner(next: Runner): () => void {
-  runner = next
-  notify()
-  return () => {
-    if (runner !== next) return
-    runner = null
-    notify()
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
-}
+const runner = createProvidedSlot<(launch: SignInLaunch) => void>()
+export const registerSignInRunner = runner.provide
 
 /** Whether a terminal panel here can run the sign-in. */
 export function useCanRunSignIn(): boolean {
-  return useSyncExternalStore(subscribe, () => runner !== null, () => false)
+  return runner.useProvided() !== null
 }
 
 /**
@@ -69,8 +49,9 @@ export function useCanRunSignIn(): boolean {
  */
 export function startAgentSignIn(target: SignInTarget): boolean {
   const { displayName, cli } = descriptorFor(target.kind)
-  if (!runner || !cli.signIn) return false
-  runner({ target, name: `Sign in to ${displayName}` })
+  const run = runner.get()
+  if (!run || !cli.signIn) return false
+  run({ target, name: `Sign in to ${displayName}` })
   return true
 }
 

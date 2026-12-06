@@ -35,12 +35,12 @@ export function NewSessionHeadline({
       <h1 className="text-balance text-2xl font-semibold tracking-tight text-foreground">
         {name ? (
           <>
-            What should we build in{" "}
+            What should we work on in{" "}
             <ProjectNameSwitcher name={name} projectPath={projectPath} switcher={switcher} />
             ?
           </>
         ) : (
-          "What should we build?"
+          "What should we work on?"
         )}
       </h1>
       {projectPath && (

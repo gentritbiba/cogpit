@@ -1,8 +1,9 @@
 import { createReadStream } from "node:fs"
-import { open, readFile, stat } from "node:fs/promises"
-import { pipeline, type Readable } from "node:stream"
-import { promisify } from "node:util"
-import { createZstdDecompress, zstdDecompress } from "node:zlib"
+import { open, stat } from "node:fs/promises"
+import type { Readable } from "node:stream"
+import { archiveStream, openArchive, readArchive, readFully, statArchive, STREAM_CHUNK_BYTES, type TranscriptHandle } from "./transcriptArchive"
+
+export { readFully, type TranscriptHandle } from "./transcriptArchive"
 
 /**
  * Transcripts an agent has stopped writing may be stored zstd-compressed as
@@ -13,7 +14,24 @@ import { createZstdDecompress, zstdDecompress } from "node:zlib"
 
 const COMPRESSED_SUFFIX = ".zst"
 
-const inflate = promisify(zstdDecompress)
+/**
+ * The most of a transcript any reader holds whole, as one Buffer or string:
+ * V8's longest string, so whatever fits decodes under Node too. Bun 1.3
+ * aborts the whole process, rather than throwing, on a text `readFile` of a
+ * file past 2 GiB.
+ */
+export const WHOLE_TRANSCRIPT_LIMIT = 2 ** 29 - 24
+
+/** Refuses a transcript too large for a reader that holds it whole. */
+export class TranscriptTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`The transcript is larger than ${Math.round(limit / 2 ** 20)} MB, too large to read whole`)
+    this.name = "TranscriptTooLargeError"
+  }
+}
+
+/** The longest line any reader holds, the bound `readResultBody` puts on one line too; a longer line is skipped. */
+export const MAX_LINE_BYTES = 128 * 1024 * 1024
 
 export function isCompressedTranscript(filePath: string): boolean {
   return filePath.endsWith(COMPRESSED_SUFFIX)
@@ -34,58 +52,8 @@ export function isListableTranscript(name: string, siblings: ReadonlySet<string>
   return plainName === name || !siblings.has(plainName)
 }
 
-/** Paged reads open the same transcript many times; keep a few inflated. */
-const CACHE_ENTRIES = 4
-const CACHE_MAX_BYTES = 256 * 1024 * 1024
-const inflated = new Map<string, { key: string; data: Buffer }>()
-/** Outlives `inflated`, so a size stays known after its content is evicted. */
-const inflatedSizes = new Map<string, { key: string; size: number }>()
-
-async function readInflated(filePath: string): Promise<{ data: Buffer; mtimeMs: number }> {
-  const fileStat = await stat(filePath)
-  const key = `${fileStat.mtimeMs}:${fileStat.size}`
-  const cached = inflated.get(filePath)
-  if (cached?.key === key) {
-    inflated.delete(filePath)
-    inflated.set(filePath, cached)
-    return { data: cached.data, mtimeMs: fileStat.mtimeMs }
-  }
-
-  const data = await inflate(await readFile(filePath))
-  inflated.set(filePath, { key, data })
-  inflatedSizes.set(filePath, { key, size: data.length })
-  let total = 0
-  for (const entry of inflated.values()) total += entry.data.length
-  for (const [path, entry] of inflated) {
-    if (inflated.size <= 1 || (inflated.size <= CACHE_ENTRIES && total <= CACHE_MAX_BYTES)) break
-    inflated.delete(path)
-    total -= entry.data.length
-  }
-  return { data, mtimeMs: fileStat.mtimeMs }
-}
-
-/** The subset of a `FileHandle` transcript readers use. */
-export interface TranscriptHandle {
-  read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
-  stat(): Promise<{ size: number; mtimeMs: number }>
-  close(): Promise<void>
-}
-
-function bufferHandle(data: Buffer, mtimeMs: number): TranscriptHandle {
-  return {
-    async read(buffer, offset, length, position) {
-      const start = Math.min(Math.max(position, 0), data.length)
-      return { bytesRead: data.copy(buffer, offset, start, Math.min(start + length, data.length)) }
-    },
-    stat: async () => ({ size: data.length, mtimeMs }),
-    close: async () => {},
-  }
-}
-
 export async function openTranscript(filePath: string): Promise<TranscriptHandle> {
-  if (!isCompressedTranscript(filePath)) return open(filePath, "r")
-  const { data, mtimeMs } = await readInflated(filePath)
-  return bufferHandle(data, mtimeMs)
+  return isCompressedTranscript(filePath) ? openArchive(filePath) : open(filePath, "r")
 }
 
 /** Up to `byteLimit` leading bytes, inflating no further than that. */
@@ -93,9 +61,7 @@ export async function readTranscriptStart(filePath: string, byteLimit: number): 
   if (!isCompressedTranscript(filePath)) {
     const fh = await open(filePath, "r")
     try {
-      const buf = Buffer.allocUnsafe(byteLimit)
-      const { bytesRead } = await fh.read(buf, 0, byteLimit, 0)
-      return buf.subarray(0, bytesRead)
+      return await readFully(fh, 0, byteLimit)
     } finally {
       await fh.close()
     }
@@ -118,26 +84,142 @@ export async function readTranscriptStart(filePath: string, byteLimit: number): 
 
 /** The transcript's content as a stream, for readers that never hold it whole. */
 export function transcriptReadStream(filePath: string): Readable {
-  const source = createReadStream(filePath)
-  if (!isCompressedTranscript(filePath)) return source
-  return pipeline(source, createZstdDecompress(), () => {})
+  return isCompressedTranscript(filePath) ? archiveStream(filePath) : createReadStream(filePath, { highWaterMark: STREAM_CHUNK_BYTES })
 }
 
-export async function readTranscriptBuffer(filePath: string): Promise<Buffer> {
-  return isCompressedTranscript(filePath) ? (await readInflated(filePath)).data : readFile(filePath)
+const NEWLINE = 0x0a
+const EMPTY = Buffer.alloc(0)
+
+/**
+ * One line's bytes, gathered as it arrives in pieces and joined once when it
+ * ends. A line past `limit` is dropped as it passes it, and the rest of it up
+ * to its delimiter is never copied; `onDropped` hears of each such line. Kept
+ * pieces are copies, so a line held between reads never pins the buffer it
+ * was read into.
+ */
+export class LineBuilder {
+  private pieces: Buffer[] = []
+  private bytes = 0
+  private dropping = false
+
+  constructor(
+    private readonly limit = MAX_LINE_BYTES,
+    private readonly onDropped: () => void = () => {},
+  ) {}
+
+  /** Splits the next chunk of a forward read: each line it completes goes to `onLine`, the rest is kept for the next chunk. */
+  feed(chunk: Buffer, onLine: (line: Buffer) => void): void {
+    let from = 0
+    for (let newline = chunk.indexOf(NEWLINE); newline !== -1; newline = chunk.indexOf(NEWLINE, from)) {
+      const line = this.end(chunk.subarray(from, newline))
+      if (line) onLine(line)
+      from = newline + 1
+    }
+    this.add(chunk.subarray(from))
+  }
+
+  /** Adds the line's next piece; `backward` when the line is read from its end toward its start. */
+  add(piece: Buffer, backward = false): void {
+    if (this.dropping || piece.length === 0) return
+    this.bytes += piece.length
+    if (this.bytes > this.limit) {
+      this.dropping = true
+      this.pieces = []
+      return
+    }
+    const kept = Buffer.from(piece)
+    if (backward) this.pieces.unshift(kept)
+    else this.pieces.push(kept)
+  }
+
+  /** Adds the line's last piece and starts the next line: the whole line, or null when it was empty or too long. */
+  end(piece: Buffer, backward = false): Buffer | null {
+    const length = this.bytes + piece.length
+    const dropped = this.dropping || length > this.limit
+    if (dropped) this.onDropped()
+    const line = dropped || length === 0 ? null
+      : this.bytes === 0 ? piece
+        : Buffer.concat(backward ? [piece, ...this.pieces] : [...this.pieces, piece], length)
+    this.pieces = []
+    this.bytes = 0
+    this.dropping = false
+    return line
+  }
+}
+
+/**
+ * The non-empty lines of a byte stream, as bytes. A line past `lineLimit` is
+ * skipped, and `onSkipped` hears of it.
+ */
+export async function* splitTranscriptLines(
+  chunks: AsyncIterable<Buffer>,
+  lineLimit = MAX_LINE_BYTES,
+  onSkipped?: () => void,
+): AsyncGenerator<Buffer> {
+  const builder = new LineBuilder(lineLimit, onSkipped)
+  for await (const chunk of chunks) {
+    const lines: Buffer[] = []
+    builder.feed(chunk, (line) => lines.push(line))
+    yield* lines
+  }
+  const last = builder.end(EMPTY)
+  if (last) yield last
+}
+
+/** Every non-empty line of a transcript as bytes, streamed so the file is never held whole. */
+export function transcriptLineBuffers(filePath: string, onSkipped?: () => void): AsyncGenerator<Buffer> {
+  return splitTranscriptLines(transcriptReadStream(filePath), MAX_LINE_BYTES, onSkipped)
+}
+
+/** Every non-empty line of a transcript, streamed so the file is never held whole; `onSkipped` hears of each line too long to hold. */
+export async function* transcriptLines(filePath: string, onSkipped?: () => void): AsyncGenerator<string> {
+  for await (const line of transcriptLineBuffers(filePath, onSkipped)) yield line.toString("utf-8")
+}
+
+/**
+ * Any file whole, as it is on disk, refused with `TranscriptTooLargeError`
+ * past `limit` bytes. Its size and its bytes come from one open handle.
+ */
+export async function readWholeFile(filePath: string, limit = WHOLE_TRANSCRIPT_LIMIT): Promise<Buffer> {
+  const fh = await open(filePath, "r")
+  try {
+    const { size } = await fh.stat()
+    if (size > limit) throw new TranscriptTooLargeError(limit)
+    return await readFully(fh, 0, size)
+  } finally {
+    await fh.close()
+  }
+}
+
+/** The whole transcript, refused with `TranscriptTooLargeError` past `limit` bytes. */
+export async function readTranscriptBuffer(filePath: string, limit = WHOLE_TRANSCRIPT_LIMIT): Promise<Buffer> {
+  if (!isCompressedTranscript(filePath)) return readWholeFile(filePath, limit)
+  const data = await readArchive(filePath, limit)
+  if (!data) throw new TranscriptTooLargeError(limit)
+  return data
 }
 
 export async function readTranscriptText(filePath: string): Promise<string> {
   return (await readTranscriptBuffer(filePath)).toString("utf-8")
 }
 
+/**
+ * Cap on a started session's `initialContent`. Only older clients read it,
+ * and a fresh transcript is far smaller; past it they load the tail instead.
+ */
+export const INITIAL_CONTENT_LIMIT = 16 * 2 ** 20
+
+/** A just-started session's transcript, or undefined when it is too large to send whole. */
+export async function readInitialContent(filePath: string): Promise<string | undefined> {
+  try {
+    return (await readTranscriptBuffer(filePath, INITIAL_CONTENT_LIMIT)).toString("utf-8")
+  } catch (error) {
+    if (error instanceof TranscriptTooLargeError) return undefined
+    throw error
+  }
+}
+
 /** Size and mtime, with the size of the decompressed content. */
 export async function statTranscript(filePath: string): Promise<{ size: number; mtimeMs: number }> {
-  const fileStat = await stat(filePath)
-  if (!isCompressedTranscript(filePath)) return fileStat
-  const key = `${fileStat.mtimeMs}:${fileStat.size}`
-  const known = inflatedSizes.get(filePath)
-  if (known?.key === key) return { size: known.size, mtimeMs: fileStat.mtimeMs }
-  const { data, mtimeMs } = await readInflated(filePath)
-  return { size: data.length, mtimeMs }
+  return isCompressedTranscript(filePath) ? statArchive(filePath) : stat(filePath)
 }

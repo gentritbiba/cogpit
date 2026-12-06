@@ -34,6 +34,8 @@ vi.mock("@/plugins/RuntimePluginActions", () => ({ RuntimePluginActions: () => n
 
 import { ChatInput, type ChatInputHandle } from "../index"
 import { resetUnsentRecoveriesForTest } from "../unsentRecovery"
+import { projectDirNameFor } from "@/lib/agents"
+import { instanceDirName } from "../../../../shared/session/instances"
 import { renderComposerMessage, type ComposerContextItem } from "../../../../shared/session/composerContext"
 import { showSession, shownSession } from "@/__tests__/sessionContextMock"
 
@@ -162,4 +164,40 @@ it("retains oversized restored context for correction and blocks its send", asyn
   expect(mocks.sendMessage).not.toHaveBeenCalled()
   expect(view.ref.current!.getDraft()).toEqual(invalid)
   expect(screen.getAllByRole("alert").some((alert) => /longer|could not be saved/.test(alert.textContent!))).toBe(true)
+})
+
+describe("a draft before its session starts", () => {
+  const codex = projectDirNameFor("codex", "/repo")
+  const message = () => screen.getByRole("combobox", { name: "Message" })
+
+  it("stays with the folder as its provider is switched", () => {
+    showSession(null)
+    const view = mount({ projectCwd: "/repo", composerIdentity: "-repo", agentKind: "claude" })
+    fireEvent.change(message(), { target: { value: "plan the week" } })
+
+    view.rerender(<ChatInput ref={view.ref} projectCwd="/repo" composerIdentity={codex} agentKind="codex" />)
+    expect(message()).toHaveValue("plan the week")
+  })
+
+  it("belongs to that folder alone, under whichever account", () => {
+    showSession(null)
+    const view = mount({ projectCwd: "/repo", composerIdentity: "-repo", agentKind: "claude" })
+    fireEvent.change(message(), { target: { value: "plan the week" } })
+
+    view.rerender(<ChatInput ref={view.ref} projectCwd="/repo" composerIdentity={instanceDirName("work", "-repo")} agentKind="claude" />)
+    expect(message()).toHaveValue("plan the week")
+
+    view.rerender(<ChatInput ref={view.ref} projectCwd="/elsewhere" composerIdentity="-elsewhere" agentKind="claude" />)
+    expect(message()).toHaveValue("")
+  })
+
+  it("is not an open session's, which keeps its own", () => {
+    showSession(null)
+    const view = mount({ projectCwd: "/repo", composerIdentity: "-repo", agentKind: "claude" })
+    fireEvent.change(message(), { target: { value: "plan the week" } })
+
+    showSession({ sessionId: "opened" })
+    view.rerender(<ChatInput ref={view.ref} projectCwd="/repo" composerIdentity="-repo" agentKind="claude" />)
+    expect(message()).toHaveValue("")
+  })
 })

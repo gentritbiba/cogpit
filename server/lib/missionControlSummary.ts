@@ -17,7 +17,9 @@ import {
   type SessionAccumulator,
 } from "../agents/summaryAccumulator"
 import { foldSummaryEntry } from "../agents/summaryFolds"
-import { openTranscript, statTranscript, type TranscriptHandle } from "../agents/transcriptFile"
+import { createHash } from "node:crypto"
+import { stat } from "node:fs/promises"
+import { isCompressedTranscript, LineBuilder, openTranscript, readFully, type TranscriptHandle } from "../agents/transcriptFile"
 import { recencyCache } from "./recencyCache"
 import type {
   MissionControlCurrentTool,
@@ -29,10 +31,13 @@ import type {
 const MAX_FILES_LISTED = 4
 
 interface CacheEntry {
+  /** The file `acc` was folded from; a file replaced at the same path starts over. */
+  fileId: string
   /** Bytes of the file already folded into `acc`. */
   parsedBytes: number
   /**
-   * Trailing bytes that did not end in a newline yet.
+   * The trailing line that did not end in a newline yet, held up to the line
+   * limit; a longer one is skipped through its newline.
    *
    * Bytes, not a string: a poll can land mid-character, and decoding the two
    * halves separately turns one multi-byte character into two U+FFFDs. That
@@ -40,7 +45,7 @@ interface CacheEntry {
    * mangled text is a file path, the file gets two entries and its +/- counts
    * are computed over split histories.
    */
-  pending: Buffer
+  pending: LineBuilder
   /** The bytes just before `parsedBytes`, to prove the file was only appended to. */
   anchor: Buffer
   acc: SessionAccumulator
@@ -136,93 +141,136 @@ function toSummary(sessionId: string, acc: SessionAccumulator): MissionControlSu
   }
 }
 
-/** Read `[from, to)` of a file as UTF-8. */
 const EMPTY = Buffer.alloc(0)
-const NEWLINE = 0x0a
+/** Bytes folded per read, so a long session's first summary never holds its whole transcript. */
+const FOLD_CHUNK_BYTES = 4 * 1024 * 1024
 
+/** Read `[from, to)` of a file, across short reads, stopping early only where the file ends. */
 async function readAt(
   handle: TranscriptHandle,
   from: number,
   to: number,
 ): Promise<Buffer> {
-  if (to <= from) return EMPTY
-  const buffer = Buffer.allocUnsafe(to - from)
-  const { bytesRead } = await handle.read(buffer, 0, to - from, from)
-  return buffer.subarray(0, bytesRead)
+  return to <= from ? EMPTY : readFully(handle, from, to - from)
 }
 
-/** Re-read the anchor preceding `from`, plus the bytes appended since it. */
-async function readSince(
-  filePath: string,
-  from: number,
-  to: number,
-): Promise<{ anchor: Buffer; chunk: Buffer }> {
-  const handle = await openTranscript(filePath)
-  try {
-    const anchor = await readAt(handle, Math.max(0, from - ANCHOR_BYTES), from)
-    return { anchor, chunk: await readAt(handle, from, to) }
-  } finally {
-    await handle.close()
-  }
+/** Whether the bytes before `entry.parsedBytes` are still the ones it folded. */
+async function stillAppendedTo(handle: TranscriptHandle, entry: CacheEntry): Promise<boolean> {
+  const { parsedBytes, anchor } = entry
+  return anchor.equals(await readAt(handle, Math.max(0, parsedBytes - ANCHOR_BYTES), parsedBytes))
 }
+
+/** Fold the bytes that follow `entry.parsedBytes`, completing the line its pending bytes began. */
+function foldChunk(entry: CacheEntry, chunk: Buffer): void {
+  entry.pending.feed(chunk, (line) => foldLine(entry.acc, line.toString("utf8")))
+  entry.parsedBytes += chunk.length
+  const tail = chunk.length >= ANCHOR_BYTES ? chunk : Buffer.concat([entry.anchor, chunk])
+  entry.anchor = Buffer.from(tail.subarray(Math.max(0, tail.length - ANCHOR_BYTES)))
+  entry.summary = null
+}
+
+type PathStamp = { dev: number; ino: number; size: number; mtimeMs: number }
+
+/**
+ * Whether the file a poll folded still holds the bytes the poll read from
+ * `from` to `to` and the anchor before them. The path must still name the
+ * file it named before the poll opened it, compared path against path, since
+ * a path and a handle report device and inode from different sources on
+ * Windows. An archive's handle reads it as it was opened, so its size and
+ * mtime must be as they were too. A plain file that changed in place while
+ * the poll read is asked through its own handle and that range read again
+ * and compared, so an append is kept and a rewrite is not.
+ */
+async function foldStillHolds(
+  filePath: string,
+  handle: TranscriptHandle,
+  opened: { size: number; mtimeMs: number },
+  fold: { from: number; to: number; anchor: Buffer; digest: Buffer; before: PathStamp | null },
+): Promise<boolean> {
+  const atPath = await stat(filePath).catch(() => null)
+  const { before } = fold
+  if (!atPath || !before || atPath.dev !== before.dev || atPath.ino !== before.ino) return false
+  if (isCompressedTranscript(filePath)) return atPath.size === before.size && atPath.mtimeMs === before.mtimeMs
+  const now = await handle.stat()
+  if (now.mtimeMs === opened.mtimeMs && now.size === opened.size) return true
+  if (now.size < fold.to) return false
+  if (!fold.anchor.equals(await readAt(handle, fold.from - fold.anchor.length, fold.from))) return false
+  const again = createHash("sha1")
+  for (let at = fold.from; at < fold.to; at += FOLD_CHUNK_BYTES) again.update(await readAt(handle, at, Math.min(fold.to, at + FOLD_CHUNK_BYTES)))
+  return again.digest().equals(fold.digest)
+}
+
+/** The poll folding each path; another poll of it waits instead of folding the same bytes alongside. */
+const folding = new Map<string, Promise<MissionControlSummary | null>>()
 
 /**
  * Summarize one session file, reusing the cached accumulator and folding only
  * bytes appended since the previous call.
  */
-export async function summarizeSession(
+export function summarizeSession(
   sessionId: string,
   filePath: string,
 ): Promise<MissionControlSummary | null> {
-  let size: number
+  const fold = () => summarizeNow(sessionId, filePath)
+  const run = (folding.get(filePath) ?? Promise.resolve(null)).then(fold, fold)
+  folding.set(filePath, run)
+  const forget = () => {
+    if (folding.get(filePath) === run) folding.delete(filePath)
+  }
+  void run.then(forget, forget)
+  return run
+}
+
+async function summarizeNow(sessionId: string, filePath: string): Promise<MissionControlSummary | null> {
+  // What the path names before it is opened, so a file replaced or rewritten from here on is seen.
+  const before: PathStamp | null = await stat(filePath).catch(() => null)
+  let handle: TranscriptHandle
   try {
-    size = (await statTranscript(filePath)).size
+    handle = await openTranscript(filePath)
   } catch {
     return null
   }
 
-  let entry = cache.get(filePath)
-  const resumable = entry !== undefined && entry.parsedBytes <= size
-  let read: { anchor: Buffer; chunk: Buffer }
   try {
-    read = await readSince(filePath, resumable ? entry!.parsedBytes : 0, size)
-  } catch {
-    return null
-  }
-
-  // The file was rewritten, not appended to, if it shrank or if the bytes we
-  // already consumed are no longer the ones sitting before our resume point.
-  if (entry && (!resumable || !entry.anchor.equals(read.anchor))) entry = undefined
-  if (!entry) {
-    entry = { parsedBytes: 0, pending: EMPTY, anchor: EMPTY, acc: createAccumulator(), summary: null }
-    cache.set(filePath, entry)
-    // The read above resumed from a now-discarded offset; take the file whole.
-    if (resumable) read = await readSince(filePath, 0, size)
-  }
-
-  if (entry.parsedBytes < size) {
-    const buffer = entry.pending.length > 0
-      ? Buffer.concat([entry.pending, read.chunk])
-      : read.chunk
-    // Split on bytes and decode only whole lines, so a multi-byte character
-    // straddling the read boundary is never decoded in halves.
-    const lastNewline = buffer.lastIndexOf(NEWLINE)
-    if (lastNewline >= 0) {
-      const complete = buffer.subarray(0, lastNewline).toString("utf8")
-      for (const line of complete.split("\n")) foldLine(entry.acc, line)
-      entry.pending = Buffer.from(buffer.subarray(lastNewline + 1))
-    } else {
-      entry.pending = Buffer.from(buffer)
+    // The size and the bytes come from the one file opened, never a newer one at the same path.
+    const opened = await handle.stat()
+    const { size, dev, ino } = opened
+    const fileId = `${dev}:${ino}`
+    let entry = cache.get(filePath)
+    // The file was rewritten, not appended to, if it was replaced, if it
+    // shrank, or if the bytes we already consumed are no longer the ones
+    // sitting before our resume point.
+    if (entry && (entry.fileId !== fileId || entry.parsedBytes > size || !await stillAppendedTo(handle, entry))) entry = undefined
+    if (!entry) {
+      entry = { fileId, parsedBytes: 0, pending: new LineBuilder(), anchor: EMPTY, acc: createAccumulator(), summary: null }
+      cache.set(filePath, entry)
     }
-    entry.parsedBytes = size
-    entry.anchor = Buffer.from(
-      buffer.subarray(Math.max(0, buffer.length - ANCHOR_BYTES)),
-    )
-    entry.summary = null
-  }
 
-  entry.summary ??= toSummary(sessionId, entry.acc)
-  return entry.summary
+    const from = entry.parsedBytes
+    const anchor = entry.anchor
+    const read = createHash("sha1")
+    while (entry.parsedBytes < size) {
+      const chunk = await readAt(handle, entry.parsedBytes, Math.min(size, entry.parsedBytes + FOLD_CHUNK_BYTES))
+      if (chunk.length === 0) break
+      read.update(chunk)
+      foldChunk(entry, chunk)
+    }
+    // A rewrite made while this poll read can leave a fold of two contents
+    // that no later anchor catches, so a fold the file no longer backs goes.
+    if (!await foldStillHolds(filePath, handle, opened, { from, to: entry.parsedBytes, anchor, digest: read.digest(), before })) {
+      cache.delete(filePath)
+      return null
+    }
+
+    entry.summary ??= toSummary(sessionId, entry.acc)
+    return entry.summary
+  } catch {
+    // A poll that failed part way may have folded bytes it never showed to be the file's.
+    cache.delete(filePath)
+    return null
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Test seam — drops all cached accumulators. */

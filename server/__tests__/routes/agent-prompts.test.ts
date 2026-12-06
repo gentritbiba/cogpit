@@ -30,9 +30,22 @@ const codex = vi.hoisted(() => ({
 }))
 
 vi.mock("../../agents/codexAppServer", () => ({ codexAppServer: codex }))
+vi.mock("../../agents/runtimes", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../agents/runtimes")>(),
+  resolveSessionAgent: async () => ({ kind: "claude", filePath: null }),
+}))
 
 import { registerAgentPromptRoutes } from "../../routes/agent-prompts"
+import { __resetHostPromptsForTest, listHostPrompts, raiseHostPrompt } from "../../agents/hostPrompts"
+import type { IncomingMessage } from "node:http"
 import type { UseFn, Middleware } from "../../helpers"
+import type { AgentRuntime } from "../../agents/runtimeTypes"
+import { __resetActorsForTest, actorsOf } from "../../connections/actors"
+import { installConnectionsDirectory } from "../../connections/directory"
+import { PERSONAL_CONNECTIONS } from "../../connections/personalDirectory"
+import { PERSONAL_EDITION } from "../../edition"
+import { syntheticRequest } from "../../lib/syntheticRequest"
+import { markShareGuestRequest } from "../../share/requestGuest"
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -87,12 +100,13 @@ function makeReqRes(path: string, body: string) {
   return { req, res, next, simulate }
 }
 
-async function post(path: string, body: unknown) {
+async function post(path: string, body: unknown, guestOf?: string) {
   const handler = buildHandler(path)
   const { req, res, next, simulate } = makeReqRes(
     path,
     typeof body === "string" ? body : JSON.stringify(body),
   )
+  if (guestOf) markShareGuestRequest(req as unknown as IncomingMessage, guestOf)
   handler(req as Parameters<Middleware>[0], res as unknown as Parameters<Middleware>[1], next)
   await simulate()
   return { status: res._getStatus(), body: res._getData() as Record<string, string>, next }
@@ -425,5 +439,55 @@ describe("POST /api/user-dialog-answer", () => {
     })
 
     expect(status).toBe(404)
+  })
+})
+
+describe("prompts the server raised itself", () => {
+  const prompt = { sessionId: "s1", serverName: "mail", message: "Connect mail", mode: "form" as const, fields: [], answerableBy: { allows: () => true, label: "Jamie" } }
+
+  it("takes the answer without asking the agent", async () => {
+    mockSdkSessions.set("s1", {})
+    const answered = raiseHostPrompt(prompt, new AbortController().signal)
+    const [{ requestId }] = listHostPrompts({} as IncomingMessage)
+    const { status, body } = await post("/api/elicitation-answer", { sessionId: "s1", requestId, action: "accept" })
+    expect({ status, body }).toEqual({ status: 200, body: { ok: true } })
+    await expect(answered).resolves.toEqual({ action: "accept" })
+    expect(mockResolveElicitation).not.toHaveBeenCalled()
+  })
+
+  it("takes the answer while no agent of the session is live", async () => {
+    mockSdkSessions.clear()
+    const answered = raiseHostPrompt(prompt, new AbortController().signal)
+    const [{ requestId }] = listHostPrompts({} as IncomingMessage)
+    expect((await post("/api/elicitation-answer", { sessionId: "s1", requestId, action: "decline" })).status).toBe(200)
+    await expect(answered).resolves.toEqual({ action: "decline" })
+  })
+
+  it("refuses someone else's answer and says whose it is", async () => {
+    mockSdkSessions.set("s1", {})
+    void raiseHostPrompt({ ...prompt, answerableBy: { allows: () => false, label: "Jamie" } }, new AbortController().signal)
+    const [{ requestId }] = listHostPrompts({} as IncomingMessage)
+    const { status, body } = await post("/api/elicitation-answer", { sessionId: "s1", requestId, action: "accept" })
+    expect(status).toBe(403)
+    expect(body.error).toBe("Only Jamie can answer this")
+    expect(listHostPrompts({} as IncomingMessage)).toHaveLength(1)
+    __resetHostPromptsForTest()
+  })
+
+  it("leaves the turn as it was when the answer was not theirs to give", async () => {
+    installConnectionsDirectory(PERSONAL_CONNECTIONS)
+    try {
+      const runtime = { start: async ({ onSessionId }: { onSessionId?: (id: string) => void }) => { onSessionId?.("s1"); return { sessionId: "s1", dirName: "-d" } } } as unknown as AgentRuntime
+      await PERSONAL_EDITION.turns.start(syntheticRequest(), 0, runtime, { dirName: "-d", cwd: "/w", message: "Go" })
+      mockSdkSessions.set("s1", {})
+      void raiseHostPrompt({ ...prompt, answerableBy: { allows: () => false, label: "Jamie" } }, new AbortController().signal)
+      const [{ requestId }] = listHostPrompts({} as IncomingMessage)
+      expect((await post("/api/elicitation-answer", { sessionId: "s1", requestId, action: "accept" }, "s1")).status).toBe(403)
+      expect(await actorsOf("s1")).toMatchObject({ who: "people" })
+    } finally {
+      __resetHostPromptsForTest()
+      __resetActorsForTest()
+      installConnectionsDirectory(null)
+    }
   })
 })

@@ -185,7 +185,7 @@ export function LoginScreen({ onAuthenticated, setupRequired = false }: LoginScr
               <CardFooter>
                 <Button type="submit" className="w-full" disabled={submitDisabled}>
                   {loading && <Spinner data-icon="inline-start" />}
-                  Connect
+                  Sign in
                 </Button>
               </CardFooter>
             </>

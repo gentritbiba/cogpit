@@ -357,7 +357,9 @@ export class OrchestrationStore {
     return this.transaction(() => {
       const conversation = this.conversation(conversationId)
       if (!conversation) throw new OrchestrationError(404, "Conversation not found")
-      const hash = fingerprint({ conversationId, payload, intent, replaces })
+      // Which client asked is not the message: a retry from another one is the same command.
+      const { telemetryClient: _client, ...content } = payload
+      const hash = fingerprint({ conversationId, payload: content, intent, replaces })
       const existing = this.command(scope, id)
       if (existing) {
         if (existing.fingerprint !== hash) throw new OrchestrationError(409, "commandId was already accepted with different content")

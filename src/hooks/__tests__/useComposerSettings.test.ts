@@ -188,6 +188,24 @@ describe("useComposerSettings", () => {
     await waitFor(() => expect(result.current.selectedModel).toBe(""))
   })
 
+  it("never returns another agent's model, not even in the render where the agent changes", () => {
+    const returned: Array<[AgentKind, string]> = []
+    const { result, rerender } = renderHook((agentKind: AgentKind) => {
+      const settings = useComposerSettings({ agentKind, sessionModel: undefined, modelFallback: null, sessionSource: null, pendingDirName: "-repo", isLive: false })
+      returned.push([agentKind, settings.selectedModel])
+      return settings
+    }, { initialProps: "claude" as AgentKind })
+    act(() => result.current.setSelectedModel("opus"))
+    expect(result.current.selectedModel).toBe("opus")
+
+    rerender("codex")
+
+    expect(returned.filter(([kind]) => kind === "codex").map(([, model]) => model)).not.toContain("opus")
+    // It was dropped, not hidden: coming back does not bring it with you.
+    rerender("claude")
+    expect(result.current.selectedModel).toBe("")
+  })
+
   it("clears only the rejected Codex model and keeps its callback stable", () => {
     const { result } = renderSettings({ agentKind: "codex", source: sessionSource })
     const reject = result.current.handleModelRejected

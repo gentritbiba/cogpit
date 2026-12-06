@@ -1,3 +1,5 @@
+import { homedir } from "node:os"
+import { basename, join } from "node:path"
 import type { Plugin } from "vite"
 import { registerApiRoutes } from "./api-routes"
 import { getConfiguredEditionValue, getDataRoot, loadConfig, getConfig } from "./config"
@@ -6,7 +8,10 @@ import { apiNotFound, requestTargetPath } from "./http"
 import { cleanupProcesses } from "./processRegistry"
 import { startCore } from "./core"
 import { refreshDirs } from "./sessionPaths"
-import { describeEditionSuppression, editionAuthz, loadEdition } from "./edition"
+import { describeEditionSuppression, editionAuthz, editionModule, loadEdition } from "./edition"
+import { startConnections } from "./connections/lifecycle"
+import { CONNECTIONS_STORAGE_GLOBS, hideConnectionsStorage } from "./connections/storageGuard"
+import { sha256Hex } from "./lib/sha256"
 import { initDeviceRegistry } from "./hub/registry"
 import { initShareRegistry } from "./share/registry"
 import { allRuntimes } from "./agents/runtimes"
@@ -20,10 +25,29 @@ import { flushSessionCatalog, startSessionCatalogAfterFirstResponse } from "./se
 import { detachFromParentCogpit } from "./lib/parentCogpit"
 import { setServerPort } from "./lib/portFile"
 
-export function sessionApiPlugin(): Plugin {
+/**
+ * Where the dev shell keeps connections: never in the checkout, which is its
+ * data root and which Vite serves to whoever reaches it. A folder per checkout
+ * under ~/.cogpit/dev, outside every root Vite may serve.
+ */
+export function devConnectionsRoot(checkout: string, home = homedir()): string {
+  return join(home, ".cogpit", "dev", `${basename(checkout)}-${sha256Hex(checkout).slice(0, 12)}`)
+}
+
+/** Vite's own deny list, which one a config gives replaces rather than extends. */
+const VITE_DENIED = [".env", ".env.*", "*.{crt,pem}", "**/.git/**"]
+
+/** `connectionsRoot` moves the dev shell's connections elsewhere than `devConnectionsRoot`, as tests do. */
+export function sessionApiPlugin({ connectionsRoot }: { connectionsRoot?: string } = {}): Plugin {
+  /** Each dev server's connections stop, by its client environment, which `closeBundle` runs in. */
+  const connectionStops = new WeakMap<object, () => Promise<void>>()
   return {
     name: "session-api",
+    // Vite refuses the files a leftover checkout vault holds, however a request spells their path.
+    config: (user) => ({ server: { fs: { deny: [...(user.server?.fs?.deny ?? VITE_DENIED), ...CONNECTIONS_STORAGE_GLOBS] } } }),
     async configureServer(server) {
+      // Ahead of Vite's own file serving: a checkout an earlier dev shell kept connections in keeps them to itself.
+      server.middlewares.use(hideConnectionsStorage)
       detachFromParentCogpit()
       // The checkout is the dev shell's data root. First, before anything writes.
       const dataDir = getDataRoot()
@@ -59,6 +83,7 @@ export function sessionApiPlugin(): Plugin {
       await loadEdition({ shell: "dev", configEdition })
       const suppression = describeEditionSuppression(process.env, configEdition, "dev")
       if (suppression) console.warn(suppression)
+      connectionStops.set(server.environments.client, await startConnections(connectionsRoot ?? devConnectionsRoot(dataDir), editionModule().connectionsDirectory))
       const pluginManager = await initializeAppPlugins(dataDir, { legacyHost, legacyClickUpPath: CLICKUP_CONFIG_FILE })
       const core = await startCore({ dataDir })
       server.httpServer?.on("close", () => {
@@ -95,6 +120,10 @@ export function sessionApiPlugin(): Plugin {
       const use = server.middlewares.use.bind(server.middlewares)
       registerApiRoutes(use, { mode: "dev" })
       use("/api", apiNotFound)
+    },
+    // Vite awaits this as it closes, listened or not; the HTTP server's close event is neither.
+    closeBundle() {
+      return connectionStops.get(this.environment)?.()
     },
   }
 }

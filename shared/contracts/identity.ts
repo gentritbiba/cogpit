@@ -21,6 +21,13 @@ export type SignInMode = "password" | "account"
  */
 export const GATE_HEADER = "X-Cogpit-Gate"
 
+/**
+ * Request header naming the account a browser form was opened as. A server
+ * refuses the request, before acting on it, when the session it carries is
+ * another account's: another tab may have signed in as someone else since.
+ */
+export const EXPECTED_ACCOUNT_HEADER = "x-cogpit-expected-account"
+
 /** A signed-in account as every edition names it. An edition may attach more. */
 export interface AccountPublic {
   id: string

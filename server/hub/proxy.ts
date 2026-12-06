@@ -19,7 +19,7 @@ import {
 import { onDeviceConnectionsInvalidated } from "./connection-invalidation"
 import { rejectWebsocketUpgrade } from "../security"
 import type { NextFn } from "../http"
-import type { MintFailureCode } from "../../shared/contracts/hub"
+import { EXPECTED_DEVICE_REVISION_HEADER, type MintFailureCode } from "../../shared/contracts/hub"
 import { editionModule } from "../edition"
 import { getHubPluginRelay, isPluginRelayHeader, isPluginRelayPath } from "./pluginRelay"
 
@@ -67,6 +67,8 @@ const OUTBOUND_STRIP = new Set([
   // Body is fully buffered and re-sent with an explicit content-length; a
   // leftover chunked framing header would contradict it.
   "transfer-encoding",
+  // The hub's own check, made below before anything is forwarded.
+  EXPECTED_DEVICE_REVISION_HEADER,
 ])
 
 /** Stripped from the device response before it reaches the browser. */
@@ -354,8 +356,20 @@ function dispatch(
     sendJson(res, 404, { error: `Unknown device "${deviceId}"`, code: "UNKNOWN_DEVICE" }, deviceId)
   }
 
+  /** The sender expected the device as it was at another registry revision, so nothing of the request is sent. */
+  function failChangedDevice(): void {
+    if (responded) {
+      if (!res.writableEnded) res.destroy()
+      return
+    }
+    responded = true
+    sendJson(res, 409, { error: "This machine's connection changed, so nothing was sent to it. Try again.", code: "DEVICE_CHANGED" }, deviceId)
+  }
+
   function attempt(device: HubDevice, lease: DeviceTokenLease, allowRetry: boolean): void {
     if (invalidated) return
+    const expected = req.headers[EXPECTED_DEVICE_REVISION_HEADER]
+    if (typeof expected === "string" && expected !== String(device.connectionRevision ?? 0)) return failChangedDevice()
     const requestFn = device.tls ? httpsRequest : httpRequest
     const proxyReq = requestFn({
       hostname: device.host,

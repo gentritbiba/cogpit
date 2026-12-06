@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -176,5 +176,29 @@ describe("getCompleteSessionPullRequestData", () => {
     append(result("t1", "https://github.com/o/r/pull/11"))
     const prs = await getSessionPullRequests(file, size())
     expect(prs[0]).toMatchObject({ number: 11, title })
+  })
+
+  it("keeps a line written across appends whole, a character split between them included", async () => {
+    const bytes = Buffer.from(`${create("t1", 'gh pr create --title "Añadir ✅"')}\n`)
+    const split = bytes.indexOf(Buffer.from("✅")) + 1
+    writeFileSync(file, bytes.subarray(0, split))
+    await getSessionPullRequests(file, size())
+
+    appendFileSync(file, bytes.subarray(split))
+    append(result("t1", "https://github.com/o/r/pull/12"))
+    expect((await getSessionPullRequests(file, size()))[0]).toMatchObject({ number: 12, title: "Añadir ✅" })
+  })
+
+  it("reads past a record longer than one read without splitting it again with every read", async () => {
+    const filler = JSON.stringify({ type: "user", message: { content: "x".repeat(4 * 1024 * 1024) } })
+    write(filler, create("t1", "gh pr create --title Long"), result("t1", "https://github.com/o/r/pull/13"))
+    const splits = vi.spyOn(String.prototype, "split")
+    try {
+      expect((await getSessionPullRequests(file, size())).map((pr) => pr.number)).toEqual([13])
+      const splitLength = splits.mock.contexts.reduce<number>((total, text) => total + String(text).length, 0)
+      expect(splitLength).toBeLessThan(filler.length)
+    } finally {
+      splits.mockRestore()
+    }
   })
 })

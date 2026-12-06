@@ -11,6 +11,8 @@ import type { CommonSettingsControlProps, SettingOption } from "./settings/types
 export interface ChatInputSettingsProps {
   agentKind?: AgentKind
   onAgentKindChange?: (agentKind: AgentKind) => void
+  /** An agent the session can return to under an account of its own, set up or not under the default one. */
+  accountAgentKind?: AgentKind | null
   selectedModel: string
   onModelChange: (model: string) => void
   selectedEffort: string
@@ -58,6 +60,7 @@ export interface ChatInputSettingsProps {
 export const ChatInputSettings = memo(function ChatInputSettings({
   agentKind = DEFAULT_AGENT_KIND,
   onAgentKindChange,
+  accountAgentKind,
   selectedModel,
   onModelChange,
   selectedEffort,
@@ -138,6 +141,7 @@ export const ChatInputSettings = memo(function ChatInputSettings({
   const commonSettingsProps: CommonSettingsControlProps = {
     agentKind,
     onAgentKindChange,
+    accountAgentKind,
     selectedModel,
     resolvedDefaultName,
     modelOptions,

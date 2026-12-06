@@ -155,6 +155,7 @@ import {
   searchSessionMessages,
 } from "../../helpers"
 import { __resetSearchMemoForTest } from "../../sessionList/searchMemo"
+import { TranscriptTooLargeError } from "../../agents/transcriptFile"
 import { projectDirToReadableName } from "../../lib/projectNames"
 import { findJsonlPath, resolveSessionFilePath } from "../../sessionPaths"
 
@@ -579,6 +580,17 @@ describe("project routes", () => {
 
       expect(res._getData()).toBe('{"line":1}\n{"line":2}\n')
       expect(res._getHeaders()["Content-Type"]).toBe("text/plain")
+    })
+
+    it("refuses a transcript too large to send whole instead of calling it missing", async () => {
+      const handler = getRouteHandler(handlers, "/api/sessions/")
+      const { req, res, next } = createMockReqRes("GET", "proj-a/session.jsonl")
+      mockedReadFile.mockRejectedValueOnce(new TranscriptTooLargeError(2 ** 29))
+
+      await handler(req, res, next)
+
+      expect(res._getStatus()).toBe(413)
+      expect(JSON.parse(res._getData())).toEqual({ error: "The transcript is larger than 512 MB, too large to read whole" })
     })
 
     it("serves a nested path exactly as the owning store resolves it", async () => {

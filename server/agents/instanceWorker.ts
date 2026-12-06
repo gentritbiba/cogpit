@@ -6,6 +6,7 @@ import { isRecord } from "../../shared/objects"
 import * as streamBus from "../lib/streamBus"
 import { installCogpitSkill } from "./skills"
 import { registerPluginSkills } from "../plugins/skillContext"
+import { relayConnections, type RelayedConnections } from "../connections/launches"
 
 const kind = process.env.COGPIT_WORKER_AGENT as AgentKind
 const dataRoot = process.env.COGPIT_WORKER_DATA_ROOT
@@ -16,6 +17,7 @@ await loadConfig()
 refreshDirs()
 installCogpitSkill([kind])
 const runtime = runtimeFor(kind)
+const withConnections = relayConnections()
 const startups = new Map<number, AbortController>()
 const readiness = new Map<number, { resolve: () => void; reject: (error: Error) => void }>()
 const answers = new Map<string, () => void>()
@@ -87,7 +89,11 @@ process.on("message", (message: unknown) => {
     if (typeof args[0] === "string") watch(args[0])
     const operation = runtime[method as keyof typeof runtime]
     if (typeof operation !== "function") throw new Error("Unsupported runtime operation")
-    const result: unknown = await Reflect.apply(operation, runtime, args)
+    // A start or send carries the connections the server prepared for it, which the agent launches with.
+    const request = method === "start" ? args[0] : method === "send" ? args[1] : undefined
+    const connections = isRecord(request) && isRecord(request.connections) ? request.connections as unknown as RelayedConnections : null
+    if (isRecord(request)) delete request.connections
+    const result: unknown = await withConnections(connections, () => Reflect.apply(operation, runtime, args))
     if (method === "deleteSession" || method === "stop") unwatch(String(args[0]))
     if (method === "stopAll" || method === "shutdown") for (const id of watched) unwatch(id)
     if (method === "answerQuestion" && isRecord(result)) {

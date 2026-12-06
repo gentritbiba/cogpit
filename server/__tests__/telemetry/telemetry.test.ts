@@ -146,6 +146,39 @@ describe("events", () => {
     expect(JSON.stringify(events)).not.toMatch(/secret/)
   })
 
+  it("reports the model a session last ran on when the message picked none", async () => {
+    const readSessionModel = vi.fn(async (id: string) => {
+      if (id === "s4") throw new Error("transcript gone")
+      return id === "s1" ? "claude-opus-5-5" : id === "s2" ? "my-private-finetune" : null
+    })
+    await start({ readSessionModel })
+    recordMessageSent(browserRequest, runtime, "s1", { message: "go" }, { delivery: "started" }, "send-message")
+    recordMessageSent(browserRequest, runtime, "s1", { model: "gpt-6.2-sol", message: "go" }, { delivery: "started" }, "send-message")
+    recordMessageSent(browserRequest, runtime, "s2", { message: "go" }, { delivery: "started" }, "send-message")
+    recordMessageSent(browserRequest, runtime, "s3", { message: "go" }, { delivery: "started" }, "send-message")
+    recordMessageSent(browserRequest, runtime, "s4", { message: "go" }, { delivery: "started" }, "send-message")
+
+    const messages = (await sent()).events.filter((event) => event.event === "message.sent").map((event) => event.properties)
+    expect(messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ model: "claude-opus-5-5", modelPicked: false }),
+      expect.objectContaining({ model: "gpt-6.2-sol", modelPicked: true }),
+      expect.objectContaining({ model: "other", modelPicked: false }),
+    ]))
+    expect(messages).toHaveLength(5)
+    expect(messages.filter((message) => message.model === undefined)).toEqual([
+      expect.objectContaining({ modelPicked: false }),
+      expect.objectContaining({ modelPicked: false }),
+    ])
+    expect(readSessionModel).toHaveBeenCalledTimes(4)
+  })
+
+  it("labels a message with the client its queued send came from", async () => {
+    await start()
+    recordMessageSent({} as IncomingMessage, runtime, "s1", {}, { delivery: "started" }, "send-message", "agent")
+    const { events } = await sent()
+    expect(events[1].properties).toMatchObject({ client: "agent" })
+  })
+
   it("never throws into the send that already reached the agent", async () => {
     await start()
     const headerless = {} as IncomingMessage

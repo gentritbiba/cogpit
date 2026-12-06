@@ -4,7 +4,11 @@
 
 ## Mission Control
 
-Mission Control is the first screen: start a task in any project folder, answer what your sessions are waiting on, and find your sessions. Until a new install has its first session, it leads with a **Get started** checklist that ticks itself as an agent is ready, a folder is chosen and a task is sent; dismiss it at any time. **Open a folder…** goes straight to the folder browser. Type a path there, `~/code/app` included, or browse to it. Cogpit warns before you choose your whole home folder or the top of a disk, because the agent can then reach everything in it. Choosing the folder only selects it; the first message starts the session. Press `Cmd+Enter` or `Ctrl+Enter` to choose the folder shown.
+Mission Control is the first screen: start a task in any project folder, answer what your sessions are waiting on, and find your sessions. Until a new install has its first session, it leads with a **Get started** checklist that ticks itself as an agent is ready, a folder is chosen and a task is sent; dismiss it at any time. The box holds the choices for the next session: its folder, its access and its model. **Choose a folder** goes straight to the folder browser; once there is a folder, its name opens your projects, with the folder browser at their foot. A server can name the folder people start in, so they can type straight away. Type a path there, `~/code/app` included, or browse to it. Cogpit warns before you choose your whole home folder or the top of a disk, because the agent can then reach everything in it. Choosing the folder only selects it; the first message starts the session. Press `Cmd+Enter` or `Ctrl+Enter` to choose the folder shown.
+
+## Simple view
+
+**Simple view** in the ⋯ menu keeps what it takes to ask for something and read the answer: it names the rail's buttons and puts away worktrees, session details, scheduled tasks, speed and context controls, goals and the server monitor. Someone who signs in to a server they do not run starts with it. The choice is kept per account in the browser.
 
 ## Agent support
 
@@ -29,7 +33,7 @@ Copilot discovery reads events from `~/.copilot/session-state`. It does not impo
 
 ## Sessions and conversation history
 
-The sidebar and mobile Sessions tab show live and recent sessions, with status and attention cues. Search by project, prompt, title, branch, or pull request. Enter `#157`, a project name plus `#157`, or a GitHub pull request URL to find sessions that created or worked on that PR. Sessions are one list of cards, newest first, shelved under "Today", "Yesterday", "Last 7 days", "Last 30 days" and "Older". Each card shows its project, title, last prompt, status, branch and turns; hover a card for the full first and latest prompts. The scope picker below the search box narrows the list to one project, where cards drop the project line and the picker shows how many sessions in other projects are waiting for you. **New**, beside the picker, starts a session: in the focused project straight away, or, across every project, from a list of your projects with the most recently used first and a folder browser at the bottom. "Load older sessions" at the end fetches beyond the newest ones.
+The sidebar and mobile Sessions tab show live and recent sessions, with status and attention cues. Search by project, prompt, title, branch, or pull request. Enter `#157`, a project name plus `#157`, or a GitHub pull request URL to find sessions that created or worked on that PR. Sessions are one list of cards, newest first, shelved under "Today", "Yesterday", "Last 7 days", "Last 30 days" and "Older". Each card shows its project, title, last prompt, status, branch and turns; hover a card for the full first and latest prompts. The scope picker below the search box narrows the list to one project, where cards drop the project line and the picker shows how many sessions in other projects are waiting for you. **New session** starts one straight away, in the focused project or, across every project, the one you are in; the arrow beside it lists every project with the most recently used first and a folder browser at the bottom. "Load older sessions" at the end fetches beyond the newest ones.
 
 Archive a finished session to keep the sidebar short: hover a row and use the archive button, or right-click it. Focus the sidebar on a project and right-click its name at the top to archive every idle session in that project at once. Archiving only hides the session from the list; the transcript is untouched, and the toast offers Undo. The archive toggle next to the search box lists archived sessions again, dimmed with an archive mark, and a search always looks through them. Archived sessions come back on their own when they get new activity, including a message sent from Cogpit. Sessions with no activity for two weeks are archived automatically; restoring one keeps it listed until you archive it again. The archive is stored on the server, so every device sees the same list.
 
@@ -41,7 +45,7 @@ Claude token streaming is on by default. Set `COGPIT_STREAM_PARTIAL=0`, `false`,
 
 ## Messages, models, and permissions
 
-The model chip beside Send opens the provider, model, reasoning effort, and available speed controls. You can change several settings before clicking outside to close it. Image drag-and-drop and paste appear for models that accept images. Slash command suggestions include supported built-in commands and project skills and commands. Claude sessions offer `/output-style` to list output styles or switch to one.
+The model chip beside Send opens the provider, model, reasoning effort, and available speed controls. It offers the agents that are installed and signed in, and **Set up another** shows the rest. You can switch provider until a session's first message, and what you typed stays; a running session keeps its own, so its chip shows models only. If an agent turns out to be signed out, **Continue with** another one sends it your message instead. You can change several settings before clicking outside to close it. Image drag-and-drop and paste appear for models that accept images. Slash command suggestions include supported built-in commands and project skills and commands. Claude sessions offer `/output-style` to list output styles or switch to one.
 
 On capable Claude models, Ultracode turns on standing multi-agent orchestration for the current session, at whichever effort you pick. It is off until you enable it and does not carry into another session.
 
@@ -131,6 +135,8 @@ Put HTTPS in front of it for remote browser access. Local-only actions such as r
 Claude Code and Codex sessions can be shared with a guest through a passphrase-protected link, including sessions on a hub device. The guest gets access to that session. Manage active shares in **Configuration → Network**.
 
 ## Configuration, integrations, and shortcuts
+
+**Connections** in the rail connects your accounts on other services, such as Gmail, ClickUp, Notion or Slack, so Claude and Codex sessions can use them. See [Connections](connections.md).
 
 **Agent files** in the rail beside the workspace browses and edits the installed CLIs' instruction files, settings, and skills at global and project scope. Commands, agents, themes, and MCP configuration appear for CLIs that support them. Cogpit writes changes to disk when you save.
 

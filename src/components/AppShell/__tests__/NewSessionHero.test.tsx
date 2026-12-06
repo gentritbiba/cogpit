@@ -55,7 +55,7 @@ describe("NewSessionHeadline", () => {
   it("names the project the session will start in, keeping the heading readable", () => {
     render(<NewSessionHeadline projectPath="/Users/me/code/agent-window" switcher={switcher()} />)
 
-    expect(screen.getByRole("heading", { name: "What should we build in agent-window ?" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "What should we work on in agent-window ?" })).toBeInTheDocument()
   })
 
   it("shows enough path to tell a worktree from its parent", () => {
@@ -67,7 +67,7 @@ describe("NewSessionHeadline", () => {
   it("still asks the question when no project is known yet", () => {
     render(<NewSessionHeadline projectPath={null} switcher={switcher()} />)
 
-    expect(screen.getByRole("heading")).toHaveTextContent("What should we build?")
+    expect(screen.getByRole("heading")).toHaveTextContent("What should we work on?")
     expect(screen.queryByRole("button")).not.toBeInTheDocument()
     expect(screen.queryByRole("paragraph")).not.toBeInTheDocument()
   })

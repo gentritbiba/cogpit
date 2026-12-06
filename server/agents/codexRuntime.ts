@@ -17,10 +17,10 @@ import {
 import {
   createInterface,
   join,
-  readFile,
   spawn,
   unlink,
 } from "../helpers"
+import { INITIAL_CONTENT_LIMIT, readInitialContent } from "./transcriptFile"
 import { readTerminalInput } from "./codexApprovalCodec"
 import { fetchCodexModels } from "./codexModels"
 import { codexQuestions, type CodexAsyncQuestion } from "./codexQuestions"
@@ -29,6 +29,8 @@ import { cleanupTempFiles, writeTempImageFiles } from "./tempImages"
 import { resolveAgentCommand } from "../lib/binaryResolver"
 import { publishError } from "../lib/streamBus"
 import { cogpitAgentEnv } from "../browser/agentEnv"
+import { processConnections } from "./codexConnections"
+import { configuredMcpServers } from "./codexSessionConfig"
 import { NO_COGPIT_SESSION } from "../browser/paths"
 import {
   getCodexThreadIdentity,
@@ -355,6 +357,7 @@ async function startLegacy(
   knownPaths: Set<string>,
 ): Promise<StartedSession> {
   await beforeFirstTurn(req, { cwd: req.cwd })
+  const connections = await processConnections(null, () => configuredMcpServers(codexAppServer, req.cwd))
   const imagePaths = await writeTempImageFiles(req.images)
   const args = legacyArgs(req, imagePaths)
   const startedAt = Date.now()
@@ -367,13 +370,14 @@ async function startLegacy(
     ...args.modelArgs,
     ...args.effortArgs,
     ...args.turnArgs,
+    ...connections.args,
     ...args.promptArgs,
   ])
   const child = spawn(cli.command, cli.args, {
     cwd: req.cwd,
     // The session id only arrives once the CLI reports it, which is after the
     // env is fixed; the resume path below spawns with the real one.
-    env: cogpitAgentEnv(process.env, NO_COGPIT_SESSION),
+    env: { ...cogpitAgentEnv(process.env, NO_COGPIT_SESSION), ...connections.env },
     stdio: ["ignore", "pipe", "pipe"],
     ...cli.spawnOptions,
   })
@@ -392,7 +396,9 @@ async function startLegacy(
     const announce = (id: string) => {
       if (id === announcedId) return
       announcedId = id
-      reportSessionId(req, id)
+      connections.bind(id)
+      // The start is over once its transcript was found: its gate does not open again.
+      if (!settled) reportSessionId(req, id)
     }
     const discovery = waitForRollout(
       () => announcedId,
@@ -401,6 +407,8 @@ async function startLegacy(
       () => settled,
     )
     const stdoutLines: string[] = []
+    // Stdout past the initial-content cap is never sent; the transcript, read under the same cap, is sent instead.
+    let stdoutBytes = 0
 
     const succeed = async (identity: CodexIdentity, initialContent?: string) => {
       if (settled) return
@@ -412,7 +420,7 @@ async function startLegacy(
       let content = initialContent?.trim() ? initialContent : undefined
       if (!content) {
         try {
-          content = await readFile(identity.filePath, "utf-8")
+          content = await readInitialContent(identity.filePath)
         } catch {
           // The client polls for it.
         }
@@ -441,16 +449,20 @@ async function startLegacy(
 
     const reader = createInterface({ input: child.stdout! })
     reader.on("line", (line: string) => {
-      if (stdoutLines.length < MAX_INITIAL_STDOUT_LINES) stdoutLines.push(line)
-      if (settled) return
+      if (stdoutLines.length < MAX_INITIAL_STDOUT_LINES && stdoutBytes <= INITIAL_CONTENT_LIMIT) {
+        stdoutBytes += Buffer.byteLength(line) + 1
+        if (stdoutBytes > INITIAL_CONTENT_LIMIT) stdoutLines.length = 0
+        else stdoutLines.push(line)
+      }
+      // Read even once its transcript was found first: the id the CLI itself reports is the one to go by.
       try {
         const event = JSON.parse(line)
         if (event.type === "thread.started" && typeof event.thread_id === "string") announce(event.thread_id)
       } catch { /* ignore non-JSON diagnostics */ }
       const identity = identityFromMetaLine(line)
-      if (!identity) return
-      announce(identity.sessionId)
-      void succeed(identity, stdoutLines.join("\n"))
+      if (identity) announce(identity.sessionId)
+      if (!identity || settled) return
+      void succeed(identity, stdoutBytes > INITIAL_CONTENT_LIMIT ? undefined : stdoutLines.join("\n"))
     })
 
     void discovery.then((match) => {
@@ -494,6 +506,7 @@ async function sendLegacy(
   sessionId: string,
   req: SendRequest & { cwd: string },
 ): Promise<SendOutcome> {
+  const connections = await processConnections(sessionId, () => configuredMcpServers(codexAppServer, req.cwd))
   const imagePaths = await writeTempImageFiles(req.images)
   const args = legacyArgs(req, imagePaths)
 
@@ -505,12 +518,13 @@ async function sendLegacy(
     ...args.modelArgs,
     ...args.effortArgs,
     ...args.turnArgs,
+    ...connections.args,
     sessionId,
     ...args.promptArgs,
   ])
   const child = spawn(cli.command, cli.args, {
     cwd: req.cwd,
-    env: cogpitAgentEnv(process.env, sessionId),
+    env: { ...cogpitAgentEnv(process.env, sessionId), ...connections.env },
     stdio: ["ignore", "pipe", "pipe"],
     ...cli.spawnOptions,
   })
@@ -877,7 +891,7 @@ export const codexRuntime: AgentRuntime = {
       watchTurn(identity.sessionId, started.turnId, started.turnModel)
       let initialContent: string | undefined
       try {
-        initialContent = await readFile(identity.filePath, "utf-8")
+        initialContent = await readInitialContent(identity.filePath)
       } catch {
         // The rollout can be materialized just after turn/start is accepted.
       }

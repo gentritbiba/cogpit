@@ -103,6 +103,12 @@ async function requireInside(top: string, path: string): Promise<boolean> {
   return realPath === realTop
 }
 
+/** Refuse `path` unless it is a folder the caller may start in: with `top`, only inside it. */
+export async function requireOpenFolder(path: string, top: string | null): Promise<void> {
+  await requireFolder(path, "open")
+  if (top !== null) await requireInside(top, path)
+}
+
 /**
  * One folder's visible subfolders, up to FOLDER_LISTING_LIMIT of them. With
  * `top`, the caller may go no higher than it.

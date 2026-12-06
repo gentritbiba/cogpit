@@ -9,6 +9,7 @@ export const SessionBrowser = memo(function SessionBrowser({
   onOpenQuoteSource,
   onNewSession,
   onNewFolder,
+  onNewInStartFolder,
   defaultAgentKind,
   creatingSession,
   isMobile,
@@ -35,6 +36,7 @@ export const SessionBrowser = memo(function SessionBrowser({
         onDeleteSession={onDeleteSession}
         onNewSession={onNewSession}
         onNewFolder={onNewFolder}
+        onNewInStartFolder={onNewInStartFolder}
         defaultAgentKind={defaultAgentKind}
         creatingSession={creatingSession}
         pendingSession={pendingSession}

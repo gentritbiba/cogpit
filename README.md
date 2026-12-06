@@ -166,6 +166,7 @@ React, TypeScript, Vite, Electron, Tailwind CSS, Express, and a Rust core (axum)
 - [Using Cogpit](docs/usage.md): session controls, history, file changes, goals, and notifications.
 - [Browser panel](docs/browser.md): shared browsing, persistent logins, and setup.
 - [Library](docs/library.md): the media, links, files and views agents share, and the copies Cogpit keeps.
+- [Connections](docs/connections.md): let agents use your Gmail, ClickUp, Slack and other accounts.
 - [Self-hosting](docs/self-hosting.md): headless servers, HTTPS, and authentication.
 - [Usage data](docs/telemetry.md): what Cogpit sends, where it goes, and how to turn it off.
 - [Integrations and plugins](docs/plugins.md): GitHub, ClickUp, Vercel, Cloudflare, and custom panels.

@@ -3,11 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { codexSessionConfig } from "../../agents/codexSessionConfig"
+import { processConnections, threadConnections } from "../../agents/codexConnections"
+import { codexSessionConfig, configuredMcpServers } from "../../agents/codexSessionConfig"
 import { MEDIA_CONTEXT_APPEND } from "../../agents/replyContext"
 import { BROWSER_CONTEXT_APPEND } from "../../browser/agentContext"
 import { binDir, shimPath } from "../../browser/paths"
 import { resetServerPortForTest, setServerPort } from "../../lib/portFile"
+
+const edition = vi.hoisted(() => ({ connectionsForAgent: vi.fn((..._args: unknown[]): unknown => null) }))
+vi.mock("../../connections/launches", async (importOriginal) => ({ ...await importOriginal<typeof import("../../connections/launches")>(), ...edition }))
 
 let root: string
 beforeEach(() => {
@@ -90,5 +94,75 @@ describe("Codex session configuration", () => {
     installShim()
     client.call.mockRejectedValue(new Error("config unavailable"))
     await expect(codexSessionConfig(client, root)).rejects.toThrow("config unavailable")
+  })
+})
+
+describe("Codex connections", () => {
+  const given = {
+    servers: [{ name: "clickup", url: "http://127.0.0.1:1/clickup" }],
+    bearer: "launch",
+    hostAccounts: true,
+    hostServers: true,
+    revision: "one",
+    bind: () => {},
+  }
+
+  it("adds each server with its own headers and time for a person to answer", () => {
+    expect(threadConnections(given, ["figma"])).toEqual({
+      "mcp_servers.clickup.url": "http://127.0.0.1:1/clickup",
+      "mcp_servers.clickup.http_headers": { Authorization: "Bearer launch" },
+      "mcp_servers.clickup.tool_timeout_sec": 900,
+    })
+  })
+
+  it("switches the host's accounts and servers off when the session may not have them", () => {
+    expect(threadConnections({ ...given, servers: [], hostAccounts: false, hostServers: false }, ["figma", "node_repl"])).toEqual({
+      "features.apps": false,
+      "mcp_servers.figma.enabled": false,
+      "mcp_servers.node_repl.enabled": false,
+    })
+  })
+
+  it("stands in for a host server of the same name rather than merging into it", () => {
+    expect(threadConnections(given, ["clickup", "clickup-cogpit", "figma"])).toEqual({
+      "mcp_servers.clickup.enabled": false,
+      "mcp_servers.clickup-cogpit-cogpit.url": "http://127.0.0.1:1/clickup",
+      "mcp_servers.clickup-cogpit-cogpit.http_headers": { Authorization: "Bearer launch" },
+      "mcp_servers.clickup-cogpit-cogpit.tool_timeout_sec": 900,
+    })
+  })
+
+  it("keeps the bearer off the command line of a process, and the limits on it", async () => {
+    const bind = vi.fn()
+    edition.connectionsForAgent.mockReturnValue({ ...given, bind, hostAccounts: false, hostServers: false })
+    const { args, env, bind: named } = await processConnections(null, async () => ["figma"])
+    expect(args).toEqual([
+      "-c", "features.apps=false",
+      "-c", "mcp_servers.figma.enabled=false",
+      "-c", "mcp_servers.clickup.url=\"http://127.0.0.1:1/clickup\"",
+      "-c", "mcp_servers.clickup.bearer_token_env_var=\"COGPIT_CONNECTIONS_BEARER\"",
+      "-c", "mcp_servers.clickup.tool_timeout_sec=900",
+    ])
+    expect(args.join(" ")).not.toContain("launch")
+    expect(env).toEqual({ COGPIT_CONNECTIONS_BEARER: "launch" })
+    named("thread")
+    expect(bind).toHaveBeenCalledWith("thread")
+  })
+
+  it("does not start a process it cannot hold to its servers", async () => {
+    edition.connectionsForAgent.mockReturnValue({ ...given, hostServers: false })
+    await expect(processConnections("thread", async () => { throw new Error("app-server unavailable") })).rejects.toThrow("cannot be held to the ones it may use")
+    edition.connectionsForAgent.mockReturnValue(null)
+    expect(await processConnections("thread", async () => { throw new Error("app-server unavailable") })).toMatchObject({ args: [], env: {} })
+  })
+
+  it("lists the host's servers by name", async () => {
+    expect(await configuredMcpServers({ call: vi.fn().mockResolvedValue({ config: { mcp_servers: { a: {}, b: {} } } }) }, root)).toEqual(["a", "b"])
+    expect(await configuredMcpServers({ call: vi.fn().mockResolvedValue({ config: {} }) }, root)).toEqual([])
+  })
+
+  it("reads the host's servers from the effective configuration", async () => {
+    const client = { call: vi.fn().mockResolvedValue({ config: { mcp_servers: { clickup: {} } } }) }
+    expect(await codexSessionConfig(client, root, "thread", given)).toMatchObject({ "mcp_servers.clickup.enabled": false, "mcp_servers.clickup-cogpit.url": "http://127.0.0.1:1/clickup" })
   })
 })

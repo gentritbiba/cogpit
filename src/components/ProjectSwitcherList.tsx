@@ -18,8 +18,8 @@ import { FolderBrowser } from "@/components/FolderBrowser"
 import { ProjectFavicon } from "@/components/ProjectFavicon"
 import { useFolderHostName } from "@/hooks/useFolderHostName"
 import { fetchFolderListing, isHomeRelativePath, isTypedFolderPath } from "@/lib/folders"
-import { parseWorktreePath, shortPath } from "@/lib/format"
-import { nestWorktreeProjects } from "@/lib/projectWorktrees"
+import { parseWorktreePath, projectName, shortPath } from "@/lib/format"
+import { mergeProjectsByFolder, nestWorktreeProjects } from "@/lib/projectWorktrees"
 import { useProjects } from "@/lib/projectsStore"
 import { useProjectNames } from "@/hooks/useProjectNames"
 import type { AgentKind } from "@/lib/agents"
@@ -81,7 +81,7 @@ export function ProjectSwitcherList({
   const hostName = useFolderHostName()
 
   const filtered = useMemo(() => {
-    const repositories = nestWorktreeProjects(projects)
+    const repositories = mergeProjectsByFolder(nestWorktreeProjects(projects))
     if (!filter) return repositories
     const q = filter.toLowerCase()
     return repositories.filter(
@@ -216,9 +216,9 @@ export function ProjectSwitcherList({
                   className="size-4"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">{customName || path}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {customName && <span className="mr-1.5">{path}</span>}
+                  <div className="truncate text-sm font-medium">{customName || projectName(project.path)}</div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    <span className="mr-1.5">{path}</span>
                     {project.sessionCount} session{project.sessionCount !== 1 ? "s" : ""}
                     {project.lastModified && (
                       <> &middot; {new Date(project.lastModified).toLocaleDateString()}</>

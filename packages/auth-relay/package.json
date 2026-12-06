@@ -1,0 +1,12 @@
+{
+  "name": "@cogpit/auth-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker that signs Cogpit in to Google with Cogpit's own Google app, whose client secret only it holds.",
+  "scripts": {
+    "typecheck": "tsc --noEmit --pretty false -p tsconfig.json",
+    "dev": "bunx wrangler@4 dev",
+    "deploy": "bunx wrangler@4 deploy"
+  }
+}

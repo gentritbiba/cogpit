@@ -133,6 +133,11 @@ export function mayActHostWide(req: IncomingMessage): boolean {
   return principal !== null && auth.administers(principal)
 }
 
+/** The folder the caller's work starts in until they choose another; null leaves the choice to them. */
+export async function startFolderFor(req: IncomingMessage): Promise<string | null> {
+  return await editionModule().startFolder?.(req) ?? null
+}
+
 /**
  * A predicate for lists that mix session items with host-wide ones no session
  * owns (a notification about the host): a session item is shown to whoever
@@ -296,7 +301,7 @@ export async function sendTurn(
   context: SendContext,
 ): Promise<SendOutcome> {
   const outcome = await editionModule().turns.send(req, runtime, sessionId, request, context)
-  recordMessageSent(req, runtime, sessionId, request, outcome, context.route)
+  recordMessageSent(req, runtime, sessionId, request, outcome, context.route, context.client)
   return outcome
 }
 

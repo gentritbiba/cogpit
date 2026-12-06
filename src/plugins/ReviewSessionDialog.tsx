@@ -3,9 +3,11 @@ import type { ReviewStartRequest } from "@cogpit/plugin-contracts"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { WorktreeStartupStatus } from "@/components/WorktreeStartupStatus"
+import { useOfferedAgents } from "@/components/ChatInput/settings/modelOptions"
 import { useModelOptions } from "@/hooks/useModelOptions"
 import { authFetch } from "@/lib/auth"
-import { AGENT_KINDS, DEFAULT_AGENT_KIND, descriptorFor, type AgentKind } from "@/lib/agents"
+import { AGENT_KINDS, descriptorFor, type AgentKind } from "@/lib/agents"
+import { setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
 import type { ReviewSessionInput } from "./runtimeClient"
 
 const INPUT = "w-full rounded border bg-background px-2 py-1 text-sm"
@@ -27,7 +29,9 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
 }) {
   const id = useId()
   const guide = request.purpose === "guide"
-  const [agent, setAgent] = useState<AgentKind>(WORKTREE_AGENTS.includes(DEFAULT_AGENT_KIND) ? DEFAULT_AGENT_KIND : WORKTREE_AGENTS[0]!)
+  const [chosenAgent, setAgent] = useState<AgentKind | null>(null)
+  const ready = setUpAgents(useAgentAvailability()).filter((kind) => WORKTREE_AGENTS.includes(kind))
+  const agent = chosenAgent ?? [...ready, ...WORKTREE_AGENTS][0]!
   const [instanceId, setInstanceId] = useState("default")
   const [model, setModel] = useState("")
   const [instruction, setInstruction] = useState("")
@@ -36,6 +40,7 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
   const [error, setError] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
   const models = useModelOptions(agent, instanceId)
+  const offeredAgents = useOfferedAgents(agent, instances)
   useEffect(() => {
     void authFetch("/api/provider-instances").then((response) => response.ok ? response.json() : { instances: [] }).then((body: { instances?: typeof instances }) => setInstances(body.instances ?? []), () => {})
   }, [])
@@ -65,7 +70,7 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
         <div className="grid grid-cols-2 gap-2">
           <label className="flex flex-col gap-1">Provider
             <select className={INPUT} value={agent} disabled={starting} onChange={(event) => { setAgent(event.target.value as AgentKind); setInstanceId("default"); setModel("") }}>
-              {WORKTREE_AGENTS.map((kind) => <option key={kind} value={kind}>{descriptorFor(kind).displayName}</option>)}
+              {offeredAgents.filter((kind) => WORKTREE_AGENTS.includes(kind)).map((kind) => <option key={kind} value={kind}>{descriptorFor(kind).displayName}</option>)}
             </select>
           </label>
           <label className="flex flex-col gap-1">Account
