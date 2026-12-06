@@ -159,7 +159,7 @@ describe("LoginScreen", () => {
     fireEvent.change(await screen.findByPlaceholderText("Username"), { target: { value: "alice" } })
     fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "correct horse battery staple" } })
     fireEvent.click(screen.getByRole("checkbox", { name: "Remember me on this device" }))
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
 
     await waitFor(() => expect(verifyCall(fetchSpy)).toBeTruthy())
     expect(JSON.parse(String(verifyCall(fetchSpy)[1]?.body))).toMatchObject({ remember: true })
