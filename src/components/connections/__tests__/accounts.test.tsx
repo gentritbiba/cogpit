@@ -216,6 +216,26 @@ describe("signing in", () => {
     expect(screen.getByText("Waiting for you to finish signing in…")).toBeInTheDocument()
   })
 
+  it("tells people to keep their AI provider from training on Google data, for a sign-in with Cogpit's own app only", async () => {
+    allowSignIn({ opener: window }, "return")
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    expect(await screen.findByText(/isn't used to train their models/)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Cancel signing in to ClickUp" }))
+
+    allowSignIn({ opener: window }, null)
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+    expect(screen.queryByText(/isn't used to train their models/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Cancel signing in to ClickUp" }))
+
+    // A server from before the sign-in service says nothing of how a sign-in comes back.
+    server.on("POST", "/api/connections/clickup/sign-in", () => json({ url: SIGN_IN_URL, expiresAt: 0, attempt: "attempt-1" }))
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+    expect(screen.queryByText(/isn't used to train their models/)).not.toBeInTheDocument()
+  })
+
   it("cancels a sign-in whose browser did not come back to this computer, and starts another with a code", async () => {
     allowSignIn({ opener: window }, "return")
     server.on("POST", "/api/connections/clickup/cancel-sign-in", () => json(STILL_OPEN))

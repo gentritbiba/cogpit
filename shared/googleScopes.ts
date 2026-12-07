@@ -8,15 +8,19 @@ export const GOOGLE_API = "https://www.googleapis.com/auth/"
 
 const FILES = ["drive.readonly", "drive.file"]
 
-/** By service, as Google names them after `GOOGLE_API`. */
+/**
+ * By service, as Google names them after `GOOGLE_API`: the narrowest set each
+ * service's tools work with. A connection held to read-only tools still asks
+ * for these; Cogpit, not the scope, keeps its agents to reading.
+ */
 export const GOOGLE_SERVICE_SCOPES = {
-  gmail: ["gmail.readonly", "gmail.compose", "gmail.modify"],
-  calendar: ["calendar.calendarlist.readonly", "calendar.events.freebusy", "calendar.events.readonly", "calendar.events"],
+  gmail: ["gmail.modify"],
+  calendar: ["calendar.calendarlist.readonly", "calendar.events.freebusy", "calendar.events"],
   drive: FILES,
-  docs: [...FILES, "documents.readonly", "documents"],
-  sheets: [...FILES, "spreadsheets.readonly", "spreadsheets"],
-  slides: [...FILES, "presentations.readonly", "presentations"],
-  tasks: ["tasks.readonly", "tasks"],
+  docs: [...FILES, "documents"],
+  sheets: [...FILES, "spreadsheets"],
+  slides: [...FILES, "presentations"],
+  tasks: ["tasks"],
   contacts: ["directory.readonly", "userinfo.profile", "contacts.readonly"],
   analytics: ["analytics.readonly"],
   searchConsole: ["webmasters.readonly"],
@@ -25,9 +29,15 @@ export const GOOGLE_SERVICE_SCOPES = {
 /** Who signed in, which every Google sign-in asks for, and the names Google gives them back under. */
 export const GOOGLE_IDENTITY_SCOPES = ["openid", "email", "profile", `${GOOGLE_API}userinfo.email`, `${GOOGLE_API}userinfo.profile`]
 
+/**
+ * Asked for beside the ones above until Cogpit 3.13: the sign-in service still
+ * signs those versions in, and renews the sign-ins they made.
+ */
+const RETIRED_SCOPES = ["gmail.readonly", "gmail.compose", "calendar.events.readonly", "documents.readonly", "spreadsheets.readonly", "presentations.readonly", "tasks.readonly"]
+
 /** Every scope a Google sign-in of Cogpit's may ask for or be given. */
 export const GOOGLE_SCOPES: ReadonlySet<string> = new Set([
-  ...Object.values(GOOGLE_SERVICE_SCOPES).flat().map((scope) => GOOGLE_API + scope),
+  ...[...Object.values(GOOGLE_SERVICE_SCOPES).flat(), ...RETIRED_SCOPES].map((scope) => GOOGLE_API + scope),
   ...GOOGLE_IDENTITY_SCOPES,
 ])
 

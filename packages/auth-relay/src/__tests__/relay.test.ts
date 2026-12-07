@@ -393,6 +393,14 @@ describe("Cogpit's sign-in service", () => {
     expect([unreachable.status, await unreachable.json()]).toEqual([502, { error: "temporarily_unavailable" }])
   })
 
+  it("still signs in and renews what Cogpit 3.13 and older asked for, read-only scopes included", async () => {
+    const older = ["gmail.readonly", "gmail.compose", "gmail.modify", "calendar.events.readonly", "calendar.events", "documents.readonly", "tasks.readonly"].map((scope) => GOOGLE_API + scope).join(" ")
+    expect((await start(ID, `${older} openid email`)).status).toBe(204)
+    google.mockResolvedValueOnce(Response.json({ ...TOKENS, scope: older }))
+    const renewed = await post("/google/token", { refresh_token: "1//refresh" })
+    expect([renewed.status, (await renewed.json() as { scope: string }).scope]).toEqual([200, older])
+  })
+
   it("answers servers only, with exactly the fields it needs", async () => {
     expect((await post("/google/token", { refresh_token: "1//r" }, { origin: "https://evil.example" })).status).toBe(403)
     expect((await post("/google/token", { refresh_token: "1//r" }, { "content-type": "text/plain" })).status).toBe(415)

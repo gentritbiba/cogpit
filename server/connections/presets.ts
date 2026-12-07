@@ -176,3 +176,9 @@ export function presetById(id: string | null): ConnectorPreset | null {
 export function identifyFor(presetId: string | null): { service: string; tool: string; args: Record<string, unknown> } | null {
   return (presetId !== null && IDENTIFY[presetId]) || null
 }
+
+/** What a preset asks of an account for `chosen` of its services. */
+export function presetScopes(preset: ConnectorPreset, chosen: readonly Pick<PresetService, "scopes">[]): string[] {
+  const own = preset.auth.type === "oauth" ? preset.auth.scopes : []
+  return [...new Set([...own, ...chosen.flatMap(({ scopes }) => scopes)])]
+}

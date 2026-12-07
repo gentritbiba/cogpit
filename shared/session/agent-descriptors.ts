@@ -452,6 +452,11 @@ export interface AgentDescriptor {
   readonly kind: AgentKind
   /** Human-facing product name. */
   readonly displayName: string
+  /**
+   * Where a person turns off model training on their chats in the account this
+   * agent signs in with, said as a step for them to take; null when none is known.
+   */
+  readonly modelTraining: string | null
   /** Executable name, as invoked on PATH. */
   readonly binName: string
   readonly dirName: AgentDirNameCodec
@@ -617,6 +622,7 @@ function claudeTranscriptRoot(relativePath: string): TranscriptRoot | null {
 const claude: AgentDescriptor = {
   kind: "claude",
   displayName: "Claude Code",
+  modelTraining: "in Claude, Settings → Privacy → Help improve Claude off",
   binName: "claude",
   dirName: {
     lossy: true,
@@ -831,6 +837,7 @@ const CODEX_SERVICE_TIER: AgentServiceTier = {
 const codex: AgentDescriptor = {
   kind: "codex",
   displayName: "Codex",
+  modelTraining: "in ChatGPT, Settings → Data controls → Improve the model for everyone off",
   binName: "codex",
   dirName: base64DirNameCodec(CODEX_DIR_PREFIX),
   projectWorktreeDir: null,
@@ -998,6 +1005,7 @@ function copilotSessionId(fileName: string): string | null {
 const copilot: AgentDescriptor = {
   kind: "copilot",
   displayName: "GitHub Copilot CLI",
+  modelTraining: null,
   binName: "copilot",
   dirName: base64DirNameCodec(COPILOT_DIR_PREFIX),
   projectWorktreeDir: null,
