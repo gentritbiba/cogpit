@@ -58,6 +58,8 @@ const targets: AuditTarget[] = [
       ["tar:1251319", "high"],
       ["tar:1251320", "high"],
       ["tar:1251643", "high"],
+      ["tar:1251785", "high"],
+      ["tar:1251786", "high"],
     ]),
   },
   {

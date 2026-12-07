@@ -3,8 +3,10 @@ import { raiseHostPrompt, type HostPromptAnswer } from "../agents/hostPrompts"
 import { projectElicitationSchema } from "../lib/elicitationSchema"
 import type { MissionControlElicitationField } from "../../shared/contracts/agentPrompts"
 import type { Connector } from "../../shared/contracts/connections"
+import { googleTrainingNotice } from "../../shared/googleTrainingNotice"
 import { audienceSentence, type SessionAudience } from "./audience"
 import { connectionsDirectory, type ConnectionPerson } from "./directory"
+import { signsInThroughService } from "./service"
 import type { UpstreamAnswer, UpstreamInput } from "./vault/types"
 
 /** The cards a tool call raises in its session. Only the person it is for may answer one. */
@@ -28,14 +30,16 @@ function onlyFor(person: ConnectionPerson): { allows(req: IncomingMessage): bool
 
 /** Stays up until `signal` aborts it, which a finished sign-in does, or the person says not now. `url` is the card's link. */
 export function askToConnect({ sessionId, person, connector, signal }: Card, expired: boolean, url: string): Promise<HostPromptAnswer> {
+  const ask = expired
+    ? `Your ${connector.name} sign-in has ended. Sign in again and the agent goes on by itself.`
+    : `Connect your ${connector.name} account and the agent goes on by itself.`
   return raiseHostPrompt({
     sessionId,
     serverName: connector.slug,
     displayName: connector.name,
     title: connector.name,
-    message: expired
-      ? `Your ${connector.name} sign-in has ended. Sign in again and the agent goes on by itself.`
-      : `Connect your ${connector.name} account and the agent goes on by itself.`,
+    // Before the link, which can take the person straight to Google's page.
+    message: signsInThroughService(connector) ? `${ask} ${googleTrainingNotice()}` : ask,
     mode: "url",
     url,
     staysOpen: true,

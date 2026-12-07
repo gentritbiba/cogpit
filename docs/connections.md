@@ -96,6 +96,18 @@ is: a program other than Cogpit could ask people for access under Cogpit's
 name through a link of its own. Google's page always lists what is asked for,
 and the service asks for nothing beyond what Cogpit's connections use.
 
+What an agent reads from your Google account goes to your AI provider as part
+of the chat. Google's rules for Cogpit's app forbid that data being used to
+train AI models, so while a sign-in through the service is under way, Cogpit
+reminds you to turn model training off with your provider: in Claude, Settings
+→ Privacy → Help improve Claude; in ChatGPT, Settings → Data controls → Improve
+the model for everyone.
+
+Cogpit's app asks Google for the narrowest scope each service's tools work
+with, such as `gmail.modify` for Gmail rather than separate read and write
+scopes. A connection held to read-only tools keeps its agents to reading
+through Cogpit, not through the scope.
+
 Each sign-in keeps the way it was made: one made through the service is renewed
 there, one made with your own app at Google. If Google shows checkboxes when
 you sign in, tick all of them: a service you left unticked refuses the sign-in,

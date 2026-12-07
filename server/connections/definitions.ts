@@ -11,7 +11,7 @@ import type {
 } from "../../shared/contracts/connections"
 import { invalidRequest } from "../lib/routeRequests"
 import { connectionsDirectory } from "./directory"
-import { presetById } from "./presets"
+import { presetById, presetScopes } from "./presets"
 import { listApps } from "./service"
 
 /**
@@ -106,11 +106,7 @@ export function presetServices(preset: ConnectorPreset, value: unknown): { servi
     ? preset.services.filter(({ slug }) => value.includes(slug))
     : preset.services.filter((service) => service.default)
   if (chosen.length === 0) throw invalidRequest("Choose at least one service")
-  const own = preset.auth.type === "oauth" ? preset.auth.scopes : []
-  return {
-    services: chosen.map(({ slug, label, url }) => ({ slug, label, url })),
-    scopes: [...new Set([...own, ...chosen.flatMap(({ scopes }) => scopes)])],
-  }
+  return { services: chosen.map(({ slug, label, url }) => ({ slug, label, url })), scopes: presetScopes(preset, chosen) }
 }
 
 function readKind(value: unknown): Connector["kind"] {

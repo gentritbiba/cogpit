@@ -6,6 +6,7 @@ import { FieldError } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/Spinner"
 import { cn } from "@/lib/utils"
+import { googleTrainingNotice } from "../../../shared/googleTrainingNotice"
 import { saveKey } from "./api"
 import { KeyDialog } from "./KeyDialog"
 import { cancelSignIn, sendSignInCode, switchToCode, usePendingCode, type PendingSignIn } from "./signIn"
@@ -62,8 +63,14 @@ function WaitingForSignIn({ pending, className }: { pending: PendingSignIn; clas
     <div className={cn("flex flex-col gap-2", className)}>
       <WaitingLine pending={pending} />
       {code !== null && <CodeEntry pending={pending} wrong={code === "wrong"} />}
+      {/* Only the sign-in service signs in with Cogpit's own Google app, whose users Google's Limited Use rules cover. */}
+      {pending.handoff !== null && <TrainingNotice />}
     </div>
   )
+}
+
+function TrainingNotice() {
+  return <p className="text-xs text-muted-foreground">{googleTrainingNotice()}</p>
 }
 
 /** The code Google's page shows once a sign-in through the sign-in service reached it from another computer than this Cogpit's. */

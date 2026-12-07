@@ -16,7 +16,8 @@ import type {
   SignInServiceSetting,
   SignInStart,
 } from "../../../shared/contracts/connections"
-import { GOOGLE_SCOPES } from "../../../shared/googleScopes"
+import { GOOGLE_SCOPES, GOOGLE_SERVICE_SCOPES } from "../../../shared/googleScopes"
+import { googleTrainingNotice } from "../../../shared/googleTrainingNotice"
 import { AGENT_KINDS } from "../../../shared/session/agent-descriptors"
 import { __resetHostPromptsForTest, listHostPrompts } from "../../agents/hostPrompts"
 import type { AgentRuntime, StartedSession } from "../../agents/runtimeTypes"
@@ -27,7 +28,7 @@ import { PERSONAL_CONNECTIONS } from "../../connections/personalDirectory"
 import { __useVaultForTest, currentVault } from "../../connections/service"
 import { PRESETS } from "../../connections/presets"
 import { __resetStartLinksForTest, claimWait, stalledReturns, startLinkFor } from "../../connections/signIns"
-import { closeConnectionStore, connectorById, flushConnectionStore, initConnectionStore, listConnectors } from "../../connections/store"
+import { changeConnector, closeConnectionStore, connectorById, flushConnectionStore, initConnectionStore, listConnectors } from "../../connections/store"
 import { retryAfterMs } from "../../connections/vault/signInService"
 import { PERSONAL_EDITION } from "../../edition"
 import { catchAsyncErrors } from "../../http"
@@ -50,7 +51,7 @@ const OTHER_SESSION = "00000000-0000-4000-8000-000000000003"
 const SERVICE = "https://auth.cogpit.dev"
 const SERVICE_CLIENT = "service-client.apps.googleusercontent.com"
 const SERVICE_SECRET = "the-service-secret"
-const GMAIL_SCOPES = ["gmail.readonly", "gmail.compose", "gmail.modify"].map((scope) => `https://www.googleapis.com/auth/${scope}`)
+const GMAIL_SCOPES = GOOGLE_SERVICE_SCOPES.gmail.map((scope) => `https://www.googleapis.com/auth/${scope}`)
 
 vi.mock("../../agents/runtimes", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../agents/runtimes")>(),
@@ -416,6 +417,14 @@ describe("asking the sign-in service again", () => {
 })
 
 describe("Google through Cogpit's sign-in service", () => {
+  it("asks for what Gmail asks today, for a connection saved while it asked for more", async () => {
+    const added = await addGoogle()
+    const older = ["gmail.readonly", "gmail.compose", "gmail.modify"].map((scope) => `https://www.googleapis.com/auth/${scope}`)
+    await changeConnector(added.id, (connector) => ({ ...connector, auth: { type: "oauth", appId: null, scopes: older } }))
+    const { body: started } = await call<SignInStart>("POST", `/api/connections/${added.id}/sign-in`, {})
+    expect(signIns.stored(started.attempt!)).toMatchObject({ scope: `${GMAIL_SCOPES.join(" ")} openid email` })
+  })
+
   it("signs in with no app of the owner's, keeps the login it claims, and renews it through the service", async () => {
     const overview = (await call<AdminConnectionsResponse>("GET", "/api/connections/admin")).body
     expect(overview.signInService).toEqual({ url: SERVICE, defaultUrl: SERVICE })
@@ -473,7 +482,7 @@ describe("Google through Cogpit's sign-in service", () => {
       gmailAccepts = false
       return google.approve(url)
     }, "Gmail did not accept this sign-in. If Google showed checkboxes, tick all of them, then connect again."],
-    ["boxes are left unticked", (url) => google.approve(url, ["openid", "email", GMAIL_SCOPES[0]!]), "Google was not given access to Gmail. Connect again and tick every box."],
+    ["boxes are left unticked", (url) => google.approve(url, ["openid", "email"]), "Google was not given access to Gmail. Connect again and tick every box."],
     ["the person cancels", (url) => {
       const asked = new URL(url).searchParams
       return `${asked.get("redirect_uri")}?${new URLSearchParams({ state: asked.get("state")!, error: "access_denied" })}`
@@ -847,6 +856,8 @@ describe("Google through Cogpit's sign-in service", () => {
     const connections = await startTurn()
     const calling = callGmail(connections)
     const card = await eventually(async () => listHostPrompts(syntheticRequest(), SESSION), (cards) => cards.length > 0)
+    // Before its link, which goes straight to Google's page: Google forbids its data training the AI provider's models.
+    expect(card[0]!.message).toContain(googleTrainingNotice())
     const followed = await fetch(`${base}${card[0]!.url!}`, { redirect: "manual" })
     expect(followed.status).toBe(302)
     expect(await signInThrough(followed.headers.get("location")!)).toMatchObject({ status: 200, text: expect.stringContaining("Gmail did not accept this sign-in") })
