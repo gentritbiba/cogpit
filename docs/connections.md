@@ -111,7 +111,12 @@ through Cogpit, not through the scope.
 Each sign-in keeps the way it was made: one made through the service is renewed
 there, one made with your own app at Google. If Google shows checkboxes when
 you sign in, tick all of them: a service you left unticked refuses the sign-in,
-and Cogpit says which one.
+and Cogpit says which one, with Google's own reason when it gives one.
+
+A work account's Google Workspace admin can keep a service such as Gmail to apps
+they trust. Google then lets you sign in, but the service refuses the login.
+The admin trusts the app under Security → API controls → Manage third-party app
+access in Google Admin, by its client ID.
 
 **Disconnect** on a sign-in made through the service removes it from this
 Cogpit only. Every Cogpit that uses the service shares its Google app, so

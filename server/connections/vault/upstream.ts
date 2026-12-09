@@ -15,7 +15,7 @@ import {
   type Fetch,
 } from "./http"
 import { challengeParameter } from "./oauth"
-import { messageWithoutSecrets, withoutSecrets } from "./redact"
+import { messageWithoutSecrets, MIN_SECRET_LENGTH, withoutSecrets } from "./redact"
 import { createSseParser } from "./sse"
 import { upstreamTool } from "./toolLists"
 import { VaultError, type CallOptions, type UpstreamAnswer, type UpstreamInput, type UpstreamResult, type UpstreamTool } from "./types"
@@ -40,8 +40,22 @@ export interface Login {
   current(): Promise<LoginHeader | null>
   /** The service refused `refused`: another header worth one retry, or null. Throws when the login is over. */
   renew(refused: LoginHeader | null): Promise<LoginHeader | null>
-  /** The service refuses this login for good. Resolves what to tell the person. */
-  end(): Promise<VaultError>
+  /** The service refuses this login for good, `said` being its own reason when it gave one. Resolves what to tell the person. */
+  end(said?: ServiceRefusal | null): Promise<VaultError>
+  /**
+   * Set for a login being tried, whose end() shows the service's reason: every
+   * secret behind it, none of which that reason may carry. Without it, no
+   * refusal is read for a reason.
+   */
+  readonly refusalSecrets?: readonly string[]
+  /** Told the moment the service refuses, before its reason is read, which a deadline may cut short. */
+  refusing?(): void
+}
+
+/** Why a service refused a login: its own sentence and the codes it gave, both cleaned for showing. */
+export interface ServiceRefusal {
+  said: string | null
+  codes: string[]
 }
 
 export interface UpstreamTarget {
@@ -81,6 +95,11 @@ const MAX_TOOLS = 2_000
 const MAX_INPUT_ROUNDS = 3
 const MAX_FORMS = 10
 const MAX_ERROR_TEXT = 4_000
+/** A refusal's reason is read no further, nor longer, than this. */
+const MAX_REFUSAL_BYTES = 16_384
+const REFUSAL_READ_MS = 2_000
+const MAX_REFUSAL_TEXT = 240
+const MAX_REFUSAL_CODES = 3
 
 const CLIENT_INFO = { name: "Cogpit", version: "1.0.0" }
 const OFFERED_VERSION = "2025-11-25"
@@ -178,6 +197,19 @@ function toResult(result: Record<string, unknown>): UpstreamResult {
 function toErrorResult(name: string, error: RpcError): UpstreamResult {
   const text = error.message.slice(0, MAX_ERROR_TEXT) || `${name} could not run this tool.`
   return { content: [{ type: "text", text }], isError: true }
+}
+
+/**
+ * A service's own sentence as one plain line a person can read: no control or
+ * direction characters to hide where it ends, no quotes to close the ones it
+ * is shown in, cut short. Null when nothing readable is left.
+ */
+function shownText(text: string, secrets: readonly string[]): string | null {
+  const plain = text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/["\u201c\u201d]/g, "'").replace(/\s+/g, " ").trim()
+  // Taken out again after cleaning, which could have made one out of something else, and before cutting it short.
+  const safe = String(withoutSecrets(plain, secrets))
+  if (safe === "") return null
+  return safe.length > MAX_REFUSAL_TEXT ? `${safe.slice(0, MAX_REFUSAL_TEXT - 1)}…` : safe
 }
 
 /** Why Google answers 403, from the reason it gives in its error details. */
@@ -289,6 +321,11 @@ export function createUpstream(options: { fetch: Fetch; now: () => number; limit
     if (header) sent.add(header.secret)
     const response = await sendOnce(outgoing, header, scope.signal)
     if (response.status !== 401) return response
+    const { refusalSecrets } = target.login
+    if (refusalSecrets) {
+      target.login.refusing?.()
+      throw await target.login.end(await refusalOf(response, [...sent, ...refusalSecrets], scope.signal))
+    }
     discard(response)
     const renewed = await scope.race(target.login.renew(header))
     if (renewed) {
@@ -298,6 +335,35 @@ export function createUpstream(options: { fetch: Fetch; now: () => number; limit
       discard(retried)
     }
     throw await target.login.end()
+  }
+
+  /**
+   * Why a service refused a login, from the JSON it answered with, such as the
+   * reason Google gives when a work account's admin keeps Gmail to trusted
+   * apps, with none of `secrets` in it. Read for a moment at most, and never
+   * able to undo the refusal: anything that stops the read leaves it unsaid.
+   */
+  async function refusalOf(response: Response, secrets: readonly string[], signal: AbortSignal): Promise<ServiceRefusal | null> {
+    let body: unknown = null
+    try {
+      body = parseJson(await responseText(response, MAX_REFUSAL_BYTES, AbortSignal.any([signal, AbortSignal.timeout(REFUSAL_READ_MS)])))
+    } catch {
+      discard(response)
+      return null
+    }
+    // A secret too short to take out of text safely means nothing the service wrote is shown.
+    if (secrets.some(({ length }) => length < MIN_SECRET_LENGTH)) return null
+    const error = isRecord(body) && isRecord(body.error) ? body.error : null
+    if (!error) return null
+    const hidden = (text: string) => String(withoutSecrets(text, secrets))
+    const said = typeof error.message === "string" ? shownText(hidden(error.message), secrets) : null
+    const details = Array.isArray(error.details) ? error.details : []
+    const codes = [...new Set([error.status, ...details.map((detail) => (isRecord(detail) ? detail.reason : undefined))]
+      .filter((code): code is string => typeof code === "string")
+      .map(hidden)
+      .filter((code) => /^[A-Z][A-Z0-9_]{0,63}$/.test(code)))]
+      .slice(0, MAX_REFUSAL_CODES)
+    return said === null && codes.length === 0 ? null : { said, codes }
   }
 
   /** The JSON-RPC messages of a successful response, as they come, without the login should the service repeat it. */

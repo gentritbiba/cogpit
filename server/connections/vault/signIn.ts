@@ -74,7 +74,7 @@ export interface SignIns {
   begin(request: SignInRequest): Promise<SignInTicket>
   pending(state: string): PendingSignIn | null
   /** The login the callback brought, not saved yet. Its account is null when the service has still to be asked. */
-  finish(params: CallbackParams): Promise<{ connector: VaultConnector; credential: Credential }>
+  finish(params: CallbackParams): Promise<{ connector: VaultConnector; credential: Credential; exchangedWith: string | null }>
   /** As finish, for a sign-in through a sign-in service, with `proof` that its person is here; or how it stands while it is not over. */
   claim(state: string, proof: string): Promise<{ status: "signed-in"; connector: VaultConnector; credential: Credential } | Waiting>
   /** What a pending sign-in would connect to is not wanted any more. */
@@ -260,8 +260,8 @@ export function createSignIns({ oauth, service, store, now }: { oauth: OAuth; se
     return new VaultError("UPSTREAM", `${name} signs in somewhere its sign-in app is not for. An admin needs to check it.`)
   }
 
-  /** The code for tokens. Every failure is the person's to start over from. */
-  async function exchange(attempt: Attempt, code: string): Promise<TokenAnswer> {
+  /** The code for tokens, and the app secret it was sent with. Every failure is the person's to start over from. */
+  async function exchange(attempt: Attempt, code: string): Promise<{ answer: TokenAnswer; secret: string | null }> {
     const { connector: { name, provider }, client: grantClient, server: { issuer } } = attempt
     // Before its secret is sent for the first time: whichever sign-in gets here first is the only one an app's goes to.
     if (grantClient.type === "app") {
@@ -276,7 +276,7 @@ export function createSignIns({ oauth, service, store, now }: { oauth: OAuth; se
       throw new VaultError("NO_APP", `The sign-in app for ${name} was changed or removed while you were signing in.`)
     }
     try {
-      return await oauth.exchange(name, { ...attempt, provider, client, code, configured: attempt.urls })
+      return { answer: await oauth.exchange(name, { ...attempt, provider, client, code, configured: attempt.urls }), secret: client.clientSecret }
     } catch (error) {
       if (error instanceof RequestError) throw requestProblem(`The sign-in of ${name}`, error)
       if (!(error instanceof OAuthError)) throw error
@@ -336,7 +336,7 @@ export function createSignIns({ oauth, service, store, now }: { oauth: OAuth; se
     return attempt
   }
 
-  async function finish(params: CallbackParams): Promise<{ connector: VaultConnector; credential: Credential }> {
+  async function finish(params: CallbackParams): Promise<{ connector: VaultConnector; credential: Credential; exchangedWith: string | null }> {
     const attempt = take(params.state)
     const { connector, server } = attempt
     const fromServer = params.iss === undefined ? !server.namesIssuer : params.iss === server.issuer
@@ -345,7 +345,9 @@ export function createSignIns({ oauth, service, store, now }: { oauth: OAuth; se
     if (!params.code || params.code.length > MAX_CODE_LENGTH) {
       throw new VaultError("BAD_SIGN_IN", `${connector.name} sent nothing to sign in with. Start it again.`)
     }
-    return signedIn(attempt, await exchange(attempt, params.code))
+    const { answer, secret } = await exchange(attempt, params.code)
+    // An admin may change the app's secret meanwhile: the one sent is what a service could repeat.
+    return { ...await signedIn(attempt, answer), exchangedWith: secret }
   }
 
   async function claim(state: string, proof: string): Promise<{ status: "signed-in"; connector: VaultConnector; credential: Credential } | Waiting> {
