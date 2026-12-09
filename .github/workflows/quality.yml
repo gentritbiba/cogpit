@@ -90,12 +90,18 @@ jobs:
         with:
           memory: "true"
 
-      - name: Lint, type-check and check generated files, boundaries and advisories
+      - name: Lint, type-check and check generated files and boundaries
         run: >-
           bun scripts/run-parallel.ts
           typecheck typecheck:tests lint
           check:architecture check:agents check:codex-protocol check:duplicates
-          check:cogpit-memory-sync check:cogpit-skill-sync check:audit
+          check:cogpit-memory-sync check:cogpit-skill-sync
+
+      # An advisory published since the last run is a decision for whoever releases, not a fault in a
+      # pull request: it warns there, and fails master pushes and releases until it is upgraded or accepted.
+      - name: Check dependency advisories
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: bun run check:audit
 
       # rust-toolchain.toml pins the version and components.
       - name: Install the Rust toolchain

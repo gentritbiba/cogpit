@@ -87,7 +87,7 @@ bun run electron:build
 
 The canonical run includes the real loopback-listener integration suites in `app-server.test.ts` and `hub/proxy.test.ts`. A restricted sandbox must not turn `listen EPERM` into skipped tests or weaken their assertions; portable results may aid diagnosis but never replace the canonical gate.
 
-`check:audit` requires access to the package advisory service. Its allow-list is package-, advisory-, and maximum-severity-specific, rejects critical/high findings, and also fails when an allowance becomes stale. CI runs the live gate after frozen dependency installation.
+`check:audit` requires access to the package advisory service. Its allow-list is package-, advisory-, and maximum-severity-specific, rejects critical/high findings, and also fails when an allowance becomes stale. CI runs the live gate after frozen dependency installation. On pull requests it only warns, since a newly published advisory is not the pull request's doing; master pushes and releases fail until the advisory is upgraded or accepted.
 
 `test:public` runs the suite as a public clone, with an empty `editions/team/`, would (`COGPIT_WITHOUT_TEAM=1`), so core never grows a dependency on the edition package. `check:public-clone` checks the committed HEAD out into a temporary worktree without the submodule, runs lint, the checks, both typechecks, the suite and both builds there, and asserts neither build emitted the edition UI chunk.
 
