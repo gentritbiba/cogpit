@@ -131,12 +131,23 @@ export type VaultErrorCode =
   | "NO_APP"
   | "BAD_REQUEST"
 
-/** `message` is a sentence for the person who asked; it never carries a secret. */
+/**
+ * `message` is a sentence for the person who asked, which agents may also read;
+ * it never carries a secret. `detail`, when there is one, is what a service said
+ * in its own words: shown to the person only, never handed to an agent.
+ */
 export class VaultError extends Error {
-  constructor(readonly code: VaultErrorCode, message: string, options?: ErrorOptions) {
+  readonly detail: string | null
+  constructor(readonly code: VaultErrorCode, message: string, options?: ErrorOptions & { detail?: string | null }) {
     super(message, options)
     this.name = "VaultError"
+    this.detail = options?.detail ?? null
   }
+}
+
+/** What a person reads about `error`: its sentence, then what the service said, if anything. */
+export function forPerson(error: VaultError): string {
+  return error.detail === null ? error.message : `${error.message} ${error.detail}`
 }
 
 export interface Vault {

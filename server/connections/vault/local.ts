@@ -19,7 +19,7 @@ import {
   type Vault,
   type VaultConnector,
 } from "./types"
-import { createUpstream, type Login, type LoginHeader, type UpstreamTarget } from "./upstream"
+import { createUpstream, type Login, type LoginHeader, type ServiceRefusal, type UpstreamLimits, type UpstreamTarget } from "./upstream"
 
 /** Refreshed this long before it ends, so a call does not start with a token about to. */
 const REFRESH_AHEAD_MS = 60_000
@@ -36,6 +36,8 @@ export interface LocalVaultOptions extends Partial<Network> {
   dir: string
   fetch?: Fetch
   now?: () => number
+  /** How long, and how much, services are waited for and read. */
+  upstreamLimits?: Partial<UpstreamLimits>
 }
 
 function storedConnection({ connectorId, owner, state, account, connectedAt, problem }: Credential): StoredConnection {
@@ -53,8 +55,23 @@ function loginHeader(login: Credential["login"]): LoginHeader | null {
 }
 
 /** A login that is what it is: one being tried before it is kept, or none at all. */
-function fixedLogin(header: LoginHeader | null, refused: () => VaultError): Login {
-  return { current: async () => header, renew: async () => null, end: async () => refused() }
+/** What `who` said when it refused a login, for the person only: its sentence and codes, already cleaned. */
+function refusalDetail(who: string, { said, codes }: ServiceRefusal): string | null {
+  const coded = codes.length === 0 ? "" : ` (${codes.join(", ")})`
+  if (said !== null) return `${who} said: "${said}"${coded}`
+  return coded === "" ? null : `${who} answered${coded}.`
+}
+
+/**
+ * A login that never changes. Being tried, it has `trial`: the secrets a
+ * refusal's own reason is read without, and who to tell the moment one comes.
+ */
+function fixedLogin(
+  header: LoginHeader | null,
+  refused: (said: ServiceRefusal | null) => VaultError,
+  trial?: { refusalSecrets: readonly string[]; refusing: () => void },
+): Login {
+  return { current: async () => header, renew: async () => null, end: async (said) => refused(said ?? null), ...trial }
 }
 
 export function createLocalVault({
@@ -65,12 +82,13 @@ export function createLocalVault({
   accepts = systemNetwork.accepts,
   connect = systemNetwork.connect,
   holdsCertificate = systemNetwork.holdsCertificate,
+  upstreamLimits,
 }: LocalVaultOptions): Vault {
   const store = createSecretStore(dir)
   const toolLists = createToolLists(dir)
   const request = createSmallRequests({ accepts, connect, reach: createReach({ lookup, holdsCertificate }) })
   const oauth = createOAuth({ fetch, request, now })
-  const upstream = createUpstream({ fetch, now })
+  const upstream = createUpstream({ fetch, now, ...(upstreamLimits && { limits: upstreamLimits }) })
   const service = createSignInService({ request, now })
   const signIns = createSignIns({ oauth, service, store, now })
   const refreshing = new Map<string, Promise<void>>()
@@ -307,7 +325,7 @@ export function createLocalVault({
     connector: VaultConnector,
     holder: string,
     login: (service: string) => Login,
-    { strict, signal }: { strict: boolean; signal: AbortSignal },
+    { strict, signal, refusedAlready }: { strict: boolean; signal: AbortSignal; refusedAlready: () => VaultError | null },
   ): Promise<[string, UpstreamTool[]][]> {
     const tried = await Promise.allSettled(connector.services.map(async ({ slug }): Promise<[string, UpstreamTool[]]> => {
       const asked = target(connector, slug, holder, login(slug))
@@ -315,7 +333,8 @@ export function createLocalVault({
     }))
     const failures = tried.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason as unknown] : []))
     signal.throwIfAborted()
-    const refused = failures.find((error) => error instanceof VaultError && error.code === "BAD_SIGN_IN")
+    // A service that refused the login refused it, even when the list's own time ran out while it said why.
+    const refused = failures.find((error) => error instanceof VaultError && error.code === "BAD_SIGN_IN") ?? (failures.length > 0 ? refusedAlready() : null)
     // A sign-in cannot be taken back once its code is spent, so a service merely out of reach does not undo it.
     if (refused || (strict && failures.length > 0)) throw refused ?? failures[0]
     return tried.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
@@ -353,38 +372,61 @@ export function createLocalVault({
     return new VaultError("BAD_SIGN_IN", "This sign-in was cancelled, or the account may no longer use the connection. Nothing was connected.")
   }
 
+  /** Every secret behind a login, its app's included, which no word of a service's may carry back to a person. */
+  function loginSecrets(login: Credential["login"]): string[] {
+    if (login.type === "key") return [login.key]
+    if (login.type !== "oauth") return []
+    return [login.accessToken, login.refreshToken, oauthClient(store, login)?.clientSecret ?? null].filter((secret): secret is string => secret !== null)
+  }
+
   /**
    * Why a login is not kept: the service that refused it, by the name people know
-   * it by, and what to do. Google's are told apart even alone, as Gmail or Drive.
+   * it by, its own reason when it gave one, and what to do. Google's are told
+   * apart even alone, as Gmail or Drive.
    */
-  function refusal(connector: VaultConnector, slug: string, login: Credential["login"]): VaultError {
-    const name = connector.services.length > 1 || connector.provider === "google"
+  function refusal(connector: VaultConnector, slug: string, login: Credential["login"], refused: ServiceRefusal | null): VaultError {
+    const google = connector.provider === "google"
+    const name = connector.services.length > 1 || google
       ? connector.services.find((service) => service.slug === slug)?.label ?? connector.name
       : connector.name
-    // Google lets people untick what they allow, and a service then refuses the whole sign-in.
-    const retry = connector.provider === "google" ? "If Google showed checkboxes, tick all of them, then connect again." : "Connect again."
+    // Google lets people untick what they allow, and a service then refuses the whole sign-in. A work account's
+    // admin can also keep a service to apps they trust, which no checkbox changes.
+    const retry = google
+      ? "If Google showed checkboxes, tick all of them, then connect again. On a work account, its Google Workspace admin may first need to trust this app."
+      : "Connect again."
     const sentence = {
       oauth: `${name} did not accept this sign-in. ${retry}`,
       key: `${name} did not accept this key.`,
       none: `${name} asks for a sign-in it was set up without.`,
     }[login.type]
-    return new VaultError("BAD_SIGN_IN", sentence)
+    return new VaultError("BAD_SIGN_IN", sentence, { detail: refused && refusalDetail(google ? "Google" : name, refused) })
   }
 
   /** Try it, name its account, keep it unless it is not wanted any more. */
   async function takeIn(
     connector: VaultConnector,
     credential: Credential,
-    { strict, signal, mayCommit }: { strict: boolean; signal: AbortSignal; mayCommit: () => boolean },
+    { strict, signal, mayCommit, alsoSecret = null }: { strict: boolean; signal: AbortSignal; mayCommit: () => boolean; alsoSecret?: string | null },
   ): Promise<StoredConnection> {
     const header = loginHeader(credential.login)
-    const login = (slug: string) => fixedLogin(header, () => refusal(connector, slug, credential.login))
+    const secrets = [...loginSecrets(credential.login), ...(alsoSecret === null ? [] : [alsoSecret])]
+    // Kept for the trial: a refusal whose reason a deadline cut short is still one.
+    let refused: VaultError | null = null
+    let refusedBy: string | null = null
+    const login = (slug: string) => fixedLogin(header, (said) => (refused ??= refusal(connector, slug, credential.login, said)), {
+      refusalSecrets: secrets,
+      refusing: () => void (refusedBy ??= slug),
+    })
+    const refusedAlready = () => refused ?? (refusedBy === null ? null : refusal(connector, refusedBy, credential.login, null))
     try {
-      const listed = await tryLogin(connector, credential.id, login, { strict, signal })
+      const listed = await tryLogin(connector, credential.id, login, { strict, signal, refusedAlready })
       const account = credential.account ?? await identify(connector, credential.id, login, signal)
       const named = { ...credential, account }
       const earlier = await store.saveCredential(named, () => {
         signal.throwIfAborted()
+        // Refused while being named, its reason cut short by a deadline: still not kept.
+        const refusedNow = refusedAlready()
+        if (refusedNow) throw refusedNow
         if (!mayCommit()) throw notWanted()
       })
       for (const [url, tools] of listed) toolLists.set(connector, url, askedBy(connector, credential.owner), tools)
@@ -479,8 +521,8 @@ export function createLocalVault({
       const asked = signIns.pending(params.state)
       if (!asked) throw spentState()
       return whileArriving(asked, async (signal) => {
-        const { connector, credential } = await signIns.finish(params)
-        return takeIn(connector, credential, { strict: false, signal, mayCommit })
+        const { connector, credential, exchangedWith } = await signIns.finish(params)
+        return takeIn(connector, credential, { strict: false, signal, mayCommit, alsoSecret: exchangedWith })
       })
     },
 

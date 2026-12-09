@@ -92,7 +92,7 @@ import {
 } from "../connections/store"
 import { GOOGLE_ISSUER } from "../connections/vault/providers"
 import { serviceName } from "../connections/vault/signInService"
-import { VaultError, type CredentialOwner, type SignInReturn, type VaultErrorCode } from "../connections/vault/types"
+import { forPerson, VaultError, type CredentialOwner, type SignInReturn, type VaultErrorCode } from "../connections/vault/types"
 
 /**
  * Connections: everyone's own accounts, the admin's setup, a session's
@@ -140,7 +140,7 @@ async function asking<T>(step: () => Promise<T>): Promise<T> {
   try {
     return await step()
   } catch (error) {
-    if (error instanceof VaultError) throw new RouteError(VAULT_REFUSALS[error.code], error.code, error.message)
+    if (error instanceof VaultError) throw new RouteError(VAULT_REFUSALS[error.code], error.code, forPerson(error))
     throw error
   }
 }
@@ -299,7 +299,8 @@ async function claimFromService(req: IncomingMessage, state: string, connector: 
   } catch (error) {
     if (ended.aborted) return
     if (!(error instanceof VaultError)) console.error("[connections] A sign-in through the sign-in service failed:", error)
-    failAttempt(state, error instanceof VaultError ? error.message : "Cogpit could not finish this sign-in. Start it again.")
+    if (error instanceof VaultError) failAttempt(state, error.message, error.detail)
+    else failAttempt(state, "Cogpit could not finish this sign-in. Start it again.")
     if (connectionsOpen()) await connectionChanged(connector.id, owner)
   }
 }
@@ -869,9 +870,9 @@ async function finishSignIn(req: IncomingMessage, res: ServerResponse): Promise<
     sendJson(res, 200, { result: "connected", connector: connector.name, account: stored.account } satisfies FinishSignInResponse)
   } catch (cause) {
     if (!(cause instanceof VaultError)) throw cause
-    failAttempt(state, cause.message)
+    failAttempt(state, cause.message, cause.detail)
     await connectionChanged(connector.id, owner)
-    sendJson(res, 200, failed(cause.message))
+    sendJson(res, 200, failed(forPerson(cause)))
   } finally {
     endAttempt(state)
   }
