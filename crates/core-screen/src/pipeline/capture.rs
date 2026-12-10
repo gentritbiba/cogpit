@@ -175,10 +175,12 @@ impl Captures {
         display: &str,
         fps: u32,
     ) -> Result<Subscription, ScreenError> {
+        let mut live = lock(&self.registry.live);
+        // Checked under the lock `close` sweeps with, so a capture started
+        // here is either swept or never started.
         if self.registry.closed.load(Ordering::SeqCst) {
             return Err(ScreenError::Unavailable("Cogpit is shutting down".into()));
         }
-        let mut live = lock(&self.registry.live);
         let shared = match live.get(display) {
             Some(shared) => shared.clone(),
             None => {
@@ -209,13 +211,20 @@ impl Captures {
             stop: AtomicBool::new(false),
             thread: OnceLock::new(),
         });
-        let retirement = Retirement {
-            registry: self.registry.clone(),
-            shared: shared.clone(),
-        };
+        let (registry, thread_shared) = (self.registry.clone(), shared.clone());
+        // The thread builds its own Retirement: one dropped with a closure
+        // that never ran would retire under the lock `subscribe` holds.
         let handle = std::thread::Builder::new()
             .name(format!("screen-capture {display}"))
-            .spawn(move || run(backend.as_ref(), retirement))
+            .spawn(move || {
+                run(
+                    backend.as_ref(),
+                    Retirement {
+                        registry,
+                        shared: thread_shared,
+                    },
+                );
+            })
             .map_err(|error| {
                 ScreenError::Other(format!("could not start a capture thread: {error}"))
             })?;

@@ -5,6 +5,7 @@
 //! `input`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::QueryRejection;
@@ -112,9 +113,12 @@ impl Pacer {
         self.interval = Self::interval(fps);
     }
 
-    /// Acknowledges every frame up to `seq`.
+    /// Acknowledges every frame up to `seq`. An ack for a frame never sent
+    /// is ignored: it must not free credit for the frames still out.
     pub fn ack(&mut self, seq: u64) {
-        self.acked = self.acked.max(seq.min(self.sent));
+        if seq <= self.sent {
+            self.acked = self.acked.max(seq);
+        }
     }
 
     pub fn in_flight(&self) -> u64 {
@@ -192,19 +196,40 @@ struct Batch {
     steps: Vec<Step>,
 }
 
+/// Set when the viewer leaves, however its socket loop ends.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Runs a viewer's input in order, then lets go of what it still holds.
+/// Once `cancel` is set it stops the batch running at the next step and
+/// drops the ones still queued.
 async fn run_input(
     state: ScreenState,
     backend: Arc<dyn Backend>,
     mut batches: mpsc::Receiver<Batch>,
     errors: mpsc::UnboundedSender<ApiError>,
+    cancel: Arc<AtomicBool>,
 ) {
     let mut held = Held::default();
     let mut last_display = None;
     while let Some(batch) = batches.recv().await {
-        let (state, backend) = (state.clone(), backend.clone());
+        if cancel.load(Ordering::SeqCst) {
+            continue;
+        }
+        let (state, backend, cancel) = (state.clone(), backend.clone(), cancel.clone());
         let outcome = blocking(move || {
-            let result = state.run_input(backend.as_ref(), &batch.display, &batch.steps, &mut held);
+            let result = state.run_input(
+                backend.as_ref(),
+                &batch.display,
+                &batch.steps,
+                &mut held,
+                &cancel,
+            );
             (held, batch.display, result)
         })
         .await;
@@ -348,12 +373,17 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
     let mut pacer = Pacer::new(settings.fps);
     let (input, batches) = mpsc::channel(INPUT_QUEUE);
     let (errors_tx, mut errors) = mpsc::unbounded_channel();
+    let cancel = Arc::new(AtomicBool::new(false));
     tokio::spawn(run_input(
         state.clone(),
         backend.clone(),
         batches,
         errors_tx,
+        cancel.clone(),
     ));
+    // Declared after `input`, so it is dropped first: queued input is
+    // cancelled before the queue closes.
+    let _cancel = CancelOnDrop(cancel);
 
     let mut view = View::watching(None);
     match watch(&state, &backend, &displays, &settings) {
@@ -396,7 +426,15 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
                         Ok(())
                     }
                     ClientMessage::Configure(request) => {
-                        configure(&state, &backend, &mut displays, &mut settings, &mut pacer, &mut view, &request).await
+                        // A new display is looked up in a fresh list, and the
+                        // viewer hears of any change in it first.
+                        if (request.display.is_some() || view.subscription.is_none())
+                            && let Some(message) = refresh_displays(&backend, &mut displays).await
+                            && !send(&mut socket, message).await
+                        {
+                            break;
+                        }
+                        configure(&state, &backend, &displays, &mut settings, &mut pacer, &mut view, &request)
                     }
                     ClientMessage::Input { events } => queue_input(&input, &view, events),
                 };
@@ -431,14 +469,10 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
                 }
             }
             _ = displays_tick.tick() => {
-                let lister = backend.clone();
-                if let Ok(Ok(current)) = blocking(move || lister.displays()).await
-                    && current != displays
+                if let Some(message) = refresh_displays(&backend, &mut displays).await
+                    && !send(&mut socket, message).await
                 {
-                    displays = current;
-                    if !send_json(&mut socket, json!({ "type": "displays", "displays": displays })).await {
-                        break;
-                    }
+                    break;
                 }
             }
         }
@@ -524,10 +558,26 @@ fn watch(
         .subscribe(backend, &display.id, settings.fps)?)
 }
 
-async fn configure(
-    state: &ScreenState,
+/// Asks the backend for its displays; when they differ from what the viewer
+/// was last told, records them and returns the `displays` message to send.
+async fn refresh_displays(
     backend: &Arc<dyn Backend>,
     displays: &mut Vec<DisplayInfo>,
+) -> Option<Message> {
+    let lister = backend.clone();
+    let current = blocking(move || lister.displays()).await.ok()?.ok()?;
+    if current == *displays {
+        return None;
+    }
+    *displays = current;
+    let body = json!({ "type": "displays", "displays": displays });
+    Some(Message::Text(body.to_string().into()))
+}
+
+fn configure(
+    state: &ScreenState,
+    backend: &Arc<dyn Backend>,
+    displays: &[DisplayInfo],
     settings: &mut Settings,
     pacer: &mut Pacer,
     view: &mut View,
@@ -541,10 +591,6 @@ async fn configure(
             .is_some_and(|id| id != subscription.display())
     });
     if switching {
-        let lister = backend.clone();
-        if let Ok(current) = blocking(move || lister.displays()).await? {
-            *displays = current;
-        }
         *view = View::watching(Some(watch(state, backend, displays, &next)?));
     } else if let Some(subscription) = &view.subscription {
         subscription.raise_fps(next.fps);
@@ -577,6 +623,10 @@ mod tests {
         assert_eq!(pacer.ready_at(later), Some(later));
         // Acks for frames never sent, or older than one already acked, change nothing.
         pacer.ack(9);
+        assert_eq!(pacer.in_flight(), 1);
+        pacer.ack(0);
+        assert_eq!(pacer.in_flight(), 1);
+        pacer.ack(2);
         assert_eq!(pacer.in_flight(), 0);
         pacer.ack(1);
         assert_eq!(pacer.in_flight(), 0);

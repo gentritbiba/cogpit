@@ -113,9 +113,12 @@ impl GraphicalSession {
         }
 
         let wayland = runtime_dir.as_deref().and_then(find_wayland_socket);
-        let x11 = find_x11_display(&places.x11_sockets).map(|display| X11Display {
-            display,
-            xauthority: xauthority(),
+        let xauthority = xauthority();
+        let x11 = find_x11_display(&places.x11_sockets, xauthority.as_deref()).map(|display| {
+            X11Display {
+                display,
+                xauthority,
+            }
         });
         Self {
             discovered: wayland.is_some() || x11.is_some(),
@@ -163,11 +166,51 @@ fn find_wayland_socket(runtime_dir: &Path) -> Option<PathBuf> {
         .find(|path| is_socket(path) && accepts(path))
 }
 
-fn find_x11_display(sockets: &Path) -> Option<String> {
-    numbered(sockets, "X")
+/// The lowest display that accepts a connection, preferring those the
+/// user's Xauthority holds a cookie for: a greeter's `:0` takes the
+/// connection and only refuses at authentication, after the user's `:1`
+/// would have gone untried.
+fn find_x11_display(sockets: &Path, xauthority: Option<&Path>) -> Option<String> {
+    let cookies = xauthority.map(xauth_displays).unwrap_or_default();
+    let mut open: Vec<u32> = numbered(sockets, "X")
         .into_iter()
-        .find(|(number, path)| *number != u32::MAX && is_socket(path) && accepts(path))
-        .map(|(number, _)| format!(":{number}"))
+        .filter(|(number, path)| *number != u32::MAX && is_socket(path) && accepts(path))
+        .map(|(number, _)| number)
+        .collect();
+    open.sort_by_key(|number| !cookies.contains(&number.to_string()));
+    open.first().map(|number| format!(":{number}"))
+}
+
+/// The display numbers an Xauthority file holds cookies for. Each record is
+/// a big-endian `u16` family, then address, display number, auth name and
+/// auth data, each a big-endian `u16` length and its bytes.
+fn xauth_displays(path: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let mut displays = Vec::new();
+    let mut at = 0;
+    let field = |at: &mut usize| -> Option<&[u8]> {
+        let length = usize::from(u16::from_be_bytes(
+            bytes.get(*at..*at + 2)?.try_into().ok()?,
+        ));
+        let value = bytes.get(*at + 2..*at + 2 + length)?;
+        *at += 2 + length;
+        Some(value)
+    };
+    while at + 2 <= bytes.len() {
+        at += 2;
+        let (Some(_address), Some(number), Some(_name), Some(_data)) = (
+            field(&mut at),
+            field(&mut at),
+            field(&mut at),
+            field(&mut at),
+        ) else {
+            break;
+        };
+        displays.push(String::from_utf8_lossy(number).into_owned());
+    }
+    displays
 }
 
 /// `~/.Xauthority`, then what GNOME (Xwayland), SDDM and GDM leave in the
@@ -329,6 +372,46 @@ mod tests {
             session.x11.unwrap().xauthority,
             Some(fixture.path("home/.Xauthority"))
         );
+    }
+
+    fn xauth_record(number: &str) -> Vec<u8> {
+        let mut record = 256u16.to_be_bytes().to_vec();
+        for field in [
+            &b"host"[..],
+            number.as_bytes(),
+            b"MIT-MAGIC-COOKIE-1",
+            &[7; 16],
+        ] {
+            record.extend_from_slice(&(field.len() as u16).to_be_bytes());
+            record.extend_from_slice(field);
+        }
+        record
+    }
+
+    #[test]
+    fn the_display_with_the_users_cookie_wins_over_a_lower_one() {
+        let mut fixture = Fixture::new();
+        fixture.listen("x11/X0");
+        fixture.listen("x11/X1");
+        let mut cookies = xauth_record("1");
+        cookies.extend(xauth_record("7"));
+        std::fs::write(fixture.path("home/.Xauthority"), &cookies).unwrap();
+        let home = fixture.path("home");
+        let session =
+            GraphicalSession::discover_in(&fixture.places(&[("HOME", home.to_str().unwrap())]));
+        assert_eq!(session.x11.unwrap().display, ":1");
+        assert_eq!(
+            xauth_displays(&fixture.path("home/.Xauthority")),
+            ["1", "7"]
+        );
+
+        // A truncated file yields the records before the damage.
+        std::fs::write(
+            fixture.path("home/.Xauthority"),
+            &cookies[..cookies.len() - 3],
+        )
+        .unwrap();
+        assert_eq!(xauth_displays(&fixture.path("home/.Xauthority")), ["1"]);
     }
 
     #[test]

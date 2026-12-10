@@ -3,6 +3,7 @@
 //! from interleaving with another's.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -249,16 +250,20 @@ impl ScreenState {
 
     /// Runs expanded input on `display`, holding the input lock so another
     /// caller's events never land in the middle. `held` learns what stays
-    /// pressed. Blocks.
+    /// pressed. Stops between steps once `cancel` is set. Blocks.
     pub(crate) fn run_input(
         &self,
         backend: &dyn Backend,
         display: &str,
         steps: &[Step],
         held: &mut Held,
+        cancel: &AtomicBool,
     ) -> Result<(), ScreenError> {
         let _turn = lock(&self.inner.input);
         for step in steps {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
             match step {
                 Step::Inject(event) => {
                     backend.inject(display, event)?;

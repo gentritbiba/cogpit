@@ -1,6 +1,7 @@
 //! The HTTP routes under `/v1/screen`. The TS server authorized the caller
 //! and decided the mode (off, view, control) before forwarding.
 
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -189,7 +190,14 @@ async fn input(
     blocking(move || {
         let backend = state.backend()?;
         let display = state.resolve_display(&backend, display.as_deref())?;
-        state.run_input(backend.as_ref(), &display.id, &steps, &mut Held::default())
+        let cancel = AtomicBool::new(false);
+        state.run_input(
+            backend.as_ref(),
+            &display.id,
+            &steps,
+            &mut Held::default(),
+            &cancel,
+        )
     })
     .await??;
     Ok(StatusCode::NO_CONTENT)

@@ -295,6 +295,40 @@ async fn leaving_lets_go_of_held_keys_and_stops_the_capture() {
 }
 
 #[tokio::test]
+async fn leaving_cancels_input_still_queued() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    let fake = state.fake().unwrap();
+    viewer.text().await;
+    viewer.frame().await;
+    // Each batch of 30 drags takes about four seconds of pauses.
+    let drag =
+        json!({ "type": "drag", "from": { "x": 0.1, "y": 0.1 }, "to": { "x": 0.9, "y": 0.9 } });
+    let batch = json!({ "type": "input", "events": vec![drag; 30] });
+    viewer.send(batch.clone()).await;
+    viewer.send(batch).await;
+    until(|| fake.events().len() >= 3).await;
+    viewer.socket.close(None).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let events = fake.events();
+    assert!(
+        events.len() < 30 * 13,
+        "{} events: queued input kept running",
+        events.len()
+    );
+    assert_eq!(
+        serde_json::to_value(&events.last().unwrap().event).unwrap(),
+        json!({ "type": "button", "button": "left", "action": "up" })
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        fake.events().len(),
+        events.len(),
+        "input went on after the release"
+    );
+}
+
+#[tokio::test]
 async fn two_viewers_share_one_capture() {
     let (state, _data) = state("fake");
     let addr = serve(state.clone()).await;

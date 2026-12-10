@@ -110,6 +110,8 @@ const MAX_CLICKS: u32 = 3;
 const DRAG_STEPS: u32 = 10;
 const DRAG_HOLD: Duration = Duration::from_millis(30);
 const DRAG_STEP: Duration = Duration::from_millis(10);
+/// The pauses one request may hold the input lock for, in drags.
+const MAX_WAIT: Duration = Duration::from_secs(5);
 
 /// One step of an expanded request.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +133,20 @@ pub fn expand(events: Vec<RequestEvent>) -> Result<Vec<Step>, String> {
     for (index, event) in events.into_iter().enumerate() {
         expand_one(event, &mut steps).map_err(|error| format!("events[{index}]: {error}"))?;
     }
+    let waits: Duration = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Wait(pause) => Some(*pause),
+            Step::Inject(_) => None,
+        })
+        .sum();
+    if waits > MAX_WAIT {
+        return Err(format!(
+            "too many drags in one request: they would take {} ms, at most {} ms",
+            waits.as_millis(),
+            MAX_WAIT.as_millis()
+        ));
+    }
     Ok(steps)
 }
 
@@ -143,7 +159,8 @@ fn expand_one(event: RequestEvent, steps: &mut Vec<Step>) -> Result<(), String> 
         }
         RequestEvent::Button { button, action } => inject(InputEvent::Button { button, action }),
         RequestEvent::Scroll { dx, dy } => {
-            if dx.abs() > MAX_SCROLL || dy.abs() > MAX_SCROLL {
+            let notches = -MAX_SCROLL..=MAX_SCROLL;
+            if !notches.contains(&dx) || !notches.contains(&dy) {
                 return Err(format!("scroll at most {MAX_SCROLL} notches at once"));
             }
             inject(InputEvent::Scroll { dx, dy });
@@ -419,6 +436,10 @@ mod tests {
                 "count",
             ),
             (json!([{ "type": "scroll", "dx": 0, "dy": 500 }]), "notches"),
+            (
+                json!([{ "type": "scroll", "dx": i32::MIN, "dy": 0 }]),
+                "notches",
+            ),
             (json!([{ "type": "press", "keys": [] }]), "1 to 8"),
             (
                 json!([{ "type": "press", "keys": ["KeyA", "KeyA"] }]),
@@ -439,6 +460,13 @@ mod tests {
         assert!(parse(json!(many.clone())).is_ok());
         many.push(json!({ "type": "scroll", "dx": 0, "dy": 1 }));
         assert!(parse(json!(many)).unwrap_err().contains("at most"));
+        let drag = json!({ "type": "drag", "from": { "x": 0, "y": 0 }, "to": { "x": 1, "y": 1 } });
+        assert!(parse(json!(vec![drag.clone(); 30])).is_ok());
+        assert!(
+            parse(json!(vec![drag; 40]))
+                .unwrap_err()
+                .contains("too many drags")
+        );
         let long = "x".repeat(MAX_TEXT_CHARS + 1);
         assert!(parse(json!([{ "type": "text", "text": long }])).is_err());
     }
