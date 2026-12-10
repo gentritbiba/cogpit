@@ -23,6 +23,11 @@ tracing.workspace = true
 # -- x11 --
 
 # -- wlr --
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3", default-features = false, features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
 
 # -- portal --
 

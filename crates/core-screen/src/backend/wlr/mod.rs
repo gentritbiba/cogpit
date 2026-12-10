@@ -1,13 +1,283 @@
-//! wlroots compositors (Hyprland, Sway, river…): screencopy, virtual pointer
-//! and virtual keyboard.
+//! wlroots-protocol compositors (Hyprland, Sway, river…): capture through
+//! `ext-image-copy-capture` or `wlr-screencopy`, input through
+//! `wlr-virtual-pointer` and `virtual-keyboard`, the clipboard through
+//! `ext-`/`wlr-data-control`. `wayland-client` runs on its pure-Rust
+//! backend, so nothing links libwayland; one thread owns the connection.
 
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use self::capture::{OutputCapture, Protocol};
+use self::client::Client;
+use self::clipboard::DataControl;
+use self::input::Input;
 use super::session::GraphicalSession;
-use super::{BackendContext, OpenError, Opened};
+use super::{Backend, BackendContext, Capture, OpenError, Opened};
+use crate::error::ScreenError;
+use crate::input::InputEvent;
+use crate::types::{BackendStatus, CaptureOptions, DisplayInfo, PermissionKind, PermissionState};
+
+mod capture;
+mod client;
+mod clipboard;
+mod hyprland;
+mod image;
+mod input;
+mod keymap;
+mod output;
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long asking for capture permission waits for Hyprland's prompt to show.
+const PERMISSION_PROBE: Duration = Duration::from_secs(1);
 
 /// `NotApplicable` when the compositor lacks the protocols, so selection
 /// tries the portal next.
-pub fn open(_session: &GraphicalSession, _context: &BackendContext) -> Opened {
-    Err(OpenError::NotApplicable(
-        "the wlroots backend is not built yet".into(),
-    ))
+pub fn open(session: &GraphicalSession, _context: &BackendContext) -> Opened {
+    open_with(session, Protocol::Ext)
+}
+
+/// Opens the backend capturing with `protocol` where the compositor offers
+/// it (tests prove both).
+fn open_with(session: &GraphicalSession, protocol: Protocol) -> Opened {
+    let Some(socket) = &session.wayland else {
+        return Err(OpenError::NotApplicable(
+            "there is no Wayland display".into(),
+        ));
+    };
+    let mut client = Client::connect(socket, OPEN_TIMEOUT).map_err(|error| {
+        OpenError::Unavailable(format!(
+            "Cogpit could not talk to the Wayland compositor at {}: {error}",
+            socket.display()
+        ))
+    })?;
+    let globals = &client.globals;
+    let missing: Vec<&str> = [
+        (
+            globals.ext_capture.is_some() || globals.screencopy.is_some(),
+            "screen copy (ext-image-copy-capture or wlr-screencopy)",
+        ),
+        (
+            globals.pointer.is_some(),
+            "a virtual pointer (wlr-virtual-pointer)",
+        ),
+        (
+            globals.keyboard.is_some(),
+            "a virtual keyboard (virtual-keyboard)",
+        ),
+        (globals.seat.is_some(), "a seat"),
+        (globals.shm.is_some(), "shared memory (wl_shm)"),
+    ]
+    .into_iter()
+    .filter_map(|(offered, what)| (!offered).then_some(what))
+    .collect();
+    if !missing.is_empty() {
+        return Err(OpenError::NotApplicable(format!(
+            "the compositor does not offer {}",
+            missing.join(", ")
+        )));
+    }
+    if globals.hyprland {
+        client.hyprland = session
+            .runtime_dir
+            .as_deref()
+            .and_then(|runtime| hyprland::instance_dir(runtime, socket));
+    }
+    let protocol = match protocol {
+        Protocol::Ext if client.globals.ext_capture.is_none() => Protocol::Screencopy,
+        Protocol::Screencopy if client.globals.screencopy.is_none() => Protocol::Ext,
+        protocol => protocol,
+    };
+    Ok(Arc::new(WlrBackend {
+        client: Arc::new(client),
+        input: Mutex::new(Input::default()),
+        protocol,
+    }))
+}
+
+struct WlrBackend {
+    client: Arc<Client>,
+    input: Mutex<Input>,
+    protocol: Protocol,
+}
+
+impl WlrBackend {
+    fn input(&self) -> MutexGuard<'_, Input> {
+        self.input
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Hyprland holds frames behind its prompt and none has come yet.
+    fn awaiting_hyprland(&self) -> bool {
+        !self.client.captured.load(Ordering::SeqCst)
+            && self
+                .client
+                .hyprland
+                .as_deref()
+                .and_then(hyprland::enforces_permissions)
+                == Some(true)
+    }
+}
+
+impl Backend for WlrBackend {
+    fn name(&self) -> &'static str {
+        "wlr"
+    }
+
+    fn status(&self) -> BackendStatus {
+        if let Some(lost) = self.client.lost() {
+            return BackendStatus::unavailable(client::lost_error(&lost).to_string());
+        }
+        let mut status = BackendStatus::ready(self.client.globals.data_control.is_some());
+        if self.awaiting_hyprland() {
+            status.capture = PermissionState::Prompt;
+            status.reason = Some(hyprland::waiting_reason());
+        }
+        status
+    }
+
+    fn displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
+        let state = self.client.shared.lock();
+        if let Some(lost) = &state.lost {
+            return Err(client::lost_error(lost));
+        }
+        let mut displays: Vec<DisplayInfo> = state
+            .outputs
+            .iter()
+            .filter_map(|(global, output)| output.info.display(*global))
+            .collect();
+        output::mark_primary(&mut displays);
+        Ok(displays)
+    }
+
+    fn open_capture(
+        &self,
+        display: &str,
+        options: &CaptureOptions,
+    ) -> Result<Box<dyn Capture>, ScreenError> {
+        let (_, output) = self.client.output(display)?;
+        let capture = OutputCapture::open(
+            self.client.clone(),
+            display,
+            output.proxy,
+            self.protocol,
+            options,
+        )?;
+        Ok(Box::new(capture))
+    }
+
+    fn inject(&self, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
+        self.input().inject(&self.client, display, event)
+    }
+
+    /// Hyprland shows its prompt when a capture starts, so asking starts one.
+    fn request_permission(&self, kind: PermissionKind) -> Result<BackendStatus, ScreenError> {
+        if kind == PermissionKind::Capture && self.awaiting_hyprland() {
+            let displays = self.displays()?;
+            if let Some(display) = displays.iter().find(|display| display.primary) {
+                let mut capture = self.open_capture(&display.id, &CaptureOptions::default())?;
+                let _ = capture.next_frame(PERMISSION_PROBE);
+            }
+        }
+        Ok(self.status())
+    }
+
+    fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {
+        if self.client.globals.data_control.is_none() {
+            return Err(ScreenError::Unsupported);
+        }
+        DataControl::get(&self.client)
+    }
+
+    fn clipboard_set(&self, text: &str) -> Result<(), ScreenError> {
+        let data_control = self
+            .client
+            .globals
+            .data_control
+            .as_ref()
+            .ok_or(ScreenError::Unsupported)?;
+        data_control.set(&self.client, text)
+    }
+}
+
+/// Against a running compositor (`WAYLAND_DISPLAY`): the container proof
+/// runs them with `--ignored wlr` inside headless Sway.
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    fn backend(protocol: Protocol) -> Arc<dyn Backend> {
+        match open_with(&GraphicalSession::discover(), protocol) {
+            Ok(backend) => backend,
+            Err(error) => panic!("the wlr backend did not open: {error:?}"),
+        }
+    }
+
+    fn primary(backend: &dyn Backend) -> DisplayInfo {
+        let displays = backend.displays().unwrap();
+        assert!(!displays.is_empty(), "no displays");
+        assert_eq!(displays.iter().filter(|display| display.primary).count(), 1);
+        displays
+            .into_iter()
+            .find(|display| display.primary)
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a wlroots compositor"]
+    fn wlr_reports_ready_status_and_displays() {
+        let backend = backend(Protocol::Ext);
+        let status = backend.status();
+        assert!(status.available, "{status:?}");
+        assert_eq!(status.capture, PermissionState::Granted);
+        let display = primary(backend.as_ref());
+        assert!(display.width > 0 && display.height > 0 && display.scale > 0.0);
+    }
+
+    #[test]
+    #[ignore = "needs a wlroots compositor"]
+    fn wlr_captures_with_either_protocol() {
+        for protocol in [Protocol::Ext, Protocol::Screencopy] {
+            let backend = backend(protocol);
+            let display = primary(backend.as_ref());
+            let mut capture = backend
+                .open_capture(&display.id, &CaptureOptions { cursor: true })
+                .unwrap();
+            let frame = capture
+                .next_frame(Duration::from_secs(5))
+                .unwrap()
+                .unwrap_or_else(|| panic!("{protocol:?}: no first frame"));
+            frame.validate().unwrap();
+            assert_eq!((frame.width, frame.height), (display.width, display.height));
+            // Another capture of the same display works while this one lives.
+            let mut second = backend
+                .open_capture(&display.id, &CaptureOptions::default())
+                .unwrap();
+            assert!(second.next_frame(Duration::from_secs(5)).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a wlroots compositor"]
+    fn wlr_clipboard_round_trips() {
+        let backend = backend(Protocol::Ext);
+        let text = "héllo ✓ from the wlr backend\nsecond line";
+        backend.clipboard_set(text).unwrap();
+        assert_eq!(backend.clipboard_get().unwrap().as_deref(), Some(text));
+    }
+
+    #[test]
+    #[ignore = "needs a wlroots compositor"]
+    fn wlr_refuses_an_unknown_display() {
+        let backend = backend(Protocol::Ext);
+        assert!(matches!(
+            backend.open_capture("no-such-output", &CaptureOptions::default()),
+            Err(ScreenError::DisplayNotFound(_))
+        ));
+        assert!(matches!(
+            backend.inject("no-such-output", &InputEvent::Move { x: 0.5, y: 0.5 }),
+            Err(ScreenError::DisplayNotFound(_))
+        ));
+    }
 }
