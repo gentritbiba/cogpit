@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 
 import { forwardToCore } from "../core"
+import { originalSearch } from "../core/forward"
 import { markDecided, mayActHostWide } from "../edition"
-import { HttpBodyError, readJsonBody, sendJson, type NextFn, type UseFn } from "../http"
+import { HttpBodyError, MAX_REQUEST_BODY_BYTES, readJsonBody, sendJson, type NextFn, type UseFn } from "../http"
 import { streamScreenEvents } from "../screen/events"
 import {
   isDirectScreenRequest,
@@ -28,7 +29,8 @@ function localOnly(req: IncomingMessage): void {
   if (!isDirectScreenRequest(req)) throw new ScreenRefusal(403, "SCREEN_SETTINGS_LOCAL_ONLY", LOCAL_ONLY_MESSAGE)
 }
 
-const MAX_CLIPBOARD_BODY_BYTES = 1024 * 1024 + 1024
+/** The core's own limit on clipboard text, in UTF-8 bytes. */
+const MAX_CLIPBOARD_TEXT_BYTES = 1024 * 1024
 
 /**
  * Screenshots and the clipboard are read whole rather than forwarded, so an
@@ -37,17 +39,7 @@ const MAX_CLIPBOARD_BODY_BYTES = 1024 * 1024 + 1024
  */
 async function screenshot(req: IncomingMessage, res: ServerResponse): Promise<void> {
   requireScreenMode("view")
-  const query = new URL(req.url || "/", "http://localhost").searchParams
-  const number = (name: string) => (query.has(name) ? Number(query.get(name)) : undefined)
-  const format = query.get("format")
-  if (format !== null && format !== "jpeg" && format !== "png") throw new ScreenRefusal(400, "INVALID_REQUEST", "format must be jpeg or png")
-  const shot = await takeScreenshot({
-    display: query.get("display") ?? undefined,
-    maxWidth: number("maxWidth"),
-    maxHeight: number("maxHeight"),
-    format: format ?? undefined,
-    quality: number("quality"),
-  }, screenActorFrom(req))
+  const shot = await takeScreenshot(originalSearch(req), screenActorFrom(req))
   res.writeHead(200, {
     "Content-Type": shot.contentType,
     "Content-Length": shot.image.length,
@@ -98,8 +90,10 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
     GET: async (_req, res) => sendJson(res, 200, { text: await readScreenClipboard() }),
     PUT: async (req, res) => {
       requireScreenMode("control")
-      const { text } = await readJsonBody<{ text?: unknown }>(req, { maxBytes: MAX_CLIPBOARD_BODY_BYTES })
+      const body = await readJsonBody<{ text?: unknown } | null>(req, { maxBytes: MAX_REQUEST_BODY_BYTES })
+      const text = body?.text
       if (typeof text !== "string") throw new ScreenRefusal(400, "INVALID_REQUEST", "text must be a string")
+      if (Buffer.byteLength(text) > MAX_CLIPBOARD_TEXT_BYTES) throw new ScreenRefusal(400, "INVALID_REQUEST", "Clipboard text is limited to 1 MiB")
       await writeScreenClipboard(text)
       sendJson(res, 200, { text })
     },

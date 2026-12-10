@@ -80,7 +80,7 @@ function localTarget(actor: ScreenActor & { sessionId: string }): ScreenTarget {
   return {
     where: "this computer",
     status: screenStatus,
-    shot: (options) => takeScreenshot(options, actor),
+    shot: (options) => takeScreenshot(screenShotQuery(options), actor),
     input: (input) => sendScreenInput(input, actor),
     clipboardGet: readScreenClipboard,
     clipboardSet: writeScreenClipboard,
@@ -112,7 +112,7 @@ function deviceTarget(id: string, name: string, actor: ScreenActor & { sessionId
     device: name,
     where: `device "${name}"`,
     status: async () => parsed<ScreenStatus>(await call("GET", "/status")),
-    shot: async (options) => screenShotFrom(await call("GET", `/screenshot${screenShotQuery(options)}`), options),
+    shot: async (options) => screenShotFrom(await call("GET", `/screenshot${screenShotQuery(options)}`)),
     input: async (input) => {
       await call("POST", "/input", input)
     },

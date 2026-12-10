@@ -9,7 +9,7 @@ import type {
 } from "../../shared/screen/types"
 import { parentMessagePort } from "../lib/desktopNotify"
 import { recordTelemetry } from "../telemetry"
-import { saveScreenMode, screenMode } from "./settings"
+import { changeScreenMode, screenMode, sharingGeneration } from "./settings"
 
 /** How long an agent counts as present after its last screenshot or input. */
 export const AGENT_PRESENCE_MS = 30_000
@@ -142,11 +142,11 @@ export interface AgentInput {
 /**
  * An agent took a screenshot (`input` absent) or sent input: it counts as
  * present for {@link AGENT_PRESENCE_MS}, and its input becomes the activity
- * the panel captions.
+ * the panel captions. `admitted` is the sharing session the call started in:
+ * one that finished after Stop, even once sharing is on again, is not counted.
  */
-export function noteAgent(actor: ScreenActor & { sessionId: string }, input?: AgentInput): void {
-  // A call that finished after Stop must not bring its agent back.
-  if (screenMode() === "off") return
+export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: number, input?: AgentInput): void {
+  if (screenMode() === "off" || admitted !== sharingGeneration()) return
   const key = agentKey(actor.sessionId, actor.device)
   const at = now()
   let agent = agents.get(key)
@@ -171,15 +171,19 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, input?: Ag
   notify()
 }
 
-/** Change the mode; turning sharing off also forgets the agents present. */
+/**
+ * Change the mode; turning sharing off also forgets the agents present. It
+ * takes effect and is announced at once; the promise settles with the write.
+ */
 export async function setScreenMode(mode: ScreenMode): Promise<void> {
-  await saveScreenMode(mode)
+  const written = changeScreenMode(mode)
   if (mode === "off") {
     agents.clear()
     activity = null
     scheduleExpiry()
   }
   notify()
+  await written
 }
 
 export function __resetScreenStateForTest(clock?: () => number): void {

@@ -16,6 +16,9 @@ export function isScreenMode(value: unknown): value is ScreenMode {
  * rather than `AppConfig`, whose loader and save route rebuild it from field lists.
  */
 let mode: ScreenMode | null = null
+/** Counts the times sharing was turned on, so a report from an earlier sharing session can be told apart. */
+let generation = 0
+let writes: Promise<unknown> = Promise.resolve()
 
 function settingsPath(): string {
   return join(getDataRoot(), "screen.json")
@@ -33,11 +36,25 @@ export function screenMode(): ScreenMode {
   return mode
 }
 
-export async function saveScreenMode(next: ScreenMode): Promise<void> {
-  await writeOwnerOnlyJson(settingsPath(), { mode: next })
+/** The sharing session now: it changes each time sharing is turned on. */
+export function sharingGeneration(): number {
+  screenMode()
+  return generation
+}
+
+/**
+ * Change the mode at once, in memory, so turning sharing off takes effect even
+ * if the file cannot be written; the file follows, written in order.
+ */
+export function changeScreenMode(next: ScreenMode): Promise<void> {
+  if (screenMode() === "off" && next !== "off") generation++
   mode = next
+  const write = writes.then(() => writeOwnerOnlyJson(settingsPath(), { mode: next })).then(() => undefined)
+  writes = write.catch(() => undefined)
+  return write
 }
 
 export function __resetScreenSettingsForTest(): void {
   mode = null
+  writes = Promise.resolve()
 }

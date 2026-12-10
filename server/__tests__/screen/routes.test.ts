@@ -33,9 +33,9 @@ vi.mock("../../telemetry", async (importOriginal) => ({
 
 import { getDataRoot, setDataRoot } from "../../config"
 import { registerScreenRoutes } from "../../routes/screen"
-import { __resetScreenServiceForTest } from "../../screen/service"
-import { __resetScreenSettingsForTest } from "../../screen/settings"
-import { __expireScreenAgentsForTest, __resetScreenStateForTest, AGENT_PRESENCE_MS, screenHostState, setScreenMode } from "../../screen/state"
+import { __resetScreenServiceForTest, screenStoppedBySystem } from "../../screen/service"
+import { __resetScreenSettingsForTest, sharingGeneration } from "../../screen/settings"
+import { __expireScreenAgentsForTest, __resetScreenStateForTest, AGENT_PRESENCE_MS, noteAgent, screenHostState, setScreenMode } from "../../screen/state"
 import { authMiddleware, bodySizeLimit } from "../../security"
 import { attachSocketTransports, type SocketTransports } from "../../socketTransports"
 
@@ -183,10 +183,18 @@ describe("/api/screen access and modes", () => {
     expect((await postInput({ display: "d2", events: [{ type: "click", x: 0.5, y: 0.25 }] })).status).toBe(204)
     expect(core.requests.at(-1)).toMatchObject({ path: "/v1/screen/input", body: { display: "d2", events: [{ type: "click", x: 0.5, y: 0.25 }] } })
     expect(await (await api("/clipboard")).json()).toEqual({ text: "remote text" })
-    const put = await api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "pasted" }) })
-    expect(await put.json()).toEqual({ text: "pasted" })
+    const putText = (body: unknown) => api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    expect(await (await putText({ text: "pasted" })).json()).toEqual({ text: "pasted" })
     expect(core.clipboard).toBe("pasted")
-    expect((await api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: 5 }) })).status).toBe(400)
+    // 600 KiB of newlines is within the core's 1 MiB of text, though twice that once escaped.
+    const newlines = "\n".repeat(600 * 1024)
+    expect((await putText({ text: newlines })).status).toBe(200)
+    expect(core.clipboard).toBe(newlines)
+    for (const body of [{ text: 5 }, null, { text: "x".repeat(1024 * 1024 + 1) }]) {
+      const refused = await putText(body)
+      expect(refused.status).toBe(400)
+      expect(await refused.json()).toMatchObject({ code: "INVALID_REQUEST" })
+    }
   })
 
   it("answers the core's own refusals and checks the shape of input", async () => {
@@ -226,12 +234,17 @@ describe("agent presence and activity", () => {
     expect(screenHostState().presence).toEqual([])
   })
 
-  it("does not bring an agent back for a call that finished after Stop", async () => {
+  it("does not bring an agent back for a call that finished after Stop, even once sharing is on again", async () => {
     await setScreenMode("control")
+    const admitted = sharingGeneration()
     await setScreenMode("off")
-    const { noteAgent } = await import("../../screen/state")
-    noteAgent({ sessionId: "late" }, { summary: "Clicked" })
+    noteAgent({ sessionId: "late" }, admitted, { summary: "Clicked" })
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
+    await setScreenMode("control")
+    noteAgent({ sessionId: "late" }, admitted, { summary: "Clicked" })
+    expect(screenHostState().presence).toEqual([])
+    noteAgent({ sessionId: "current" }, sharingGeneration(), { summary: "Clicked" })
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "current" })])
   })
 
   it("records nothing for a call that names no agent", async () => {
@@ -400,9 +413,12 @@ describe("/__screen", () => {
     const viewer = await openViewer()
     await until(() => [other, viewer].every(({ messages }) => messages.some((message) => message.type === "state")), "both states")
     await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-3"))
-    core.stopStreams()
-    await Promise.all([other.closed, viewer.closed])
-    for (const { messages } of [other, viewer]) expect(messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_STOPPED" }))
+    // The core reports it on one stream; the server closes the other itself.
+    core.stopStreams(1)
+    const closes = await Promise.all([other.closed, viewer.closed])
+    const told = [other, viewer].map(({ messages }) => messages.some((message) => message.type === "error" && message.code === "SCREEN_STOPPED"))
+    expect(told.filter(Boolean)).toHaveLength(1)
+    expect(closes[told.indexOf(false)]).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
     await until(() => screenHostState().presence.length === 0, "presence to clear")
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
     expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" })
@@ -423,6 +439,54 @@ describe("/__screen", () => {
     expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
     await until(() => screenHostState().presence.length === 0, "presence to clear")
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
+  })
+
+  it("turns sharing off on SCREEN_STOPPED even when the setting cannot be saved, and still answers 409", async () => {
+    await setScreenMode("control")
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    setDataRoot(join(dataDir, "missing", "folder"))
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    try {
+      core.stopped = true
+      const answer = await api("/screenshot")
+      expect(answer.status).toBe(409)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_STOPPED" })
+      expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+      expect(screenHostState().mode).toBe("off")
+      expect(errors).toHaveBeenCalledWith("[screen] Could not save that sharing is off:", expect.anything())
+    } finally {
+      errors.mockRestore()
+      setDataRoot(dataDir)
+    }
+  })
+
+  it("ignores a stop reported for an earlier sharing session, and a second report", async () => {
+    await setScreenMode("view")
+    const earlier = sharingGeneration()
+    await setScreenMode("off")
+    await setScreenMode("control")
+    await screenStoppedBySystem(earlier)
+    expect(screenHostState().mode).toBe("control")
+    const current = sharingGeneration()
+    await Promise.all([screenStoppedBySystem(current), screenStoppedBySystem(current)])
+    expect(screenHostState().mode).toBe("off")
+    expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" })
+  })
+
+  it("keeps sharing on for SCREEN_LOCKED, which is a 409 too", async () => {
+    await setScreenMode("view")
+    core.locked = true
+    const answer = await api("/screenshot")
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toMatchObject({ code: "SCREEN_LOCKED" })
+    expect(screenHostState().mode).toBe("view")
+  })
+
+  it("passes the screenshot's query to the core as sent, for the core to judge", async () => {
+    await setScreenMode("view")
+    await api("/screenshot?maxWidth=1e3&maxWidth=5&display=d2")
+    expect(core.requests.at(-1)?.search).toBe("?maxWidth=1e3&maxWidth=5&display=d2")
   })
 
   it("closes every viewer and forgets agents on Stop", async () => {

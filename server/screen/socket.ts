@@ -14,7 +14,7 @@ import type { AuthorizableSocketManager, SocketAuthorizer } from "../pty-authori
 import { getRequestPrincipal } from "../requestPrincipal"
 import { isTrustedDirectLocalRequest } from "../security"
 import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenActorFrom, screenStoppedBySystem } from "./service"
-import { screenMode } from "./settings"
+import { screenMode, sharingGeneration } from "./settings"
 import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState } from "./state"
 
 const CORE_STREAM_PATH = "/v1/screen/stream"
@@ -29,6 +29,8 @@ interface ScreenConnection {
   greeted: boolean
   viewOnlyToldAt: number
   remote: boolean
+  /** The sharing session the socket opened in. */
+  admitted: number
 }
 
 function send(ws: WebSocket, message: ScreenServerMessage): void {
@@ -89,7 +91,7 @@ export class ScreenSocketManager {
     }
 
     const person = personFrom(req)
-    const connection: ScreenConnection = { ws, relay: null, greeted: false, viewOnlyToldAt: 0, remote: Boolean(person.device) }
+    const connection: ScreenConnection = { ws, relay: null, greeted: false, viewOnlyToldAt: 0, remote: Boolean(person.device), admitted: sharingGeneration() }
     const authorized = (touch: boolean): boolean => {
       if (!authorize) return true
       try {
@@ -110,7 +112,7 @@ export class ScreenSocketManager {
         if (!connection.greeted) this.greet(connection, message)
         // The person stopped the capture from the system: as Stop, once they have been told.
         if (message?.type === "error" && message.code === "SCREEN_STOPPED") {
-          setImmediate(() => screenStoppedBySystem().catch((error: unknown) => console.error("[screen] Could not turn sharing off:", error)))
+          setImmediate(() => screenStoppedBySystem(connection.admitted).catch((error: unknown) => console.error("[screen] Could not turn sharing off:", error)))
         }
         return true
       },

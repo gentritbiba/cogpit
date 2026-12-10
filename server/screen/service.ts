@@ -13,7 +13,7 @@ import {
 } from "../../shared/screen/types"
 import { hasSameOrigin } from "../security"
 import { screenCoreRequest, type CoreAnswer } from "./core"
-import { screenMode } from "./settings"
+import { screenMode, sharingGeneration } from "./settings"
 import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
 
 /** A refusal or failure with the status and code the routes answer and the CLI explains. */
@@ -84,7 +84,8 @@ function coreError(answer: CoreAnswer): ScreenRefusal {
   )
 }
 
-async function core(method: string, path: string, body?: unknown): Promise<CoreAnswer> {
+/** A call to the core, in the sharing session `admitted` (the one current when the call began). */
+async function core(method: string, path: string, body?: unknown, admitted = sharingGeneration()): Promise<CoreAnswer> {
   let answer: CoreAnswer
   try {
     answer = await screenCoreRequest(method, path, body)
@@ -93,7 +94,9 @@ async function core(method: string, path: string, body?: unknown): Promise<CoreA
   }
   if (answer.status >= 400) {
     const refusal = coreError(answer)
-    if (refusal.code === "SCREEN_STOPPED") await screenStoppedBySystem()
+    if (refusal.code === "SCREEN_STOPPED") {
+      await screenStoppedBySystem(admitted).catch((error: unknown) => console.error("[screen] Could not save that sharing is off:", error))
+    }
     throw refusal
   }
   return answer
@@ -207,8 +210,9 @@ export function summarizeInput(input: ScreenInputRequest): AgentInput {
 /** Send input to the screen; an agent's counts as its presence and activity. */
 export async function sendScreenInput(input: ScreenInputRequest, actor: ScreenActor = {}): Promise<void> {
   requireScreenMode("control")
-  await core("POST", "/input", input)
-  if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, summarizeInput(input))
+  const admitted = sharingGeneration()
+  await core("POST", "/input", input, admitted)
+  if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, admitted, summarizeInput(input))
 }
 
 export interface ScreenShot {
@@ -230,15 +234,15 @@ export interface ScreenShotOptions {
 }
 
 /** A screenshot answer, from the core or a device's `/api/screen/screenshot`, read from its headers. */
-export function screenShotFrom(answer: { headers: IncomingHttpHeaders; body: Buffer }, options: ScreenShotOptions): ScreenShot {
+export function screenShotFrom(answer: { headers: IncomingHttpHeaders; body: Buffer }): ScreenShot {
   const number = (name: string) => {
     const value = Number(answer.headers[name])
     return Number.isFinite(value) ? value : 0
   }
   return {
     image: answer.body,
-    contentType: String(answer.headers["content-type"] ?? (options.format === "png" ? "image/png" : "image/jpeg")),
-    display: String(answer.headers["x-screen-display"] ?? options.display ?? ""),
+    contentType: String(answer.headers["content-type"] ?? "image/jpeg"),
+    display: String(answer.headers["x-screen-display"] ?? ""),
     width: number("x-screen-width"),
     height: number("x-screen-height"),
     sourceWidth: number("x-screen-source-width"),
@@ -253,12 +257,16 @@ export function screenShotQuery(options: ScreenShotOptions): string {
   return query.size ? `?${query}` : ""
 }
 
-/** A screenshot from the core, the agent's counting as its presence. */
-export async function takeScreenshot(options: ScreenShotOptions, actor: ScreenActor = {}): Promise<ScreenShot> {
+/**
+ * A screenshot from the core for `search` (a query string as sent, which the
+ * core validates), the agent's counting as its presence.
+ */
+export async function takeScreenshot(search: string, actor: ScreenActor = {}): Promise<ScreenShot> {
   requireScreenMode("view")
-  const answer = await core("GET", `/screenshot${screenShotQuery(options)}`)
-  if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId })
-  return screenShotFrom(answer, options)
+  const admitted = sharingGeneration()
+  const answer = await core("GET", `/screenshot${search}`, undefined, admitted)
+  if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, admitted)
+  return screenShotFrom(answer)
 }
 
 /** The screen's clipboard text; null when it holds none. */
@@ -281,10 +289,13 @@ export async function stopScreenSharing(): Promise<void> {
 
 /**
  * The core says the person at this computer ended the capture with the
- * system's own control (`SCREEN_STOPPED`): that withdraws consent, as Stop does.
+ * system's own control (`SCREEN_STOPPED`): that withdraws consent, as Stop
+ * does, for the sharing session it happened in (`admitted`). A report from an
+ * earlier session, or a second report, changes nothing.
  */
-export async function screenStoppedBySystem(): Promise<void> {
-  if (screenMode() !== "off") await stopScreenSharing()
+export async function screenStoppedBySystem(admitted: number): Promise<void> {
+  if (screenMode() === "off" || admitted !== sharingGeneration()) return
+  await stopScreenSharing()
 }
 
 export function __resetScreenServiceForTest(): void {
