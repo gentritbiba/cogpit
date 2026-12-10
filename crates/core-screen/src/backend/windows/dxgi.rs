@@ -20,7 +20,7 @@ use super::logic::{
     self, DXGI_ERROR_WAIT_TIMEOUT, Failure, PointerShape, Rotation, copy_upright, draw_pointer,
     duplication_error, wide_str,
 };
-use super::{displays, gdi};
+use super::{displays, gdi, input};
 use crate::backend::Capture;
 use crate::error::ScreenError;
 use crate::types::{Frame, PixelFormat};
@@ -36,6 +36,10 @@ const D3D11_SDK_VERSION: u32 = 7;
 const D3D11_USAGE_STAGING: i32 = 3;
 const D3D11_CPU_ACCESS_READ: u32 = 0x20000;
 const D3D11_MAP_READ: i32 = 1;
+const D3D11_MAP_FLAG_DO_NOT_WAIT: u32 = 0x10_0000;
+const DXGI_ERROR_WAS_STILL_DRAWING: HRESULT = 0x887A_000A_u32 as i32;
+/// How often a readback the GPU has not finished is checked again.
+const READBACK_POLL: Duration = Duration::from_millis(1);
 
 /// Vtable slots: IUnknown is 0–2, IDXGIObject 3–6, ID3D11DeviceChild 3–6.
 mod slot {
@@ -275,6 +279,8 @@ struct Duplication {
     mode: (u32, u32),
     in_system_memory: bool,
     staging: Option<(Com, u32, u32)>,
+    /// The staging texture holds a copy not read yet.
+    pending: bool,
 }
 
 impl Duplication {
@@ -307,6 +313,7 @@ impl Duplication {
             mode: (desc.mode.width, desc.mode.height),
             in_system_memory: desc.in_system_memory != 0,
             staging: None,
+            pending: false,
         })
     }
 
@@ -342,9 +349,14 @@ impl Duplication {
         Ok((staging, *width, *height))
     }
 
-    /// Copies the acquired desktop image into `out`, upright.
-    fn copy_image(&mut self, resource: &Com, out: &mut Vec<u8>) -> Result<(u32, u32), HRESULT> {
-        let rotation = self.rotation;
+    /// Takes the acquired desktop image: read into `out` at once when it is
+    /// in system memory, otherwise copied to the staging texture for
+    /// [`Duplication::read`]. Returns the upright size of what it read.
+    fn take_image(
+        &mut self,
+        resource: &Com,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<(u32, u32)>, HRESULT> {
         if self.in_system_memory {
             type Map = unsafe extern "system" fn(*mut c_void, *mut MappedRect) -> HRESULT;
             type Unmap = unsafe extern "system" fn(*mut c_void) -> HRESULT;
@@ -356,7 +368,7 @@ impl Duplication {
                 self.duplication
                     .method(slot::DUPLICATION_UNMAP_DESKTOP_SURFACE)
             };
-            let mut mapped: MappedRect = MappedRect {
+            let mut mapped = MappedRect {
                 pitch: 0,
                 bits: null_mut(),
             };
@@ -364,13 +376,30 @@ impl Duplication {
             let (width, height) = self.mode;
             let pitch = mapped.pitch.max(0) as usize;
             let image = unsafe { std::slice::from_raw_parts(mapped.bits, pitch * height as usize) };
-            let size = copy_upright(image, width, height, pitch, rotation, out);
+            let size = copy_upright(image, width, height, pitch, self.rotation, out);
             unsafe { unmap(self.duplication.raw()) };
-            return Ok(size);
+            return Ok(Some(size));
         }
         let texture = resource.query(&IID_ID3D11_TEXTURE2D)?;
-        let context = self.context.raw();
         type Copy = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
+        let copy: Copy = unsafe { self.context.method(slot::CONTEXT_COPY_RESOURCE) };
+        let context = self.context.raw();
+        let (staging, _, _) = self.staging(&texture)?;
+        unsafe { copy(context, staging.raw(), texture.raw()) };
+        self.pending = true;
+        Ok(None)
+    }
+
+    /// Reads the staging copy into `out` once the GPU has made it, waiting
+    /// no later than `deadline`; an unfinished copy stays pending.
+    fn read(
+        &mut self,
+        out: &mut Vec<u8>,
+        deadline: Instant,
+    ) -> Result<Option<(u32, u32)>, HRESULT> {
+        let Some((staging, width, height)) = self.staging.as_ref().filter(|_| self.pending) else {
+            return Ok(None);
+        };
         type Map = unsafe extern "system" fn(
             *mut c_void,
             *mut c_void,
@@ -380,27 +409,42 @@ impl Duplication {
             *mut MappedSubresource,
         ) -> HRESULT;
         type Unmap = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
-        let copy: Copy = unsafe { self.context.method(slot::CONTEXT_COPY_RESOURCE) };
         let map: Map = unsafe { self.context.method(slot::CONTEXT_MAP) };
         let unmap: Unmap = unsafe { self.context.method(slot::CONTEXT_UNMAP) };
-        let (staging, width, height) = self.staging(&texture)?;
-        let staging = staging.raw();
+        let (context, staging) = (self.context.raw(), staging.raw());
         let mut mapped = MappedSubresource {
             data: null_mut(),
             row_pitch: 0,
             depth_pitch: 0,
         };
-        unsafe {
-            copy(context, staging, texture.raw());
-            check(map(context, staging, 0, D3D11_MAP_READ, 0, &mut mapped))?;
+        loop {
+            let result = unsafe {
+                map(
+                    context,
+                    staging,
+                    0,
+                    D3D11_MAP_READ,
+                    D3D11_MAP_FLAG_DO_NOT_WAIT,
+                    &mut mapped,
+                )
+            };
+            if result != DXGI_ERROR_WAS_STILL_DRAWING {
+                check(result)?;
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(READBACK_POLL);
         }
         let pitch = mapped.row_pitch as usize;
         let image = unsafe {
-            std::slice::from_raw_parts(mapped.data.cast::<u8>(), pitch * height as usize)
+            std::slice::from_raw_parts(mapped.data.cast::<u8>(), pitch * *height as usize)
         };
-        let size = copy_upright(image, width, height, pitch, rotation, out);
+        let size = copy_upright(image, *width, *height, pitch, self.rotation, out);
         unsafe { unmap(context, staging, 0) };
-        Ok(size)
+        self.pending = false;
+        Ok(Some(size))
     }
 }
 
@@ -515,9 +559,9 @@ impl DxgiCapture {
         })
     }
 
-    /// Waits up to `wait` for the next duplicated frame and takes what it
-    /// carries. True when the picture a viewer sees changed.
-    fn acquire(&mut self, wait: Duration) -> Result<bool, HRESULT> {
+    /// Waits until `deadline` for the next duplicated frame and takes what
+    /// it carries. True when the picture a viewer sees changed.
+    fn acquire(&mut self, deadline: Instant) -> Result<bool, HRESULT> {
         let Some(duplication) = self.duplication.as_mut() else {
             return Ok(false);
         };
@@ -540,6 +584,7 @@ impl DxgiCapture {
         };
         let mut info: FrameInfo = zeroed();
         let mut resource = null_mut();
+        let wait = deadline.saturating_duration_since(Instant::now());
         let millis = wait.as_millis().min(u128::from(u32::MAX)) as u32;
         check(unsafe {
             acquire(
@@ -551,8 +596,9 @@ impl DxgiCapture {
         })?;
         let taken = Com::take(resource).and_then(|resource| {
             let mut changed = false;
-            if info.last_present_time != 0 {
-                let size = duplication.copy_image(&resource, &mut self.desktop)?;
+            if info.last_present_time != 0
+                && let Some(size) = duplication.take_image(&resource, &mut self.desktop)?
+            {
                 self.size = Some(size);
                 changed = true;
             }
@@ -583,6 +629,23 @@ impl DxgiCapture {
         taken
     }
 
+    /// Finishes a readback left from an earlier call, or acquires the next
+    /// frame and reads its image.
+    fn step(&mut self, deadline: Instant) -> Result<bool, HRESULT> {
+        let Some(pending) = self.duplication.as_ref().map(|d| d.pending) else {
+            return Ok(false);
+        };
+        let mut changed = !pending && self.acquire(deadline)?;
+        let Some(duplication) = self.duplication.as_mut() else {
+            return Ok(changed);
+        };
+        if let Some(size) = duplication.read(&mut self.desktop, deadline)? {
+            self.size = Some(size);
+            changed = true;
+        }
+        Ok(changed)
+    }
+
     fn compose(&self) -> Option<Frame> {
         let (width, height) = self.size?;
         let mut frame = Frame {
@@ -604,6 +667,7 @@ impl DxgiCapture {
     /// DXGI sends no image until something is drawn, so a still desktop
     /// starts from a GDI copy.
     fn seed(&mut self) -> Result<(), ScreenError> {
+        input::reachable()?;
         let area = displays::find(&self.display)?.area;
         let frame = gdi::grab(area, false)?;
         self.desktop = frame.data;
@@ -626,13 +690,14 @@ impl Capture for DxgiCapture {
                     },
                 )?);
             }
-            let wait = deadline.saturating_duration_since(Instant::now());
-            match self.acquire(wait) {
+            let step = self.step(deadline);
+            match step {
                 Ok(update) => changed |= update,
                 Err(result) if result as u32 == DXGI_ERROR_WAIT_TIMEOUT => break,
                 Err(result) => match logic::classify(result) {
                     Failure::Lost => {
                         // A mode change or the secure desktop; duplicate again.
+                        input::reachable()?;
                         self.duplication = None;
                         self.size = None;
                     }
