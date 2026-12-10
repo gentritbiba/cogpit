@@ -76,7 +76,7 @@ impl Injector {
                 self.mouse(kind, point, button, None)
             }
             InputEvent::Button { button, action } => {
-                let point = press_point(self.moved, cursor_location(), Instant::now());
+                let point = self.press_target(cursor_location(), Instant::now());
                 let mouse = Mouse::of(button);
                 let (kind, count) = match action {
                     Action::Down => {
@@ -108,6 +108,18 @@ impl Injector {
             }
             InputEvent::Key { code, action } => self.key(code, action == Action::Down),
             InputEvent::Text { ref text } => self.text(text),
+        }
+    }
+
+    /// A pending move's target, or the cursor; a cursor that left the
+    /// move's start shows the move applied, so it is forgotten.
+    fn press_target(&mut self, cursor: CGPoint, now: Instant) -> CGPoint {
+        match pending_move(self.moved, cursor, now) {
+            Some(to) => to,
+            None => {
+                self.moved = None;
+                cursor
+            }
         }
     }
 
@@ -211,21 +223,17 @@ struct Moved {
     at: Instant,
 }
 
-/// Where a press goes: the cursor the system reports, unless it still sits
-/// where it was before a move just posted (the system has not applied it).
-fn press_point(moved: Option<Moved>, cursor: CGPoint, now: Instant) -> CGPoint {
+/// The target of a move just posted that the system has not applied yet:
+/// the reported cursor still sits where it was before the move.
+fn pending_move(moved: Option<Moved>, cursor: CGPoint, now: Instant) -> Option<CGPoint> {
     let near = |a: CGPoint, b: CGPoint| {
         (a.x - b.x).abs() <= CURSOR_SLOP && (a.y - b.y).abs() <= CURSOR_SLOP
     };
-    match moved {
-        Some(moved)
-            if now.saturating_duration_since(moved.at) < MOVE_SETTLE
-                && near(cursor, moved.from) =>
-        {
-            moved.to
-        }
-        _ => cursor,
-    }
+    moved
+        .filter(|moved| {
+            now.saturating_duration_since(moved.at) < MOVE_SETTLE && near(cursor, moved.from)
+        })
+        .map(|moved| moved.to)
 }
 
 /// The global point under a normalized position on `target`.
@@ -404,22 +412,36 @@ mod tests {
     }
 
     #[test]
-    fn presses_follow_a_pending_move_and_otherwise_the_cursor() {
+    fn a_move_is_pending_until_the_cursor_leaves_its_start() {
         let at = Instant::now();
         let from = CGPoint { x: 100.0, y: 100.0 };
         let to = CGPoint { x: 5.0, y: 6.0 };
         let moved = Some(Moved { from, to, at });
         let soon = at + Duration::from_millis(10);
-        // The system has not applied the move yet.
-        assert_eq!(press_point(moved, from, soon), to);
-        // It has.
-        assert_eq!(press_point(moved, to, soon), to);
-        // The person moved the mouse since, even right after the move.
+        assert_eq!(pending_move(moved, from, soon), Some(to));
+        assert_eq!(pending_move(moved, to, soon), None);
         let elsewhere = CGPoint { x: 300.0, y: 40.0 };
-        assert_eq!(press_point(moved, elsewhere, soon), elsewhere);
-        // A later request with the cursor back where it started.
-        assert_eq!(press_point(moved, from, at + MOVE_SETTLE), from);
-        assert_eq!(press_point(None, from, soon), from);
+        assert_eq!(pending_move(moved, elsewhere, soon), None);
+        assert_eq!(pending_move(moved, from, at + MOVE_SETTLE), None);
+        assert_eq!(pending_move(None, from, soon), None);
+    }
+
+    #[test]
+    fn a_press_that_sees_the_move_applied_forgets_it() {
+        // A -> B posted, a press sees B, then the person returns to A.
+        let mut injector = Injector {
+            source: None,
+            moved: None,
+            buttons: BTreeSet::new(),
+            modifiers: BTreeSet::new(),
+            clicks: Clicks::default(),
+        };
+        let at = Instant::now();
+        let a = CGPoint { x: 100.0, y: 100.0 };
+        let b = CGPoint { x: 5.0, y: 6.0 };
+        injector.moved = Some(Moved { from: a, to: b, at });
+        assert_eq!(injector.press_target(b, at), b);
+        assert_eq!(injector.press_target(a, at + Duration::from_millis(20)), a);
     }
 
     #[test]
