@@ -172,18 +172,25 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
 }
 
 /**
- * Change the mode; turning sharing off also forgets the agents present. It
- * takes effect and is announced at once; the promise settles with the write.
+ * Change the mode. Turning sharing off, which also forgets the agents present,
+ * takes effect and is announced at once, and the promise settles with the
+ * write; turning it on or up is announced once saved (`changeScreenMode`).
  */
 export async function setScreenMode(mode: ScreenMode): Promise<void> {
+  const before = screenMode()
   const written = changeScreenMode(mode)
   if (mode === "off") {
     agents.clear()
     activity = null
     scheduleExpiry()
   }
-  notify()
-  await written
+  const announced = mode === "off" || screenMode() !== before
+  if (announced) notify()
+  try {
+    await written
+  } finally {
+    if (!announced && screenMode() !== before) notify()
+  }
 }
 
 export function __resetScreenStateForTest(clock?: () => number): void {

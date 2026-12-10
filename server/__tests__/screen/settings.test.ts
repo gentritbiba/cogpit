@@ -1,0 +1,115 @@
+// @vitest-environment node
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const write = vi.hoisted(() => ({ fail: false, gate: null as Promise<void> | null }))
+vi.mock("../../atomicJsonFile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../atomicJsonFile")>()
+  return {
+    ...actual,
+    writeOwnerOnlyJson: async (...args: Parameters<typeof actual.writeOwnerOnlyJson>) => {
+      if (write.gate) await write.gate
+      if (write.fail) throw new Error("disk full")
+      return actual.writeOwnerOnlyJson(...args)
+    },
+  }
+})
+const fsWrites = vi.hoisted(() => ({ fail: false, failWrite: false }))
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>()
+  return {
+    ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      if (fsWrites.fail || fsWrites.failWrite) throw new Error("read-only")
+      return actual.writeFile(...args)
+    },
+    unlink: async (...args: Parameters<typeof actual.unlink>) => {
+      if (fsWrites.fail) throw Object.assign(new Error("read-only"), { code: "EROFS" })
+      return actual.unlink(...args)
+    },
+  }
+})
+
+import { getDataRoot, setDataRoot } from "../../config"
+import { __resetScreenSettingsForTest, changeScreenMode, retryUnsavedRevocation, screenMode, sharingGeneration } from "../../screen/settings"
+
+const previousDataRoot = getDataRoot()
+let dir: string
+const file = () => join(dir, "screen.json")
+const stored = async () => JSON.parse(await readFile(file(), "utf-8")) as unknown
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "cogpit-screen-settings-"))
+  setDataRoot(dir)
+  __resetScreenSettingsForTest()
+  write.fail = false
+  write.gate = null
+  fsWrites.fail = false
+  fsWrites.failWrite = false
+})
+afterEach(() => rm(dir, { recursive: true, force: true }))
+afterAll(() => setDataRoot(previousDataRoot))
+
+/** As after a restart: the mode is read from the file again. */
+function reload(): string {
+  __resetScreenSettingsForTest()
+  return screenMode()
+}
+
+describe("screen sharing settings", () => {
+  it("turns sharing on only once it is saved, and a failed save leaves it as it was", async () => {
+    write.fail = true
+    await expect(changeScreenMode("control")).rejects.toThrow("disk full")
+    expect(screenMode()).toBe("off")
+    write.fail = false
+    const generation = sharingGeneration()
+    await changeScreenMode("view")
+    expect(screenMode()).toBe("view")
+    expect(sharingGeneration()).toBe(generation + 1)
+  })
+
+  it("never lets a pending turn-on outlast a later Stop", async () => {
+    let release!: () => void
+    write.gate = new Promise<void>((resolve) => { release = resolve })
+    const raising = changeScreenMode("control")
+    const stopping = changeScreenMode("off")
+    expect(screenMode()).toBe("off")
+    release()
+    await Promise.all([raising, stopping])
+    expect(screenMode()).toBe("off")
+    expect(await stored()).toEqual({ mode: "off" })
+  })
+
+  it("saves off in place when the atomic write fails, so a restart keeps it off", async () => {
+    await changeScreenMode("control")
+    write.fail = true
+    await changeScreenMode("off")
+    expect(await stored()).toEqual({ mode: "off" })
+    expect(reload()).toBe("off")
+  })
+
+  it("removes the file when it cannot be written at all", async () => {
+    await changeScreenMode("view")
+    write.fail = true
+    fsWrites.failWrite = true
+    await changeScreenMode("off")
+    await expect(readFile(file(), "utf-8")).rejects.toThrow()
+    expect(reload()).toBe("off")
+  })
+
+  it("keeps off in memory when nothing can be saved, and saves it on the next try", async () => {
+    await writeFile(file(), JSON.stringify({ mode: "control" }))
+    expect(reload()).toBe("control")
+    write.fail = true
+    fsWrites.fail = true
+    await expect(changeScreenMode("off")).rejects.toThrow("disk full")
+    expect(screenMode()).toBe("off")
+    write.fail = false
+    fsWrites.fail = false
+    await retryUnsavedRevocation()
+    expect(retryUnsavedRevocation()).toBeNull()
+    expect(reload()).toBe("off")
+  })
+})

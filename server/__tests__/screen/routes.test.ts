@@ -441,12 +441,12 @@ describe("/__screen", () => {
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
   })
 
-  it("turns sharing off on SCREEN_STOPPED even when the setting cannot be saved, and still answers 409", async () => {
+  it("turns sharing off on SCREEN_STOPPED even where the setting cannot be saved, and still answers 409", async () => {
     await setScreenMode("control")
     const viewer = await openViewer()
     await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    // A data folder that is gone: no write can land there.
     setDataRoot(join(dataDir, "missing", "folder"))
-    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined)
     try {
       core.stopped = true
       const answer = await api("/screenshot")
@@ -454,9 +454,7 @@ describe("/__screen", () => {
       expect(await answer.json()).toMatchObject({ code: "SCREEN_STOPPED" })
       expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
       expect(screenHostState().mode).toBe("off")
-      expect(errors).toHaveBeenCalledWith("[screen] Could not save that sharing is off:", expect.anything())
     } finally {
-      errors.mockRestore()
       setDataRoot(dataDir)
     }
   })

@@ -13,7 +13,7 @@ import {
 } from "../../shared/screen/types"
 import { hasSameOrigin } from "../security"
 import { screenCoreRequest, type CoreAnswer } from "./core"
-import { screenMode, sharingGeneration } from "./settings"
+import { retryUnsavedRevocation, screenMode, sharingGeneration } from "./settings"
 import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
 
 /** A refusal or failure with the status and code the routes answer and the CLI explains. */
@@ -294,7 +294,8 @@ export async function stopScreenSharing(): Promise<void> {
  * earlier session, or a second report, changes nothing.
  */
 export async function screenStoppedBySystem(admitted: number): Promise<void> {
-  if (screenMode() === "off" || admitted !== sharingGeneration()) return
+  if (screenMode() === "off") return retryUnsavedRevocation() ?? undefined
+  if (admitted !== sharingGeneration()) return
   await stopScreenSharing()
 }
 
