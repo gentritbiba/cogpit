@@ -93,7 +93,13 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
     }
     // A raise someone has since changed their mind about is not saved either.
     if (!lowers && request !== requests) return
-    await writeOwnerOnlyJson(path, { mode: next })
+    try {
+      await writeOwnerOnlyJson(path, { mode: next })
+    } catch (error) {
+      // An earlier write may have left a mode that was never accepted: put back the one in effect.
+      await (screenMode() === "off" ? persistOff(path) : writeOwnerOnlyJson(path, { mode: screenMode() })).catch(() => undefined)
+      throw error
+    }
     unsavedOff = null
     if (lowers || request !== requests) return
     if (screenMode() === "off") generation++

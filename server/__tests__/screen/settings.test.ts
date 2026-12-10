@@ -4,14 +4,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const write = vi.hoisted(() => ({ fail: false, gate: null as Promise<void> | null }))
+const write = vi.hoisted(() => ({ fail: false, gate: null as Promise<void> | null, calls: 0, failCall: 0 }))
 vi.mock("../../atomicJsonFile", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../atomicJsonFile")>()
   return {
     ...actual,
     writeOwnerOnlyJson: async (...args: Parameters<typeof actual.writeOwnerOnlyJson>) => {
+      const call = ++write.calls
       if (write.gate) await write.gate
-      if (write.fail) throw new Error("disk full")
+      if (write.fail || call === write.failCall) throw new Error("disk full")
       return actual.writeOwnerOnlyJson(...args)
     },
   }
@@ -46,6 +47,8 @@ beforeEach(async () => {
   __resetScreenSettingsForTest()
   write.fail = false
   write.gate = null
+  write.calls = 0
+  write.failCall = 0
   fsWrites.fail = false
   fsWrites.failWrite = false
 })
@@ -155,5 +158,20 @@ describe("screen sharing settings", () => {
     await expect(changeScreenMode("off")).rejects.toThrow()
     expect(screenMode()).toBe("off")
     expect(reload()).toBe("control")
+  })
+
+  it("puts back the mode in effect when a raise superseded mid-write is followed by a failed one", async () => {
+    let release!: () => void
+    write.gate = new Promise<void>((resolve) => { release = resolve })
+    const first = changeScreenMode("control")
+    // The first write has entered and waits; the second request supersedes it.
+    await vi.waitFor(() => expect(write.calls).toBe(1))
+    const second = changeScreenMode("view")
+    write.failCall = 2
+    release()
+    await first
+    await expect(second).rejects.toThrow("disk full")
+    expect(screenMode()).toBe("off")
+    expect(reload()).toBe("off")
   })
 })
