@@ -4,11 +4,14 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { sessionApiPlugin } from './server/api-plugin'
 import { ptyPlugin } from './server/pty-plugin'
+import { devScreenBackend } from './server/core/devScreen'
 import { bundleBoundary } from './build/bundleBoundary'
 import { editionAliases } from './build/editionAliases'
 import { VIEW_LIBRARY_IDS, viewLibraryAliases } from './build/viewLibraryAliases'
 import { chunkFileNames, editionUiBanner, manualChunks } from './build/manualChunks'
 import { themeBootstrap } from './build/themeBootstrap'
+
+const screenBackend = devScreenBackend()
 
 export default defineConfig({
   worker: { format: "es" },
@@ -21,8 +24,8 @@ export default defineConfig({
       },
     }),
     tailwindcss(),
-    sessionApiPlugin(),
-    ptyPlugin(),
+    sessionApiPlugin({ screenBackend }),
+    ptyPlugin({ screenBackend }),
     bundleBoundary(),
     editionUiBanner(),
   ],

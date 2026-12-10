@@ -28,6 +28,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub struct AppConfig {
     /// Cogpit's user-data directory (config, plugin state, caches).
     pub data_dir: PathBuf,
+    /// Forces a screen backend by name. Only tests and the dev server's
+    /// switch set it (to `fake`); packaged builds never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_backend: Option<String>,
 }
 
 /// The single line the server writes to the core's stdin at spawn.
@@ -57,6 +61,11 @@ mod tests {
             serde_json::from_str(r#"{"secret":"s","config":{"dataDir":"/tmp/x"}}"#).unwrap();
         assert_eq!(boot.secret, "s");
         assert_eq!(boot.config.data_dir, PathBuf::from("/tmp/x"));
+        assert_eq!(boot.config.screen_backend, None);
+
+        let forced: AppConfig =
+            serde_json::from_str(r#"{"dataDir":"/tmp/x","screenBackend":"fake"}"#).unwrap();
+        assert_eq!(forced.screen_backend.as_deref(), Some("fake"));
     }
 
     #[test]

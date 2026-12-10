@@ -84,7 +84,8 @@ sides read.
 
 1. TS spawns the binary with `windowsHide` and writes one JSON line to its
    stdin: `{"secret": …, "config": {"dataDir": …}}` (`BootMessage`, with
-   `AppConfig`). Neither the secret nor the config goes through argv or the
+   `AppConfig`; tests and the dev server's screen switch add
+   `"screenBackend": "fake"`). Neither the secret nor the config goes through argv or the
    environment, where other local processes can read them.
 2. Core binds `127.0.0.1:0` and prints one line to stdout:
    `{"port": …, "version": …, "protocol": 1}`. A protocol mismatch makes TS
@@ -219,6 +220,38 @@ The Windows module (`backend/windows.rs`) is the workspace's one exception to
 `unsafe_code = "forbid"`; every unsafe block states its invariant, and a test
 keeps unsafe code out of every other file.
 
+## Screen (`core-screen`)
+
+Screen control lives in core from the start; there was no TypeScript version.
+`/v1/screen` serves status, permissions, screenshots, input and clipboard over
+HTTP and a viewer's stream over a WebSocket. The TS server forwards and relays
+to it after deciding access and the sharing mode, which core never sees.
+
+- **Backends** (`src/backend/`): one per way of reaching a desktop, behind a
+  blocking `Backend` trait the crate calls from its own threads. Linux picks
+  `wlr` on a wlroots compositor, else the desktop `portal` on Wayland, else
+  `x11`; macOS and Windows have their own. When the core inherits no desktop
+  session (a system service), `backend/session.rs` looks for the user's in
+  their runtime directory and `/tmp/.X11-unix`. Selection runs on first use and
+  again while nothing is available. `fake` (two synthetic displays that record
+  input) is chosen only by the boot config.
+- **Captures** (`src/pipeline/capture.rs`): one thread per display, shared by
+  every stream and screenshot watching it, stopped once the last leaves.
+  Viewers see only the latest frame; each encodes it at its own size
+  (`fast_image_resize`, then `jpeg-encoder`) and sends it only while fewer than
+  two frames await its ack, at most `fps` a second. An idle screen sends
+  nothing.
+- **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
+  `text`) and composites (`click`, `drag`, `press`) the crate expands, with
+  coordinates normalized to the display. Keys are W3C `code` names, mapped per
+  platform in `src/keys/`. A stream that closes lets go of keys and buttons it
+  still holds.
+- **Static Linux core**: the released Linux core is a static musl binary, so
+  Linux backends use pure-Rust protocol crates only; nothing links or dlopens
+  libX11, libwayland, libpipewire or any other C library.
+- Only `src/backend/<platform>/` modules may use unsafe code
+  (`tests/unsafe_scope.rs`).
+
 ## Not ported in stage A
 
 | What | Why |
@@ -240,7 +273,9 @@ keeps unsafe code out of every other file.
 - The Rust gates: `cargo fmt --all --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test`. CI runs them in
   a separate Linux job (and `cargo test` on one Windows shard), and builds the
-  core before the Vitest suites on Linux and Windows.
+  core before the Vitest suites on Linux and Windows. The Linux job also lints
+  `core-screen` for `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, whose
+  backends compile only for those targets.
 - `server/__tests__/core/` tests the supervisor, forwarder and relay against
   the real binary; route tests in `server/__tests__/routes/` go through it too.
 - `check:public-clone` shares this checkout's `CARGO_TARGET_DIR` with its
