@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const IPC_TIMEOUT: Duration = Duration::from_millis(200);
@@ -28,18 +29,28 @@ pub(super) fn instance_dir(runtime_dir: &Path, wayland_socket: &Path) -> Option<
 
 /// Whether `ecosystem:enforce_permissions` is on, when the IPC answers
 /// within `within`. The question runs on its own thread, so not even a
-/// connect to a stuck socket holds the caller longer.
+/// connect to a stuck socket holds the caller longer, and only one runs at
+/// a time, so a stuck one is never joined by more.
 pub(super) fn enforces_permissions(instance: &Path, within: Duration) -> Option<bool> {
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return None;
+    }
     let (answer, answered) = std::sync::mpsc::channel();
     let socket = instance.join(".socket.sock");
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("screen-hyprland".into())
         .spawn(move || {
             let _ = answer.send(ask(&socket));
-        })
-        .ok()?;
+            ASKING.store(false, Ordering::SeqCst);
+        });
+    if spawned.is_err() {
+        ASKING.store(false, Ordering::SeqCst);
+        return None;
+    }
     answered.recv_timeout(within).ok().flatten()
 }
+
+static ASKING: AtomicBool = AtomicBool::new(false);
 
 fn ask(socket: &Path) -> Option<bool> {
     let mut stream = UnixStream::connect(socket).ok()?;
@@ -105,11 +116,30 @@ mod tests {
         assert_eq!(parse_option("no such option"), None);
     }
 
+    /// One test: the one-question-at-a-time flag is process-wide.
     #[test]
-    fn the_answer_comes_over_the_ipc_socket() {
+    fn the_answer_comes_over_the_ipc_socket_one_question_at_a_time() {
         let instance = tempfile::tempdir().unwrap();
         let listener =
             std::os::unix::net::UnixListener::bind(instance.path().join(".socket.sock")).unwrap();
+
+        // A Hyprland that never answers: the caller gives up at its limit,
+        // and a second question meanwhile does not open another connection.
+        assert_eq!(
+            enforces_permissions(instance.path(), Duration::from_millis(20)),
+            None
+        );
+        assert_eq!(
+            enforces_permissions(instance.path(), Duration::from_millis(20)),
+            None
+        );
+        let (_silent, _) = listener.accept().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "a second question connected");
+        listener.set_nonblocking(false).unwrap();
+        // The stuck question ends at its socket timeout.
+        std::thread::sleep(IPC_TIMEOUT * 2);
+
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 64];

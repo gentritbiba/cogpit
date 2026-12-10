@@ -71,8 +71,8 @@ enum Source {
 pub(super) struct ClipboardState {
     offers: HashMap<ObjectId, (Offer, Vec<String>)>,
     selection: Option<ObjectId>,
-    /// What we offer, until another program takes the clipboard.
-    source: Option<Source>,
+    /// What we offer and its text, until another program takes the clipboard.
+    source: Option<(Source, Arc<str>)>,
     finished: bool,
 }
 
@@ -98,7 +98,7 @@ impl ClipboardState {
         if self
             .source
             .as_ref()
-            .is_some_and(|ours| ours.id() == *source)
+            .is_some_and(|(ours, _)| ours.id() == *source)
         {
             self.source = None;
         }
@@ -164,6 +164,13 @@ impl DataControl {
 
     /// The clipboard's text, or `None` when it holds none.
     pub fn get(client: &Client) -> Result<Option<String>, ScreenError> {
+        // While our own source holds the clipboard its text is ours to give:
+        // no transfer, so busy paste writers never turn it empty. The
+        // roundtrip lets a `cancelled` already sent arrive first.
+        client.roundtrip(READ_TIMEOUT)?;
+        if let Some((_, text)) = &client.shared.lock().clipboard.source {
+            return Ok(Some(text.to_string()));
+        }
         for _ in 0..READ_ATTEMPTS {
             let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC).map_err(|error| {
                 ScreenError::Other(format!("could not read the clipboard: {error}"))
@@ -226,7 +233,7 @@ impl DataControl {
             }
             let source = match self {
                 Self::Ext { manager, device } => {
-                    let source = manager.create_data_source(&client.qh, text);
+                    let source = manager.create_data_source(&client.qh, text.clone());
                     for mime in TEXT_TYPES {
                         source.offer(mime.into());
                     }
@@ -234,7 +241,7 @@ impl DataControl {
                     Source::Ext(source)
                 }
                 Self::Wlr { manager, device } => {
-                    let source = manager.create_data_source(&client.qh, text);
+                    let source = manager.create_data_source(&client.qh, text.clone());
                     for mime in TEXT_TYPES {
                         source.offer(mime.into());
                     }
@@ -242,7 +249,7 @@ impl DataControl {
                     Source::Wlr(source)
                 }
             };
-            state.clipboard.source = Some(source);
+            state.clipboard.source = Some((source, text));
         }
         client.roundtrip(READ_TIMEOUT)
     }
@@ -286,7 +293,7 @@ fn read_all(fd: OwnedFd, deadline: Instant) -> Result<Vec<u8>, ScreenError> {
 }
 
 /// Hands our text to a program pasting it, off the dispatch thread: the
-/// reader may be slow, and it may be us. A reader that stops reading is
+/// reader may be slow. A reader that stops reading is
 /// given up on after [`WRITE_TIMEOUT`], and at most [`MAX_WRITERS`] pastes
 /// are served at once (more get an empty pipe), so stalled readers cannot
 /// pile up threads.
