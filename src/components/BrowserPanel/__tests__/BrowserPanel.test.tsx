@@ -16,9 +16,7 @@ import { type SessionView, EMPTY_SESSION_DIGEST } from "../../../../shared/sessi
 vi.mock("@/hooks/useBrowserSessions", () => ({
   useBrowserSessions: (enabled: boolean) => sessionsDouble(enabled),
 }))
-vi.mock("@/hooks/useBrowserSocket", async (importOriginal) => ({
-  // `releaseFrame` stays real: the viewport frees the frames it is handed.
-  ...(await importOriginal<typeof import("@/hooks/useBrowserSocket")>()),
+vi.mock("@/hooks/useBrowserSocket", () => ({
   useBrowserSocket: (session: string | null) => socketDouble(session),
 }))
 // Wrapped in the same memo the panel relies on, so a re-render here means the

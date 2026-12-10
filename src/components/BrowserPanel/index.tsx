@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { TriangleAlert, X } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/Spinner"
 import { useBrowserSessions, type BrowserActionResult } from "@/hooks/useBrowserSessions"
 import { useBrowserSocket } from "@/hooks/useBrowserSocket"
@@ -12,13 +10,14 @@ import { copyToClipboard } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import type { BrowserSessionInfo } from "../../../shared/browser/types"
 import { latestBrowserActivity, type BrowserAgentActivity } from "../../../shared/session/browserActivity"
-import { AgentCaption } from "./AgentCaption"
+import { AgentCaption, type AgentCaptionContent } from "./AgentCaption"
 import { BrowserListFailed, BrowserNoneYet, BrowserNotInstalled, BrowserStopped } from "./BrowserEmptyState"
 import { BrowserNavBar } from "./BrowserNavBar"
 import { BrowserSessionBar } from "./BrowserSessionBar"
 import { browserLabel, canDrive, DEFAULT_BROWSER, drivenBrowser, homeBrowser } from "./browserSessions"
 import { BrowserSkillDialog } from "./BrowserSkillDialog"
 import { BrowserViewport } from "./BrowserViewport"
+import { ProblemStrip } from "./ProblemStrip"
 import { BrowserAnnotator, freezeFrame, type FrozenFrame } from "./BrowserAnnotator"
 import type { BrowserContext, ComposerAttachment } from "../../../shared/session/composerContext"
 
@@ -41,6 +40,10 @@ const MANUAL_HOLD_MS = 10_000
 /** No frame for this long means the page is standing still, not that it broke. */
 const STILL_AFTER_MS = 3_000
 const NO_SESSIONS: BrowserSessionInfo[] = []
+
+function browserCaption(activity: BrowserAgentActivity): AgentCaptionContent {
+  return { stamp: `${activity.toolCallId}:${activity.done}`, text: activity.command, status: activity.done ? "ran" : "running" }
+}
 
 function sameActivity(a: BrowserAgentActivity | null, b: BrowserAgentActivity | null): boolean {
   return a === b || (a !== null && b !== null && shallowEqual(a, b))
@@ -256,7 +259,7 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
               readOnly={!drive}
             />
             {reconnecting && <ReconnectingBanner />}
-            <AgentCaption activity={activity && driven === selected ? activity : null} />
+            <AgentCaption caption={activity && driven === selected ? browserCaption(activity) : null} />
           </>
         )}
         {!notInstalled && !listFailed && (status === null || listed) && !stopped && !live && (
@@ -309,18 +312,6 @@ function ReconnectingBanner() {
       >
         Reconnecting…
       </span>
-    </div>
-  )
-}
-
-function ProblemStrip({ message, onDismiss }: { message: string; onDismiss: () => void }) {
-  return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">
-      <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{message}</span>
-      <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismiss}>
-        <X data-icon="inline-start" />
-      </Button>
     </div>
   )
 }

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { devicePrefix } from "@/lib/device"
+import { createFrameSink, releaseFrame } from "@/lib/frameSink"
+import { openReconnectingSocket, type ReconnectingSocket } from "@/lib/reconnectingSocket"
 import { decodeFrame, type FrameHeader } from "../../shared/browser/frames"
 import type {
   BrowserClientMessage,
@@ -10,7 +12,7 @@ import type {
 /**
  * The viewer half of the `/__browser` transport: one socket per selected
  * browser, JSON state in one direction, JPEG frames in the other. Connect,
- * backoff and teardown mirror `usePtySocket`; the frame path is what differs.
+ * backoff and teardown live in `openReconnectingSocket`; the frame path is what differs.
  */
 
 type StatusMessage = Extract<BrowserServerMessage, { type: "status" }>
@@ -18,7 +20,7 @@ type PageMessage = Extract<BrowserServerMessage, { type: "page" }>
 
 export type BrowserSocketStatus = "idle" | "connecting" | "connected" | "disconnected"
 
-/** A decoded frame and the bitmap it paints. Whoever paints it releases it; see `releaseFrame`. */
+/** A decoded frame and the bitmap it paints. Whoever paints it releases it; see `releaseFrame` in `@/lib/frameSink`. */
 export interface BrowserFrame {
   bitmap: ImageBitmap
   header: FrameHeader
@@ -46,8 +48,6 @@ export interface UseBrowserSocket {
   send: (message: BrowserClientMessage) => void
 }
 
-const INITIAL_RECONNECT_DELAY = 500
-const MAX_RECONNECT_DELAY = 5000
 const NO_TABS: BrowserTab[] = []
 
 function socketUrl(session: string): string {
@@ -82,16 +82,6 @@ function sameTabs(a: BrowserTab[], b: BrowserTab[]): boolean {
 }
 
 /**
- * A frame holds a decoder resource. The hook frees the frames it never shows;
- * a frame it hands out belongs to whoever paints it, which frees it once it is
- * off screen — a bitmap closed while a paint is still pending throws.
- */
-export function releaseFrame(frame: BrowserFrame | null): void {
-  if (!frame) return
-  frame.bitmap.close()
-}
-
-/**
  * `onClipboard` carries text the page copied. It is held in a ref, so a caller
  * that re-creates it never reconnects the socket.
  */
@@ -111,9 +101,8 @@ export function useBrowserSocket(
   // The page each frame is attributed to, read synchronously as frames arrive.
   const pageRef = useRef<{ page: PageMessage | null; generation: number }>({ page: null, generation: 0 })
 
-  const wsRef = useRef<WebSocket | null>(null)
+  const socketRef = useRef<ReconnectingSocket | null>(null)
   const frameRef = useRef<BrowserFrame | null>(null)
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onClipboardRef = useRef(onClipboard)
   useEffect(() => {
     onClipboardRef.current = onClipboard
@@ -136,40 +125,24 @@ export function useBrowserSocket(
     }
     const name = session
 
-    // Frames decode asynchronously; `run` is what a late resolution checks
-    // itself against, so a torn-down session never paints and never leaks.
-    const run = { alive: true, issued: 0, applied: 0 }
-    let delay = INITIAL_RECONNECT_DELAY
-
-    // Showing a frame hands its bitmap to the viewer; only a frame nobody ever
-    // saw is freed here, plus whatever is still out when the session ends.
-    function show(next: BrowserFrame, sequence: number): void {
-      if (!run.alive || sequence <= run.applied) {
-        releaseFrame(next)
-        return
-      }
-      run.applied = sequence
+    // Showing a frame hands its bitmap to the viewer; whatever is still out
+    // when the session ends is freed here.
+    const sink = createFrameSink<BrowserFrame>((next) => {
       frameRef.current = next
       setFrame(next)
       setLastFrameAt(Date.now())
-    }
+    })
 
     function receiveFrame(buffer: ArrayBuffer): void {
-      let header: FrameHeader
-      let blob: Blob
+      let decoded: ReturnType<typeof decodeFrame>
       try {
-        const decoded = decodeFrame(new Uint8Array(buffer))
-        header = decoded.header
-        blob = new Blob([decoded.jpeg], { type: "image/jpeg" })
+        decoded = decodeFrame(new Uint8Array(buffer))
       } catch {
         return
       }
-      const sequence = ++run.issued
+      const { header } = decoded
       const { page: drawnFor, generation } = pageRef.current
-      void createImageBitmap(blob).then(
-        (bitmap) => show({ bitmap, header, page: drawnFor, pageGeneration: generation }, sequence),
-        () => undefined,
-      )
+      sink.push(decoded.jpeg, (bitmap) => ({ bitmap, header, page: drawnFor, pageGeneration: generation }))
     }
 
     function receiveText(raw: string): void {
@@ -201,63 +174,24 @@ export function useBrowserSocket(
       }
     }
 
-    function connect(): void {
-      if (!run.alive) return
-      const existing = wsRef.current
-      if (existing && existing.readyState !== WebSocket.CLOSED) return
-
-      setStatus("connecting")
-      const ws = new WebSocket(socketUrl(name))
-      ws.binaryType = "arraybuffer"
-      wsRef.current = ws
-
-      ws.onopen = () => {
-        if (!run.alive) {
-          ws.close()
-          return
-        }
-        delay = INITIAL_RECONNECT_DELAY
-        setStatus("connected")
-      }
-
-      ws.onmessage = (event: MessageEvent) => {
-        if (!run.alive) return
-        if (typeof event.data === "string") receiveText(event.data)
-        else if (event.data instanceof ArrayBuffer) receiveFrame(event.data)
-      }
-
-      ws.onclose = () => {
-        if (!run.alive) return
-        wsRef.current = null
-        setStatus("disconnected")
-        const wait = delay
-        delay = Math.min(delay * 2, MAX_RECONNECT_DELAY)
-        reconnectTimerRef.current = setTimeout(connect, wait)
-      }
-    }
-
-    connect()
+    const socket = openReconnectingSocket(socketUrl(name), {
+      onStatus: (next) => setStatus(next),
+      onText: receiveText,
+      onBinary: receiveFrame,
+    })
+    socketRef.current = socket
 
     return () => {
-      run.alive = false
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current)
-        reconnectTimerRef.current = null
-      }
-      const ws = wsRef.current
-      wsRef.current = null
-      if (ws) {
-        ws.onclose = null
-        ws.close()
-      }
+      sink.close()
+      socket.close()
+      socketRef.current = null
       releaseFrame(frameRef.current)
       frameRef.current = null
     }
   }, [session])
 
   const send = useCallback((message: BrowserClientMessage) => {
-    const ws = wsRef.current
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message))
+    socketRef.current?.send(JSON.stringify(message))
   }, [])
 
   return { status, state, page, tabs, followed, frame, lastFrameAt, pageGeneration, error, send }
