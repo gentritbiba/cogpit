@@ -269,6 +269,22 @@ mod desktop_tests {
 
     #[test]
     #[ignore = "needs a wlroots compositor"]
+    fn wlr_concurrent_clipboard_sets_keep_the_last_selected() {
+        let backend = backend(Protocol::Ext);
+        let texts: Vec<String> = (0..8).map(|n| format!("concurrent set {n}")).collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let backend = backend.clone();
+                scope.spawn(move || backend.clipboard_set(text).unwrap());
+            }
+        });
+        // The source the compositor selected last must still be alive.
+        let got = backend.clipboard_get().unwrap().unwrap();
+        assert!(texts.contains(&got), "{got:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a wlroots compositor"]
     fn wlr_refuses_an_unknown_display() {
         let backend = backend(Protocol::Ext);
         assert!(matches!(

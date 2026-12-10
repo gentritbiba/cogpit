@@ -3,8 +3,6 @@
 //! same shape; one macro writes the handlers for each.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,6 +35,9 @@ const TEXT_TYPES: [&str; 5] = [
     "TEXT",
 ];
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Reads retried when the clipboard changed under one.
+const READ_ATTEMPTS: usize = 3;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -160,66 +161,80 @@ impl DataControl {
 
     /// The clipboard's text, or `None` when it holds none.
     pub fn get(client: &Client) -> Result<Option<String>, ScreenError> {
-        let (offer, mime) = {
-            let state = client.shared.lock();
-            if let Some(lost) = &state.lost {
-                return Err(lost_error(lost));
-            }
-            let clipboard = &state.clipboard;
-            if clipboard.finished {
-                return Err(finished());
-            }
-            let Some((offer, mimes)) = clipboard
-                .selection
-                .as_ref()
-                .and_then(|id| clipboard.offers.get(id))
-            else {
-                return Ok(None);
+        for _ in 0..READ_ATTEMPTS {
+            let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC).map_err(|error| {
+                ScreenError::Other(format!("could not read the clipboard: {error}"))
+            })?;
+            let asked = {
+                let state = client.shared.lock();
+                if let Some(lost) = &state.lost {
+                    return Err(lost_error(lost));
+                }
+                let clipboard = &state.clipboard;
+                if clipboard.finished {
+                    return Err(finished());
+                }
+                let Some((id, (offer, mimes))) = clipboard
+                    .selection
+                    .as_ref()
+                    .and_then(|id| Some((id, clipboard.offers.get(id)?)))
+                else {
+                    return Ok(None);
+                };
+                let Some(mime) = TEXT_TYPES
+                    .iter()
+                    .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
+                else {
+                    return Ok(None);
+                };
+                // Asked under the lock: the dispatch thread destroys a
+                // superseded offer only while holding it.
+                offer.receive(mime, write.as_fd());
+                id.clone()
             };
-            let Some(mime) = TEXT_TYPES
-                .iter()
-                .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
-            else {
-                return Ok(None);
-            };
-            (offer.clone(), *mime)
-        };
-        let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC).map_err(|error| {
-            ScreenError::Other(format!("could not read the clipboard: {error}"))
-        })?;
-        offer.receive(mime, write.as_fd());
-        client.flush()?;
-        drop(write);
-        let bytes = read_all(read, Instant::now() + READ_TIMEOUT)?;
-        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+            client.flush()?;
+            drop(write);
+            let bytes = read_all(read, Instant::now() + READ_TIMEOUT)?;
+            // A compositor may drop a request to an offer the clipboard
+            // moved on from; the closed pipe then reads as empty.
+            let moved_on = client.shared.lock().clipboard.selection.as_ref() != Some(&asked);
+            if !(bytes.is_empty() && moved_on) {
+                return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+        Err(ScreenError::Other(
+            "The clipboard kept changing while Cogpit read it".into(),
+        ))
     }
 
     /// Offers `text` as the clipboard until another program takes it.
     pub fn set(&self, client: &Client, text: &str) -> Result<(), ScreenError> {
         let text: Arc<str> = text.into();
-        let source = match self {
-            Self::Ext { manager, device } => {
-                let source = manager.create_data_source(&client.qh, text);
-                for mime in TEXT_TYPES {
-                    source.offer(mime.into());
-                }
-                device.set_selection(Some(&source));
-                Source::Ext(source)
-            }
-            Self::Wlr { manager, device } => {
-                let source = manager.create_data_source(&client.qh, text);
-                for mime in TEXT_TYPES {
-                    source.offer(mime.into());
-                }
-                device.set_selection(Some(&source));
-                Source::Wlr(source)
-            }
-        };
         {
+            // Under the lock, so the source the compositor selects last is
+            // the one kept: a concurrent set cannot store an older one over it.
             let mut state = client.shared.lock();
             if state.clipboard.finished {
                 return Err(finished());
             }
+            let source = match self {
+                Self::Ext { manager, device } => {
+                    let source = manager.create_data_source(&client.qh, text);
+                    for mime in TEXT_TYPES {
+                        source.offer(mime.into());
+                    }
+                    device.set_selection(Some(&source));
+                    Source::Ext(source)
+                }
+                Self::Wlr { manager, device } => {
+                    let source = manager.create_data_source(&client.qh, text);
+                    for mime in TEXT_TYPES {
+                        source.offer(mime.into());
+                    }
+                    device.set_selection(Some(&source));
+                    Source::Wlr(source)
+                }
+            };
             state.clipboard.source = Some(source);
         }
         client.roundtrip(READ_TIMEOUT)
@@ -264,14 +279,34 @@ fn read_all(fd: OwnedFd, deadline: Instant) -> Result<Vec<u8>, ScreenError> {
 }
 
 /// Hands our text to a program pasting it, off the dispatch thread: the
-/// reader may be slow, and it may be us.
+/// reader may be slow, and it may be us. A reader that stops reading is
+/// given up on after [`WRITE_TIMEOUT`].
 fn send(text: &Arc<str>, fd: OwnedFd) {
     let text = text.clone();
     let _ = std::thread::Builder::new()
         .name("screen-clipboard".into())
-        .spawn(move || {
-            let _ = File::from(fd).write_all(text.as_bytes());
-        });
+        .spawn(move || write_all(&fd, text.as_bytes(), Instant::now() + WRITE_TIMEOUT));
+}
+
+fn write_all(fd: &OwnedFd, mut bytes: &[u8], deadline: Instant) {
+    let nonblocking = rustix::fs::fcntl_getfl(fd)
+        .and_then(|flags| rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK));
+    if nonblocking.is_err() {
+        return;
+    }
+    while !bytes.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut fds = [PollFd::new(fd, PollFlags::OUT)];
+        let timeout = Timespec::try_from(left).unwrap_or_default();
+        if left.is_zero() || rustix::event::poll(&mut fds, Some(&timeout)).unwrap_or(0) == 0 {
+            return;
+        }
+        match rustix::io::write(fd, bytes) {
+            Ok(written) => bytes = &bytes[written..],
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 macro_rules! data_control {

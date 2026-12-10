@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const IPC_TIMEOUT: Duration = Duration::from_millis(500);
+const IPC_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The instance directory (`$XDG_RUNTIME_DIR/hypr/<signature>`) of the
 /// Hyprland serving `wayland_socket`: its `hyprland.lock` names the socket on

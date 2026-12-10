@@ -154,6 +154,7 @@ impl Client {
     /// Gives up after `timeout` if the compositor does not answer.
     pub fn connect(socket: &Path, timeout: Duration) -> Result<Self, String> {
         let stream = UnixStream::connect(socket).map_err(|error| error.to_string())?;
+        let hang_up = stream.try_clone().map_err(|error| error.to_string())?;
         let conn = Connection::from_socket(stream).map_err(|error| error.to_string())?;
         let shared = Arc::new(Shared::default());
         let stop = Arc::new(AtomicBool::new(false));
@@ -187,6 +188,8 @@ impl Client {
             Ok(Err(error)) => Err(error),
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
+                // Fails the setup thread's blocked read, so it ends.
+                let _ = hang_up.shutdown(std::net::Shutdown::Both);
                 Err(format!(
                     "it did not answer within {} seconds",
                     timeout.as_secs()
@@ -239,7 +242,7 @@ impl Client {
         let id = self.shared.next_id();
         self.shared.lock().power.insert(id, None);
         let power = manager.get_output_power(output, &self.qh, id);
-        let answered = self.roundtrip(Duration::from_secs(1));
+        let answered = self.roundtrip(Duration::from_millis(200));
         power.destroy();
         let _ = self.flush();
         let mode = self.shared.lock().power.remove(&id).flatten();
@@ -668,3 +671,31 @@ delegate_noop!(Handler: zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManag
 delegate_noop!(Handler: zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1);
 delegate_noop!(Handler: zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Handler: zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn a_compositor_that_never_answers_is_hung_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("wayland-0");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let error = match Client::connect(&socket, Duration::from_millis(300)) {
+            Err(error) => error,
+            Ok(_) => panic!("a silent compositor connected"),
+        };
+        assert!(error.contains("did not answer"), "{error}");
+        let (mut accepted, _) = listener.accept().unwrap();
+        accepted
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        // The registry request, then end of file: the socket was shut down.
+        accepted.read_to_end(&mut request).unwrap();
+        assert!(!request.is_empty());
+    }
+}

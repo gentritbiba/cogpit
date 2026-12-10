@@ -184,6 +184,8 @@ pub(super) struct OutputCapture {
     frame: Option<(u64, InFlight)>,
     delivered: bool,
     opened: Instant,
+    asked_power: bool,
+    asked_permission: bool,
 }
 
 /// Which protocol a capture uses.
@@ -237,6 +239,8 @@ impl OutputCapture {
             frame: None,
             delivered: false,
             opened: Instant::now(),
+            asked_power: false,
+            asked_permission: false,
         })
     }
 
@@ -335,18 +339,25 @@ impl OutputCapture {
         }
     }
 
-    fn timed_out(&self) -> Result<Option<Frame>, ScreenError> {
-        if self.delivered || self.opened.elapsed() < POWER_WAIT {
+    /// Why no first frame came, asked once per capture so a wait never
+    /// overruns its timeout by more than one short probe.
+    fn timed_out(&mut self) -> Result<Option<Frame>, ScreenError> {
+        if self.delivered {
             return Ok(None);
         }
-        self.check_power()?;
-        let waiting = !self.client.captured.load(Ordering::SeqCst)
-            && self.opened.elapsed() >= PERMISSION_WAIT;
-        if waiting
+        let waited = self.opened.elapsed();
+        if waited >= POWER_WAIT && !self.asked_power {
+            self.asked_power = true;
+            self.check_power()?;
+        } else if waited >= PERMISSION_WAIT
+            && !self.asked_permission
+            && !self.client.captured.load(Ordering::SeqCst)
             && let Some(instance) = &self.client.hyprland
-            && hyprland::enforces_permissions(instance) == Some(true)
         {
-            return Err(ScreenError::Permission(hyprland::waiting_reason()));
+            self.asked_permission = true;
+            if hyprland::enforces_permissions(instance) == Some(true) {
+                return Err(ScreenError::Permission(hyprland::waiting_reason()));
+            }
         }
         Ok(None)
     }
