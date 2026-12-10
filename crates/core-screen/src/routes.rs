@@ -1,0 +1,243 @@
+//! The HTTP routes under `/v1/screen`. The TS server authorized the caller
+//! and decided the mode (off, view, control) before forwarding.
+
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::error::{ApiError, ScreenError};
+use crate::input::{self, Held, RequestEvent};
+use crate::pipeline::{self, EncodeOptions, ImageFormat};
+use crate::state::{ScreenState, StatusBody};
+use crate::stream;
+use crate::types::PermissionKind;
+
+/// How long a screenshot waits for its first frame.
+const SCREENSHOT_WAIT: Duration = Duration::from_secs(10);
+/// Clipboard text, in bytes.
+const MAX_CLIPBOARD: usize = 1 << 20;
+
+pub fn router(state: ScreenState) -> Router {
+    Router::new()
+        .route("/status", get(status))
+        .route("/permissions", post(permissions))
+        .route("/screenshot", get(screenshot))
+        .route("/input", post(input))
+        .route("/clipboard", get(clipboard_get).put(clipboard_set))
+        .route("/stream", get(stream::upgrade))
+        .route("/fake/events", get(fake_events))
+        .with_state(state)
+}
+
+/// Runs a blocking backend call off the async runtime.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| ScreenError::Other(format!("the screen call failed: {error}")).into())
+}
+
+fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(value)| value)
+        .map_err(|rejection| ApiError::Invalid(rejection.body_text()))
+}
+
+pub(crate) fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    query
+        .map(|Query(value)| value)
+        .map_err(|rejection| ApiError::Invalid(rejection.body_text()))
+}
+
+/// Checks a size, quality or rate a caller asked for.
+pub(crate) fn within<T: PartialOrd + Copy + std::fmt::Display>(
+    name: &str,
+    value: Option<T>,
+    range: std::ops::RangeInclusive<T>,
+    default: T,
+) -> Result<T, ApiError> {
+    match value {
+        None => Ok(default),
+        Some(value) if range.contains(&value) => Ok(value),
+        Some(value) => Err(ApiError::Invalid(format!(
+            "{name} must be {} to {}, got {value}",
+            range.start(),
+            range.end()
+        ))),
+    }
+}
+
+pub(crate) const SIZES: std::ops::RangeInclusive<u32> = 16..=8192;
+pub(crate) const QUALITIES: std::ops::RangeInclusive<u8> = 1..=100;
+
+async fn status(State(state): State<ScreenState>) -> Result<Json<StatusBody>, ApiError> {
+    Ok(Json(blocking(move || state.status()).await?))
+}
+
+#[derive(Deserialize)]
+struct PermissionRequest {
+    kind: PermissionKind,
+}
+
+async fn permissions(
+    State(state): State<ScreenState>,
+    body: Result<Json<PermissionRequest>, JsonRejection>,
+) -> Result<Json<StatusBody>, ApiError> {
+    let PermissionRequest { kind } = json_body(body)?;
+    Ok(Json(
+        blocking(move || state.request_permission(kind)).await??,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScreenshotQuery {
+    display: Option<String>,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    format: Option<String>,
+    quality: Option<u8>,
+}
+
+async fn screenshot(
+    State(state): State<ScreenState>,
+    request: Result<Query<ScreenshotQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let request = query(request)?;
+    let quality = within(
+        "quality",
+        request.quality,
+        QUALITIES,
+        pipeline::DEFAULT_QUALITY,
+    )?;
+    let format = match request.format.as_deref() {
+        None | Some("jpeg") => ImageFormat::Jpeg { quality },
+        Some("png") => ImageFormat::Png,
+        Some(other) => {
+            return Err(ApiError::Invalid(format!(
+                "format must be jpeg or png, got {other}"
+            )));
+        }
+    };
+    let options = EncodeOptions {
+        max_width: within(
+            "maxWidth",
+            request.max_width,
+            SIZES,
+            pipeline::DEFAULT_MAX_SIZE,
+        )?,
+        max_height: within(
+            "maxHeight",
+            request.max_height,
+            SIZES,
+            pipeline::DEFAULT_MAX_SIZE,
+        )?,
+        format,
+    };
+    let resolver = state.clone();
+    let (backend, display) = blocking(move || {
+        let backend = resolver.backend()?;
+        let display = resolver.resolve_display(&backend, request.display.as_deref())?;
+        Ok::<_, ScreenError>((backend, display))
+    })
+    .await??;
+    let mut subscription = state.captures().subscribe(&backend, &display.id, 1)?;
+    let frame = subscription.first_frame(SCREENSHOT_WAIT).await?;
+    drop(subscription);
+    let source = (frame.width, frame.height);
+    let encoded = blocking(move || pipeline::encode(&frame, &options)).await??;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(format.content_type()),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(value) = HeaderValue::from_str(&display.id) {
+        headers.insert(HeaderName::from_static("x-screen-display"), value);
+    }
+    for (name, value) in [
+        ("x-screen-width", encoded.width),
+        ("x-screen-height", encoded.height),
+        ("x-screen-source-width", source.0),
+        ("x-screen-source-height", source.1),
+    ] {
+        headers.insert(HeaderName::from_static(name), HeaderValue::from(value));
+    }
+    Ok((headers, encoded.bytes).into_response())
+}
+
+#[derive(Deserialize)]
+struct InputRequest {
+    display: Option<String>,
+    events: Vec<RequestEvent>,
+}
+
+async fn input(
+    State(state): State<ScreenState>,
+    body: Result<Json<InputRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let InputRequest { display, events } = json_body(body)?;
+    let steps = input::expand(events).map_err(ApiError::Invalid)?;
+    blocking(move || {
+        let backend = state.backend()?;
+        let display = state.resolve_display(&backend, display.as_deref())?;
+        let cancel = AtomicBool::new(false);
+        state.run_input(
+            backend.as_ref(),
+            &display.id,
+            &steps,
+            &mut Held::default(),
+            &cancel,
+        )
+    })
+    .await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clipboard_get(
+    State(state): State<ScreenState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let text = blocking(move || state.backend()?.clipboard_get()).await??;
+    Ok(Json(json!({ "text": text })))
+}
+
+#[derive(Deserialize)]
+struct ClipboardText {
+    text: String,
+}
+
+async fn clipboard_set(
+    State(state): State<ScreenState>,
+    body: Result<Json<ClipboardText>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ClipboardText { text } = json_body(body)?;
+    if text.len() > MAX_CLIPBOARD {
+        return Err(ApiError::Invalid(format!(
+            "clipboard text is larger than {MAX_CLIPBOARD} bytes"
+        )));
+    }
+    let text = blocking(move || {
+        state.backend()?.clipboard_set(&text)?;
+        Ok::<_, ScreenError>(text)
+    })
+    .await??;
+    Ok(Json(json!({ "text": text })))
+}
+
+/// What the fake backend recorded, for tests that drive the core over HTTP.
+async fn fake_events(State(state): State<ScreenState>) -> Result<Response, ApiError> {
+    let fake = blocking(move || state.fake()).await?;
+    match fake {
+        Some(fake) => Ok(Json(fake.events()).into_response()),
+        None => Err(ScreenError::Unsupported.into()),
+    }
+}

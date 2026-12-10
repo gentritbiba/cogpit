@@ -1,0 +1,55 @@
+[package]
+name = "core-screen"
+description = "Screen control for cogpit-core: display capture, the frame pipeline, input injection and the /v1/screen routes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+fast_image_resize = "6"
+font8x8 = "0.3"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+png = "0.18"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# Linux backends. The shipped Linux core is a static musl binary: pure-Rust
+# protocol crates only, nothing that links or dlopens a C library.
+[target.'cfg(target_os = "linux")'.dependencies]
+# -- shared: session discovery and any Linux backend (add features here, not a second line) --
+rustix = { version = "1", features = ["net"] }
+
+# -- x11 --
+
+# -- wlr --
+
+# -- portal --
+
+# -- end of Linux backends --
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# -- macos --
+
+[target.'cfg(windows)'.dependencies]
+# -- windows: windows-sys 0.61, the generation core-pty uses --
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+http-body-util = "0.1"
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+
+# The workspace forbids unsafe code. The platform backends call into the OS
+# (SHM, COM, Objective-C), so this crate denies it instead and each
+# `src/backend/<platform>/` module opts back in. Nothing else may.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
