@@ -25,7 +25,11 @@ export interface ScreenDisplay {
   primary: boolean
 }
 
-/** Someone watching or driving the screen right now. */
+/**
+ * Someone watching or driving the screen right now. People count while their
+ * `/__screen` socket is open; agents for 30 s after a screenshot (`control: false`)
+ * or an input (`control: true`).
+ */
 export interface ScreenPresence {
   kind: "person" | "agent"
   label: string
@@ -57,11 +61,7 @@ export interface ScreenCoreStatus {
 }
 
 /** `GET /api/screen/status`: the core's view plus what the server decides and tracks. */
-export interface ScreenStatus extends ScreenCoreStatus {
-  mode: ScreenMode
-  presence: ScreenPresence[]
-  agentActivity: ScreenAgentActivity | null
-}
+export interface ScreenStatus extends ScreenCoreStatus, ScreenHostState {}
 
 export type ScreenButton = "left" | "right" | "middle" | "back" | "forward"
 
@@ -94,11 +94,59 @@ export interface ScreenFrameHeader {
   sourceHeight: number
 }
 
-/** Text messages the server sends on `/__screen`. */
+/** What the server decides and tracks about the screen, apart from what the core reports. */
+export interface ScreenHostState {
+  mode: ScreenMode
+  presence: ScreenPresence[]
+  agentActivity: ScreenAgentActivity | null
+}
+
+/**
+ * Text messages a viewer receives on `/__screen`. The core sends `hello`,
+ * `displays` and `error`; the server adds `state` when the mode, presence or
+ * agent activity changes.
+ */
 export type ScreenServerMessage =
   | { type: "hello"; status: ScreenCoreStatus }
   | { type: "displays"; displays: ScreenDisplay[] }
   | { type: "error"; code: ScreenErrorCode; message: string }
+  | { type: "state"; state: ScreenHostState }
+
+/** One event on `GET /api/screen/events` (server-sent events), sent on connect and on every change. */
+export interface ScreenStateEvent {
+  type: "state"
+  state: ScreenHostState
+}
+
+/**
+ * Posted by the server worker to the Electron main process (`process.parentPort`)
+ * whenever the state changes, so the desktop indicator works with no window open.
+ */
+export interface ScreenStateMessage {
+  type: "screen-state"
+  state: ScreenHostState
+}
+
+export function isScreenStateMessage(message: unknown): message is ScreenStateMessage {
+  if (typeof message !== "object" || message === null) return false
+  const candidate = message as Partial<ScreenStateMessage>
+  return candidate.type === "screen-state" && typeof candidate.state === "object" && candidate.state !== null
+}
+
+/** Sent by the Electron main process to the server worker when the person presses Stop on the indicator. */
+export interface ScreenStopMessage {
+  type: "screen-stop"
+}
+
+export function isScreenStopMessage(message: unknown): message is ScreenStopMessage {
+  return typeof message === "object" && message !== null && (message as Partial<ScreenStopMessage>).type === "screen-stop"
+}
+
+/**
+ * Label-only header naming who acts on a device's screen through the hub:
+ * JSON `{ "sessionId"?: string, "device"?: string }`. Never used for authorization.
+ */
+export const SCREEN_ACTOR_HEADER = "x-cogpit-screen-actor"
 
 /** Text messages a viewer sends on `/__screen`. */
 export type ScreenClientMessage =
@@ -109,6 +157,7 @@ export type ScreenClientMessage =
 export type ScreenErrorCode =
   | "SCREEN_DISABLED"
   | "SCREEN_VIEW_ONLY"
+  | "SCREEN_SETTINGS_LOCAL_ONLY"
   | "SCREEN_UNAVAILABLE"
   | "SCREEN_PERMISSION"
   | "SCREEN_DISPLAY_NOT_FOUND"
