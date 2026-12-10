@@ -1,0 +1,136 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, renderHook } from "@testing-library/react"
+import { MockWebSocket } from "@/__tests__/MockWebSocket"
+import { useScreenSocket } from "@/hooks/useScreenSocket"
+import { encodeFrame } from "../../../shared/frames"
+import type { ScreenCoreStatus, ScreenFrameHeader, ScreenHostState, ScreenServerMessage } from "../../../shared/screen/types"
+
+const STATUS: ScreenCoreStatus = {
+  platform: "linux",
+  backend: "fake",
+  available: true,
+  displays: [{ id: "fake-0", name: "Fake", x: 0, y: 0, width: 1280, height: 800, scale: 1, primary: true }],
+  permissions: { capture: "granted", input: "granted" },
+  clipboard: true,
+}
+const HOST: ScreenHostState = { mode: "control", presence: [], agentActivity: null }
+
+function setLocation(protocol = "http:") {
+  Object.defineProperty(window, "location", {
+    value: { pathname: "/", host: "example.host:19384", hostname: "localhost", protocol },
+    writable: true,
+    configurable: true,
+  })
+}
+
+function frameBuffer(seq: number): ArrayBuffer {
+  const header: ScreenFrameHeader = { type: "frame", seq, display: "fake-0", width: 640, height: 400, sourceWidth: 1280, sourceHeight: 800 }
+  const bytes = encodeFrame(header, new Uint8Array([1, 2, 3]))
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+}
+
+function emit(message: ScreenServerMessage) {
+  MockWebSocket.latest().emit(JSON.stringify(message))
+}
+
+describe("useScreenSocket", () => {
+  let bitmaps: Array<{ close: ReturnType<typeof vi.fn> }>
+
+  beforeEach(() => {
+    MockWebSocket.instances = []
+    vi.stubGlobal("WebSocket", MockWebSocket)
+    bitmaps = []
+    vi.stubGlobal("createImageBitmap", vi.fn(() => {
+      const bitmap = { close: vi.fn() }
+      bitmaps.push(bitmap)
+      return Promise.resolve(bitmap as unknown as ImageBitmap)
+    }))
+    setLocation()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it("stays closed without a machine", () => {
+    const { result } = renderHook(() => useScreenSocket(null))
+    expect(MockWebSocket.instances).toHaveLength(0)
+    expect(result.current.status).toBe("idle")
+  })
+
+  it("connects to this machine's /__screen, or to a device's through the hub", () => {
+    renderHook(() => useScreenSocket("local"))
+    expect(MockWebSocket.latest().url).toBe("ws://example.host:19384/__screen")
+    setLocation("https:")
+    renderHook(() => useScreenSocket("dev_x"))
+    expect(MockWebSocket.latest().url).toBe("wss://example.host:19384/hub/dev_x/__screen")
+  })
+
+  it("acknowledges each frame once it is decoded and hands it over", async () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => MockWebSocket.latest().open())
+
+    await act(async () => MockWebSocket.latest().emit(frameBuffer(4)))
+
+    expect(MockWebSocket.latest().sent.map((raw) => JSON.parse(raw))).toEqual([{ type: "ack", seq: 4 }])
+    expect(result.current.frame?.header.seq).toBe(4)
+    expect(result.current.frame?.bitmap).toBe(bitmaps[0])
+  })
+
+  it("ignores a malformed frame without acknowledging it", async () => {
+    renderHook(() => useScreenSocket("local"))
+    act(() => MockWebSocket.latest().open())
+    await act(async () => MockWebSocket.latest().emit(new Uint8Array([0, 0, 0, 2, 1]).buffer))
+    expect(MockWebSocket.latest().sent).toEqual([])
+  })
+
+  it("follows hello, displays, state and error messages", () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => {
+      MockWebSocket.latest().open()
+      emit({ type: "hello", status: STATUS })
+      emit({ type: "state", state: HOST })
+    })
+    expect(result.current.hello).toEqual(STATUS)
+    expect(result.current.displays).toEqual(STATUS.displays)
+    expect(result.current.hostState).toEqual(HOST)
+
+    const second = { ...STATUS.displays[0], id: "fake-1", primary: false }
+    act(() => {
+      emit({ type: "displays", displays: [...STATUS.displays, second] })
+      emit({ type: "error", code: "SCREEN_LOCKED", message: "The screen is locked" })
+    })
+    expect(result.current.displays.map((display) => display.id)).toEqual(["fake-0", "fake-1"])
+    expect(result.current.error).toEqual({ code: "SCREEN_LOCKED", message: "The screen is locked" })
+
+    act(() => emit({ type: "hello", status: STATUS }))
+    expect(result.current.error).toBeNull()
+  })
+
+  it("sends input as one batch and skips an empty one", () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => MockWebSocket.latest().open())
+    result.current.input([])
+    result.current.input([{ type: "move", x: 0.5, y: 0.5 }, { type: "button", button: "left", action: "down" }])
+    result.current.send({ type: "configure", maxWidth: 800 })
+    expect(MockWebSocket.latest().sent.map((raw) => JSON.parse(raw))).toEqual([
+      { type: "input", events: [{ type: "move", x: 0.5, y: 0.5 }, { type: "button", button: "left", action: "down" }] },
+      { type: "configure", maxWidth: 800 },
+    ])
+  })
+
+  it("counts lost connections and frees the frame on the way out", async () => {
+    vi.useFakeTimers()
+    const { result, unmount } = renderHook(() => useScreenSocket("local"))
+    act(() => MockWebSocket.latest().open())
+    await act(async () => MockWebSocket.latest().emit(frameBuffer(1)))
+    act(() => MockWebSocket.latest().drop())
+    expect(result.current.status).toBe("disconnected")
+    expect(result.current.failures).toBe(1)
+
+    unmount()
+    expect(bitmaps[0].close).toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+})

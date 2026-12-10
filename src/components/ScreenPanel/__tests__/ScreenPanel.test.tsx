@@ -1,0 +1,342 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { DevicePaneProvider } from "@/contexts/DevicePaneContext"
+import type { ScreenStatusState } from "@/hooks/useScreenStatus"
+import type { ScreenFrame, UseScreenSocket } from "@/hooks/useScreenSocket"
+import type { WorkspacePanelContext } from "@/plugin-api"
+import type { ScreenHostState, ScreenStatus } from "../../../../shared/screen/types"
+import { MAC_PRIVACY_PANES } from "../../../../shared/screen/systemSettings"
+
+// ── Doubles ──────────────────────────────────────────────────────────────
+
+const refresh = vi.fn()
+const input = vi.fn()
+const send = vi.fn()
+const retry = vi.fn()
+const api = vi.hoisted(() => ({
+  setScreenMode: vi.fn(),
+  requestScreenPermission: vi.fn(),
+  readRemoteClipboard: vi.fn(),
+}))
+const copied = vi.hoisted(() => vi.fn(async (_text: string) => true))
+const socketDevices: Array<string | null> = []
+
+let statusState: ScreenStatusState = { kind: "loading" }
+let events: ScreenHostState | null = null
+let socket: Partial<UseScreenSocket> = {}
+
+vi.mock("@/hooks/useScreenStatus", () => ({ useScreenStatus: () => ({ state: statusState, refresh }) }))
+vi.mock("@/hooks/useScreenEvents", () => ({ useScreenEvents: () => events }))
+vi.mock("@/hooks/useScreenSocket", () => ({
+  useScreenSocket: (deviceId: string | null): UseScreenSocket => {
+    socketDevices.push(deviceId)
+    return {
+      status: deviceId === null ? "idle" : "connected",
+      failures: 0,
+      hello: null,
+      displays: [],
+      hostState: null,
+      frame: null,
+      error: null,
+      send,
+      input,
+      retry,
+      ...socket,
+    }
+  },
+}))
+vi.mock("@/lib/screenApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/screenApi")>()),
+  ...api,
+}))
+vi.mock("@/lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils")>()),
+  copyToClipboard: copied,
+}))
+
+const { ScreenPanel } = await import("@/components/ScreenPanel")
+
+// ── Fixtures ─────────────────────────────────────────────────────────────
+
+const DISPLAYS = [
+  { id: "fake-0", name: "Fake 1", x: 0, y: 0, width: 1280, height: 800, scale: 1, primary: true },
+  { id: "fake-1", name: "Fake 2", x: 1280, y: 0, width: 1920, height: 1080, scale: 1, primary: false },
+]
+
+function statusOf(overrides: Partial<ScreenStatus> = {}): ScreenStatus {
+  return {
+    platform: "linux",
+    backend: "fake",
+    available: true,
+    displays: DISPLAYS,
+    permissions: { capture: "granted", input: "granted" },
+    clipboard: true,
+    mode: "control",
+    presence: [],
+    agentActivity: null,
+    ...overrides,
+  }
+}
+
+function frameOf(): ScreenFrame {
+  return {
+    bitmap: { close: () => {} } as unknown as ImageBitmap,
+    header: { type: "frame", seq: 1, display: "fake-0", width: 1280, height: 800, sourceWidth: 1280, sourceHeight: 800 },
+  }
+}
+
+const CONTEXT: WorkspacePanelContext = {
+  sessionId: null,
+  sessionChangeKey: 0,
+  projectPath: "/repo",
+  hasFileChanges: false,
+  canAccessHostFiles: true,
+  canUseBrowser: true,
+}
+
+const closePanel = vi.fn()
+
+function renderPanel(device = "local", active = true) {
+  return render(
+    <DevicePaneProvider value={device}>
+      <ScreenPanel context={CONTEXT} active={active} closePanel={closePanel} />
+    </DevicePaneProvider>,
+  )
+}
+
+function ready(overrides: Partial<ScreenStatus> = {}): void {
+  statusState = { kind: "ready", status: statusOf(overrides) }
+}
+
+describe("ScreenPanel", () => {
+  beforeEach(() => {
+    statusState = { kind: "loading" }
+    events = null
+    socket = {}
+    socketDevices.length = 0
+    localStorage.clear()
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+    Object.defineProperty(window, "location", {
+      value: { pathname: "/", host: "localhost:19384", hostname: "localhost", protocol: "http:" },
+      writable: true,
+      configurable: true,
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    vi.clearAllMocks()
+  })
+
+  describe("states", () => {
+    it("checks first, without a socket", () => {
+      renderPanel()
+      expect(screen.getByRole("status")).toHaveTextContent("Checking the screen")
+      expect(socketDevices.every((device) => device === null)).toBe(true)
+    })
+
+    it("asks for an update on a device without Screen", () => {
+      statusState = { kind: "too-old" }
+      renderPanel("dev_x")
+      expect(screen.getByText("This machine needs an update")).toBeInTheDocument()
+    })
+
+    it("sends everyone but the administrator to them", () => {
+      statusState = { kind: "forbidden" }
+      renderPanel()
+      expect(screen.getByText("Only the administrator can use this screen")).toBeInTheDocument()
+    })
+
+    it("offers a retry when the status could not be read", () => {
+      statusState = { kind: "failed", error: "The machine did not answer" }
+      renderPanel()
+      expect(screen.getByText("The machine did not answer")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+      expect(refresh).toHaveBeenCalled()
+    })
+
+    it("shows the core's reason when there is no screen to share", () => {
+      ready({ available: false, reason: "This Wayland desktop has no screen-copy support" })
+      renderPanel()
+      expect(screen.getByText("This Wayland desktop has no screen-copy support")).toBeInTheDocument()
+      expect(socketDevices.at(-1)).toBeNull()
+    })
+
+    it("lets the person at this machine turn sharing on", async () => {
+      ready({ mode: "off" })
+      api.setScreenMode.mockResolvedValue({ ok: true, value: {} })
+      renderPanel()
+      expect(socketDevices.at(-1)).toBeNull()
+
+      fireEvent.click(screen.getByRole("button", { name: "View and control" }))
+
+      await waitFor(() => expect(api.setScreenMode).toHaveBeenCalledWith("local", "control"))
+      expect(refresh).toHaveBeenCalled()
+    })
+
+    it("says why turning sharing on failed", async () => {
+      ready({ mode: "off" })
+      api.setScreenMode.mockResolvedValue({ ok: false, status: 403, code: "SCREEN_SETTINGS_LOCAL_ONLY", error: "Only at that machine" })
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "View only" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("Only at that machine")
+    })
+
+    it("sends anyone elsewhere to the machine itself to turn sharing on", () => {
+      ready({ mode: "off" })
+      renderPanel("dev_x")
+      expect(screen.getByText("Screen sharing is off on that machine")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "View only" })).toBeNull()
+    })
+
+    it("follows the machine's events over the status it first read", () => {
+      ready({ mode: "off" })
+      events = { mode: "view", presence: [], agentActivity: null }
+      renderPanel()
+      expect(socketDevices.at(-1)).toBe("local")
+    })
+
+    it("asks for a missing permission and opens the Mac's settings pane on that Mac", async () => {
+      ready({ backend: "macos", platform: "macos", permissions: { capture: "denied", input: "granted" } })
+      api.requestScreenPermission.mockResolvedValue({ ok: true, value: {} })
+      const open = vi.spyOn(window, "open").mockReturnValue(null)
+      renderPanel()
+
+      expect(screen.getByText("Screen Recording permission needed")).toBeInTheDocument()
+      expect(screen.getByText(/remove Cogpit from the list and add it again/)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Open System Settings" }))
+      expect(open).toHaveBeenCalledWith(MAC_PRIVACY_PANES.capture)
+
+      fireEvent.click(screen.getByRole("button", { name: "Ask for Screen Recording" }))
+      await waitFor(() => expect(api.requestScreenPermission).toHaveBeenCalledWith("local", "capture"))
+      expect(refresh).toHaveBeenCalled()
+    })
+
+    it("keeps the settings pane to a browser on that Mac", () => {
+      ready({ backend: "macos", permissions: { capture: "prompt", input: "granted" } })
+      renderPanel("dev_x")
+      expect(screen.getByRole("button", { name: "Ask for Screen Recording" })).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Open System Settings" })).toBeNull()
+    })
+
+    it("says so when the connection keeps failing and retries on request", () => {
+      ready()
+      socket = { status: "disconnected", failures: 3 }
+      renderPanel()
+      expect(screen.getByText("Lost the connection to the screen")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+      expect(retry).toHaveBeenCalled()
+      expect(refresh).toHaveBeenCalled()
+    })
+
+    it("keeps the last picture while it reconnects", () => {
+      ready()
+      socket = { status: "connecting", failures: 1, frame: frameOf() }
+      renderPanel()
+      expect(screen.getByText("Reconnecting…")).toBeInTheDocument()
+    })
+
+    it("closes the socket while the panel is hidden", () => {
+      ready()
+      renderPanel("local", false)
+      expect(socketDevices.at(-1)).toBeNull()
+    })
+  })
+
+  describe("live", () => {
+    beforeEach(() => {
+      ready()
+      socket = { frame: frameOf(), displays: DISPLAYS, hello: statusOf() }
+    })
+
+    it("only watches until Control is chosen", () => {
+      renderPanel()
+      expect(screen.getByRole("img", { name: "Remote screen, view only" })).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+
+      expect(screen.getByRole("application", { name: "Remote screen" })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Send keys" })).toBeInTheDocument()
+    })
+
+    it("offers no control on a view-only screen", () => {
+      ready({ mode: "view" })
+      renderPanel()
+      expect(screen.queryByRole("button", { name: "Control" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Copy the screen's clipboard" })).toBeNull()
+    })
+
+    it("sends a key combination from the menu", async () => {
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      fireEvent.click(screen.getByRole("button", { name: "Send keys" }))
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Ctrl+Alt+Delete" }))
+      expect(input).toHaveBeenCalledWith([{ type: "press", keys: ["ControlLeft", "AltLeft", "Delete"] }])
+    })
+
+    it("copies the screen's clipboard here", async () => {
+      api.readRemoteClipboard.mockResolvedValue({ ok: true, value: { text: "from the screen" } })
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      fireEvent.click(screen.getByRole("button", { name: "Copy the screen's clipboard" }))
+      await waitFor(() => expect(copied).toHaveBeenCalledWith("from the screen"))
+    })
+
+    it("asks the core for frames of the panel's size on the chosen display", async () => {
+      vi.useFakeTimers()
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => ({}) })
+      renderPanel()
+      act(() => vi.advanceTimersByTime(200))
+      expect(send).toHaveBeenLastCalledWith({ type: "configure", display: "fake-0", maxWidth: 640, maxHeight: 400 })
+      vi.useRealTimers()
+    })
+
+    it("lists who is on the screen and captions the agent's last action", () => {
+      const now = new Date().toISOString()
+      events = {
+        mode: "control",
+        presence: [
+          { kind: "person", label: "Ana", device: "Laptop", since: now, control: false },
+          { kind: "agent", label: "QA agent", sessionId: "s1", since: now, control: true },
+        ],
+        agentActivity: { sessionId: "s1", summary: "click 640,400", at: now },
+      }
+      renderPanel()
+      const row = screen.getByRole("list", { name: "On this screen now" })
+      expect(row).toHaveTextContent("Ana (Laptop)watching")
+      expect(row).toHaveTextContent("QA agentcontrolling")
+      expect(screen.getByText("click 640,400")).toBeInTheDocument()
+    })
+
+    it("leaves an old agent action uncaptioned", () => {
+      events = { mode: "control", presence: [], agentActivity: { sessionId: "s1", summary: "type hello", at: "2020-01-01T00:00:00Z" } }
+      renderPanel()
+      expect(screen.queryByText("type hello")).toBeNull()
+    })
+
+    it("asks for input permission when control needs it", () => {
+      socket = { ...socket, hello: statusOf({ backend: "macos", permissions: { capture: "granted", input: "denied" } }) }
+      renderPanel()
+      expect(screen.queryByText(/Accessibility permission/)).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      expect(screen.getByText(/Cogpit needs Accessibility permission/)).toBeInTheDocument()
+    })
+
+    it("shows a socket error above the screen until dismissed", () => {
+      socket = { ...socket, error: { code: "SCREEN_LOCKED", message: "The screen is locked" } }
+      renderPanel()
+      expect(screen.getByRole("alert")).toHaveTextContent("The screen is locked")
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+      expect(screen.queryByRole("alert")).toBeNull()
+    })
+
+    it("closes from its toolbar", () => {
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Close screen panel" }))
+      expect(closePanel).toHaveBeenCalled()
+    })
+  })
+})
