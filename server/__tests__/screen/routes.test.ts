@@ -88,8 +88,11 @@ function api(path: string, init: RequestInit = {}) {
   return fetch(`http://${origin}/api/screen${path}`, init)
 }
 
+/** What the app's own page sends: a same-origin browser request. */
+const browser = () => ({ "content-type": "application/json", origin: `http://${origin}` })
+
 function putMode(mode: string, headers: Record<string, string> = {}) {
-  return api("/settings", { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ mode }) })
+  return api("/settings", { method: "PUT", headers: { ...browser(), ...headers }, body: JSON.stringify({ mode }) })
 }
 
 function postInput(body: unknown, headers: Record<string, string> = {}) {
@@ -111,12 +114,16 @@ describe("/api/screen settings", () => {
     expect(screenHostState().mode).toBe("control")
   })
 
-  it("refuses a change that comes through a hub or with a machine client's token", async () => {
-    for (const headers of [{ [HUB_FORWARDED_HEADER]: "1" }, { authorization: "Bearer hub-token" }]) {
-      const answer = await putMode("control", headers)
-      expect(answer.status).toBe(403)
-      expect(await answer.json()).toMatchObject({ code: "SCREEN_SETTINGS_LOCAL_ONLY" })
-      const permissions = await api("/permissions", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ kind: "capture" }) })
+  it("refuses a change that comes through a hub, with a machine client's token, or from no browser page", async () => {
+    const throughHub = { ...browser(), [HUB_FORWARDED_HEADER]: "1" }
+    const withToken = { ...browser(), authorization: "Bearer hub-token" }
+    // An older hub sends no marker but strips the Origin, as a script does not send one.
+    const noPage = { "content-type": "application/json" }
+    for (const headers of [throughHub, withToken, noPage]) {
+      const settings = await api("/settings", { method: "PUT", headers, body: JSON.stringify({ mode: "control" }) })
+      expect(settings.status).toBe(403)
+      expect(await settings.json()).toMatchObject({ code: "SCREEN_SETTINGS_LOCAL_ONLY" })
+      const permissions = await api("/permissions", { method: "POST", headers, body: JSON.stringify({ kind: "capture" }) })
       expect(permissions.status).toBe(403)
     }
     expect(screenHostState().mode).toBe("off")
@@ -129,8 +136,13 @@ describe("/api/screen settings", () => {
     expect(await answer.json()).toMatchObject({ code: "INVALID_REQUEST" })
   })
 
-  it("asks the core for permissions on a direct local request", async () => {
-    const answer = await api("/permissions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "input" }) })
+  it("asks the core for permissions on a direct local request once sharing is on", async () => {
+    const ask = () => api("/permissions", { method: "POST", headers: browser(), body: JSON.stringify({ kind: "input" }) })
+    const off = await ask()
+    expect(off.status).toBe(403)
+    expect(await off.json()).toMatchObject({ code: "SCREEN_DISABLED" })
+    await setScreenMode("view")
+    const answer = await ask()
     expect(answer.status).toBe(200)
     expect(core.requests.at(-1)).toMatchObject({ method: "POST", path: "/v1/screen/permissions", body: { kind: "input" } })
   })
@@ -210,6 +222,14 @@ describe("agent presence and activity", () => {
     clock += AGENT_PRESENCE_MS
     __expireScreenAgentsForTest()
     expect(screenHostState().presence).toEqual([])
+  })
+
+  it("does not bring an agent back for a call that finished after Stop", async () => {
+    await setScreenMode("control")
+    await setScreenMode("off")
+    const { noteAgent } = await import("../../screen/state")
+    noteAgent({ sessionId: "late" }, { summary: "Clicked" })
+    expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
   })
 
   it("records nothing for a call that names no agent", async () => {
@@ -354,6 +374,21 @@ describe("/__screen", () => {
     await until(() => core.streamMessages.length === 3, "the input")
     expect(core.streamMessages[2]).toEqual({ type: "input", events: [{ type: "text", text: "yes" }] })
     await until(() => screenHostState().presence[0]?.control === true, "the viewer to count as controlling")
+    viewer.ws.close()
+  })
+
+  it("drops input sent before the core's hello, which could otherwise outlive a change of mode", async () => {
+    await setScreenMode("control")
+    core.holdHello = true
+    const viewer = await openViewer()
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "early" }] }))
+    viewer.ws.send(JSON.stringify({ type: "ack", seq: 0 }))
+    await until(() => core.streams.size === 1, "the core stream")
+    core.releaseHello()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "late" }] }))
+    await until(() => core.streamMessages.length === 2, "the later input")
+    expect(core.streamMessages).toEqual([{ type: "ack", seq: 0 }, { type: "input", events: [{ type: "text", text: "late" }] }])
     viewer.ws.close()
   })
 

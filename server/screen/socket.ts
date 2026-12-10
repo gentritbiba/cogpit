@@ -136,6 +136,9 @@ export class ScreenSocketManager {
     const message = textMessage(data, isBinary) as Partial<ScreenClientMessage> | null
     if (!message) return null
     if (message.type !== "input") return JSON.stringify(message)
+    // Before the core's hello the frame would wait in the relay's queue, past
+    // this check, for however long the core takes; a viewer has nothing to aim at yet.
+    if (!connection.greeted) return null
     if (screenMode() === "control") {
       markPersonControl(connection)
       return JSON.stringify(message)

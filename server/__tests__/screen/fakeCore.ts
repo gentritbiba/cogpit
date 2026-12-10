@@ -36,6 +36,9 @@ export class FakeScreenCore {
   streamQueries: URLSearchParams[] = []
   clipboard = "remote text"
   missing = false
+  /** Streams wait for `releaseHello` before saying hello. */
+  holdHello = false
+  private heldHellos: (() => void)[] = []
   private server!: Server
   private wss!: WebSocketServer
   endpoint!: CoreEndpoint
@@ -61,8 +64,12 @@ export class FakeScreenCore {
             this.streamOther++
           }
         })
-        ws.send(JSON.stringify({ type: "hello", status: FAKE_STATUS }))
-        ws.send(Buffer.from([0, 0, 0, 2, 123, 125]), { binary: true })
+        const hello = () => {
+          ws.send(JSON.stringify({ type: "hello", status: FAKE_STATUS }))
+          ws.send(Buffer.from([0, 0, 0, 2, 123, 125]), { binary: true })
+        }
+        if (this.holdHello) this.heldHellos.push(hello)
+        else hello()
       })
     })
     await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve))
@@ -76,7 +83,13 @@ export class FakeScreenCore {
     await new Promise<void>((resolve) => this.server.close(() => resolve()))
   }
 
+  releaseHello(): void {
+    for (const hello of this.heldHellos.splice(0)) hello()
+  }
+
   reset(): void {
+    this.holdHello = false
+    this.heldHellos = []
     this.requests.length = 0
     this.streamMessages.length = 0
     this.streamQueries = []

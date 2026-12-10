@@ -80,7 +80,7 @@ export function isUnforwardedUntrustedLoopback(req: IncomingMessage): boolean {
   return isLocalRequest(req) && !isForwardedRequest(req) && !isTrustedLocalHost(req)
 }
 
-function hasSameOrigin(req: IncomingMessage): boolean {
+export function hasSameOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin
   const host = req.headers.host
   if (!origin || !host) return false

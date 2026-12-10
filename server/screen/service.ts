@@ -11,6 +11,7 @@ import {
   type ScreenPoint,
   type ScreenStatus,
 } from "../../shared/screen/types"
+import { hasSameOrigin } from "../security"
 import { screenCoreRequest, type CoreAnswer } from "./core"
 import { screenMode } from "./settings"
 import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
@@ -34,13 +35,15 @@ export function requireScreenMode(needed: Exclude<ScreenMode, "off">): void {
 }
 
 /**
- * Whether the request comes straight from a person at this computer or signed
- * in to it directly: not through a hub, and not with a machine client's bearer
+ * Whether the request comes from a person at this computer or signed in to it
+ * directly: a same-origin browser request, which a hub never forwards (it
+ * strips the Origin, and marks what it sends), with no machine client's bearer
  * token, which is what a hub signs in with.
  */
 export function isDirectScreenRequest(req: IncomingMessage): boolean {
   if (req.headers[HUB_FORWARDED_HEADER] !== undefined) return false
-  return !req.headers.authorization?.startsWith("Bearer ")
+  if (req.headers.authorization?.startsWith("Bearer ")) return false
+  return hasSameOrigin(req)
 }
 
 const MAX_ACTOR_FIELD = 200

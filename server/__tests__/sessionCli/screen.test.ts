@@ -194,9 +194,10 @@ describe("cogpit-session screen on this computer", () => {
     await expect(run(["fly"])).rejects.toThrow("screen needs")
   })
 
-  it("explains view-only and off in words an agent can act on", async () => {
+  it("explains view-only and off in words an agent can act on, before anything else can fail", async () => {
     await setScreenMode("view")
     await expect(run(["click", "1", "1"])).rejects.toThrow("This computer shares its screen view only")
+    await expect(run(["click", "99999", "1", "--display", "nope"])).rejects.toThrow("This computer shares its screen view only")
     await setScreenMode("off")
     await expect(run(["shot"])).rejects.toThrow("Screen sharing is off on this computer. Only a person at that computer can turn it on")
   })

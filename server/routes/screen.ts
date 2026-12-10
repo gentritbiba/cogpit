@@ -57,6 +57,7 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
   "/permissions": {
     POST: (req, res) => {
       localOnly(req)
+      requireScreenMode("view")
       return forwardToCore(req, res, "/v1/screen/permissions")
     },
   },
@@ -91,7 +92,9 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
 
 /**
  * `/api/screen/*`: this computer's screen, for whoever may act host-wide on it.
- * The mode is enforced here; the core behind it knows nothing of it.
+ * The mode is enforced here; the core behind it knows nothing of it. Status,
+ * events, settings and Stop answer in every mode, so the banner and Settings
+ * work while sharing is off.
  */
 export function registerScreenRoutes(use: UseFn): void {
   use("/api/screen", async (req: IncomingMessage, res: ServerResponse, next: NextFn) => {

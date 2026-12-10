@@ -145,6 +145,8 @@ export interface AgentInput {
  * the panel captions.
  */
 export function noteAgent(actor: ScreenActor & { sessionId: string }, input?: AgentInput): void {
+  // A call that finished after Stop must not bring its agent back.
+  if (screenMode() === "off") return
   const key = agentKey(actor.sessionId, actor.device)
   const at = now()
   let agent = agents.get(key)

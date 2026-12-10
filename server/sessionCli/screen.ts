@@ -14,6 +14,8 @@ import { callDevice, DeviceRequestError, deviceJson } from "../hub/deviceRequest
 import { getDeviceName } from "../routes/hello"
 import {
   readScreenClipboard,
+  SCREEN_DISABLED_MESSAGE,
+  SCREEN_VIEW_ONLY_MESSAGE,
   ScreenRefusal,
   screenShotFrom,
   screenShotQuery,
@@ -143,6 +145,12 @@ export function normalize(x: number, y: number, size: { width: number; height: n
   return { x: x / size.width, y: y / size.height }
 }
 
+/** The mode the target reported, checked before anything else can fail; its route checks again. */
+function requireMode(status: ScreenStatus, needed: "view" | "control"): void {
+  if (status.mode === "off") throw new ScreenRefusal(403, "SCREEN_DISABLED", SCREEN_DISABLED_MESSAGE)
+  if (needed === "control" && status.mode !== "control") throw new ScreenRefusal(403, "SCREEN_VIEW_ONLY", SCREEN_VIEW_ONLY_MESSAGE)
+}
+
 function chosenDisplay(status: ScreenStatus, id: string | undefined, where: string): ScreenDisplay {
   const display = id === undefined ? status.displays.find((candidate) => candidate.primary) ?? status.displays[0] : status.displays.find((candidate) => candidate.id === id)
   if (!display) {
@@ -171,6 +179,7 @@ async function pointerCommand(target: ScreenTarget, verb: string, args: ParsedAr
   }
   const numbers = args.positionals.map((value, index) => pixel(value, index % 2 === 0 ? "X" : "Y"))
   const status = await target.status()
+  requireMode(status, "control")
   const display = chosenDisplay(status, args.values.get("display"), target.where)
   const size = fittedSize(display.width, display.height, maxArg(args))
   const at = normalize(numbers[0], numbers[1], size)
