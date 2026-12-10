@@ -14,18 +14,27 @@ import { writeOwnerOnlyText } from "../atomicJsonFile"
 const reported = new Map<string, InvalidAgentConfig>()
 
 /**
- * Claude Code refuses to resume a session started in Code Mode (2.1.323+),
- * which runs only in its interactive terminal. The refusal carries no reason
- * code, only its text, which ends on the command that resumes it there.
+ * Claude Code refuses to resume a session started in Code Mode (2.1.323+)
+ * unless the launch turns Code Mode on, which Cogpit does only while its
+ * setting is on. The refusal carries no reason code, only its text, which may
+ * end on the command that resumes it in a terminal.
  */
 const CODE_MODE_REFUSAL = /This session was started in Code Mode\b.*can't be resumed/
 const CODE_MODE_COMMAND = /Resume it in the terminal: (.+)$/m
 
+/** `code_mode_refusal` values meaning only that the launch didn't ask for Code Mode, which the setting does. */
+const MISSING_REQUEST = new Set(["not_asked_headless", "opt_in_refused_not_passed"])
+
 function describeCodeModeRefusal(result: Record<string, unknown>, detail: string): string | null {
   if (!CODE_MODE_REFUSAL.test(detail)) return null
   const sessionId = typeof result.session_id === "string" ? result.session_id : ""
-  const command = CODE_MODE_COMMAND.exec(detail)?.[1].trim() || codeModeResumeCommand("claude", sessionId)!
-  return agentCodeModeOnlyMessage("claude", command, detail)
+  // An account's worker runs the CLI with that account's own home and binary, which no pasted command reproduces.
+  const command = process.env.COGPIT_AGENT_INSTANCE_ID
+    ? null
+    : CODE_MODE_COMMAND.exec(detail)?.[1].trim() || codeModeResumeCommand("claude", sessionId)!
+  // Older CLIs give no reason; only those that already take Code Mode from the settings name them.
+  const why = typeof result.code_mode_refusal === "string" ? result.code_mode_refusal : undefined
+  return agentCodeModeOnlyMessage("claude", command, detail, why === undefined ? detail.includes("--settings") : MISSING_REQUEST.has(why))
 }
 
 /** The plain-words message for a failed start a person can fix, or null for any other result. */

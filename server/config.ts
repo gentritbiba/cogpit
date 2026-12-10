@@ -57,6 +57,11 @@ export function setConfigPath(p: string): void {
   CONFIG_PATH = p
 }
 
+/** The config file this process reads. */
+export function getConfigPath(): string {
+  return CONFIG_PATH
+}
+
 /**
  * The one agent whose home Cogpit has to be told about. Every other CLI keeps
  * its own at a fixed, environment-overridable location {@link agentHomeDir}
@@ -90,7 +95,7 @@ export interface AppConfig {
   editorApp?: string
   /** Route "open in editor" affordances to Cogpit's own file workspace. */
   useBuiltInEditor?: boolean
-  /** Start new sessions in the terminal panel, in Code Mode, for an agent that has it. */
+  /** Run the sessions of an agent that has Code Mode in it, new and resumed alike. */
   codeMode?: boolean
   /** Which binary the configured-home agent is spawned from; absent means auto. */
   agentExecutable?: ExecutableChoice
