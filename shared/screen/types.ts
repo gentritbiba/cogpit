@@ -1,0 +1,117 @@
+/**
+ * The Screen feature's contract between the server, the renderer and the
+ * `cogpit-session screen` commands. The core speaks the same shapes on
+ * `/v1/screen`; coordinates there are normalized to the display (0..1).
+ */
+
+/** Who may do what on this machine's screen, set by its administrator. */
+export type ScreenMode = "off" | "view" | "control"
+
+export type ScreenBackend = "x11" | "wlr" | "portal" | "macos" | "windows" | "fake"
+
+export type ScreenPermissionState = "granted" | "denied" | "prompt" | "unsupported"
+
+export type ScreenPermissionKind = "capture" | "input"
+
+export interface ScreenDisplay {
+  id: string
+  name: string
+  x: number
+  y: number
+  /** Pixel size of captured frames. */
+  width: number
+  height: number
+  scale: number
+  primary: boolean
+}
+
+/** Someone watching or driving the screen right now. */
+export interface ScreenPresence {
+  kind: "person" | "agent"
+  label: string
+  /** The agent's Cogpit session. */
+  sessionId?: string
+  /** The device the viewer connected from, when it came through the hub. */
+  device?: string
+  since: string
+  control: boolean
+}
+
+/** The latest input an agent sent, for the panel's caption. */
+export interface ScreenAgentActivity {
+  sessionId: string
+  summary: string
+  at: string
+}
+
+/** What the core reports about the machine's screen (`GET /v1/screen/status`, the stream's hello). */
+export interface ScreenCoreStatus {
+  platform: string
+  backend: ScreenBackend | null
+  available: boolean
+  /** Why the screen cannot be captured or driven, in words a person can act on. */
+  reason?: string
+  displays: ScreenDisplay[]
+  permissions: Record<ScreenPermissionKind, ScreenPermissionState>
+  clipboard: boolean
+}
+
+/** `GET /api/screen/status`: the core's view plus what the server decides and tracks. */
+export interface ScreenStatus extends ScreenCoreStatus {
+  mode: ScreenMode
+  presence: ScreenPresence[]
+  agentActivity: ScreenAgentActivity | null
+}
+
+export type ScreenButton = "left" | "right" | "middle" | "back" | "forward"
+
+export interface ScreenPoint {
+  x: number
+  y: number
+}
+
+/** Input events. `x`/`y` are normalized to the display on `/__screen` and `/v1/screen`. */
+export type ScreenInputEvent =
+  | { type: "move"; x: number; y: number }
+  | { type: "button"; button: ScreenButton; action: "down" | "up" }
+  | { type: "scroll"; dx: number; dy: number }
+  | { type: "key"; code: string; action: "down" | "up" }
+  | { type: "text"; text: string }
+  | { type: "click"; x: number; y: number; button?: ScreenButton; count?: number }
+  | { type: "drag"; from: ScreenPoint; to: ScreenPoint; button?: ScreenButton }
+  | { type: "press"; keys: string[] }
+
+/** Header of a binary frame on `/__screen`; the JPEG follows it. */
+export interface ScreenFrameHeader {
+  type: "frame"
+  seq: number
+  display: string
+  /** Encoded image size. */
+  width: number
+  height: number
+  /** Display size in pixels. */
+  sourceWidth: number
+  sourceHeight: number
+}
+
+/** Text messages the server sends on `/__screen`. */
+export type ScreenServerMessage =
+  | { type: "hello"; status: ScreenCoreStatus }
+  | { type: "displays"; displays: ScreenDisplay[] }
+  | { type: "error"; code: ScreenErrorCode; message: string }
+
+/** Text messages a viewer sends on `/__screen`. */
+export type ScreenClientMessage =
+  | { type: "ack"; seq: number }
+  | { type: "configure"; display?: string; maxWidth?: number; maxHeight?: number; quality?: number; fps?: number }
+  | { type: "input"; events: ScreenInputEvent[] }
+
+export type ScreenErrorCode =
+  | "SCREEN_DISABLED"
+  | "SCREEN_VIEW_ONLY"
+  | "SCREEN_UNAVAILABLE"
+  | "SCREEN_PERMISSION"
+  | "SCREEN_DISPLAY_NOT_FOUND"
+  | "SCREEN_LOCKED"
+  | "SCREEN_UNSUPPORTED"
+  | "INVALID_REQUEST"
