@@ -97,11 +97,13 @@ describe("the server's screen in front of the core", () => {
   let transports: SocketTransports
   let origin: string
   const previousDataRoot = getDataRoot()
-  const previousHome = process.env.HOME
+  /** os.homedir() reads HOME, and USERPROFILE on Windows. */
+  const homeVariables = ["HOME", "USERPROFILE"] as const
+  const previousHome = homeVariables.map((name) => process.env[name])
 
   beforeAll(async () => {
     setDataRoot(dataDir)
-    process.env.HOME = dataDir
+    for (const name of homeVariables) process.env[name] = dataDir
     __resetScreenSettingsForTest()
     __resetScreenServiceForTest()
     __resetScreenStateForTest()
@@ -116,11 +118,17 @@ describe("the server's screen in front of the core", () => {
   })
 
   afterAll(async () => {
-    await setScreenMode("off")
-    await transports.close()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    setDataRoot(previousDataRoot)
-    process.env.HOME = previousHome
+    try {
+      await setScreenMode("off")
+      await transports.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    } finally {
+      setDataRoot(previousDataRoot)
+      homeVariables.forEach((name, index) => {
+        if (previousHome[index] === undefined) delete process.env[name]
+        else process.env[name] = previousHome[index]
+      })
+    }
   })
 
   const fakeEvents = async () => (await (await call("/fake/events")).json()) as Array<{ display: string; event: Record<string, unknown> }>
@@ -145,6 +153,7 @@ describe("the server's screen in front of the core", () => {
     await setScreenMode("control")
     const shot = await cli("shot", "--display", "fake-2")
     expect(shot).toMatchObject({ width: 1568, height: 882, display: "fake-2" })
+    expect(String(shot.path).startsWith(join(dataDir, ".cogpit", "screen", "shots"))).toBe(true)
     expect([...(await readFile(String(shot.path))).subarray(0, 2)]).toEqual([0xff, 0xd8])
 
     const before = (await fakeEvents()).length
@@ -162,6 +171,9 @@ describe("the server's screen in front of the core", () => {
 
   it("round-trips the clipboard and passes the core's own refusals through", async () => {
     await setScreenMode("control")
+    // An empty clipboard is null from the core, "" from the CLI.
+    expect(await (await fetch(`http://${origin}/api/screen/clipboard`)).json()).toEqual({ text: null })
+    expect(await cli("clipboard")).toEqual({ text: "" })
     await cli("clipboard", "set", "from the agent")
     expect(await cli("clipboard")).toEqual({ text: "from the agent" })
     const refused = await fetch(`http://${origin}/api/screen/input`, {

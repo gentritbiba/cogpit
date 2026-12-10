@@ -40,7 +40,9 @@ import { chordCodes, keyCode } from "../../sessionCli/screenKeys"
 
 const core = new FakeScreenCore()
 const previousDataRoot = getDataRoot()
-const previousHome = process.env.HOME
+/** os.homedir() reads HOME, and USERPROFILE on Windows. */
+const HOME_VARIABLES = ["HOME", "USERPROFILE"] as const
+const previousHome = HOME_VARIABLES.map((name) => process.env[name])
 let dir: string
 
 beforeAll(async () => {
@@ -50,13 +52,16 @@ beforeAll(async () => {
 afterAll(async () => {
   await core.stop()
   setDataRoot(previousDataRoot)
-  process.env.HOME = previousHome
+  HOME_VARIABLES.forEach((name, index) => {
+    if (previousHome[index] === undefined) delete process.env[name]
+    else process.env[name] = previousHome[index]
+  })
 })
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "cogpit-screen-cli-"))
   setDataRoot(dir)
-  process.env.HOME = dir
+  for (const name of HOME_VARIABLES) process.env[name] = dir
   __resetScreenSettingsForTest()
   __resetScreenServiceForTest()
   __resetScreenStateForTest()
