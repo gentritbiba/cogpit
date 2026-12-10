@@ -220,6 +220,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tracing",
+ "windows-sys",
 ]
 
 [[package]]
