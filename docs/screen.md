@@ -1,0 +1,181 @@
+# Screen
+
+See a computer's screen and use its mouse and keyboard from Cogpit: in the
+Screen panel by hand, and from agents through `cogpit-session screen`. It works
+on Linux, macOS and Windows, on this computer and on any device registered with
+the hub. Nothing else needs installing: no VNC or remote-desktop server.
+
+## Turning it on
+
+Screen sharing is off until the computer's administrator turns it on, in
+**Settings → Screen sharing**:
+
+| Choice | What it allows |
+|---|---|
+| Off | Nobody can see or use this computer's screen through Cogpit. |
+| View only | You, and agents you start, can see the screen, from this computer or your other devices. |
+| View and control | They can also move the mouse, click, scroll and type. |
+
+The setting belongs to each computer and changes only there: a hub that shows
+another device can see that device's setting but cannot change it, and neither
+can an agent. The Screen panel on that computer offers the same choice while
+sharing is off.
+
+The setting is consent, not a sandbox. Programs that already run as you on
+that computer could capture the screen and send input without Cogpit.
+
+**Who can use it.** In the personal edition, the owner. Where Cogpit signs in
+accounts, only administrators: everyone else sees "Only the administrator can
+use this screen" and gets neither the panel's picture nor the banner.
+
+## The Screen panel
+
+Open **Screen** from the workspace rail, next to Browser. It shows the screen
+of the machine the window is on: this computer, or the device you switched to.
+
+- **Display.** With more than one display, pick which one to show. The choice is
+  remembered per machine.
+- **Fit or 1:1.** Fit scales the screen into the panel. 1:1 shows one screen
+  pixel per pixel of yours and scrolls. Cogpit asks the other computer for
+  frames no larger than the panel can show, so a small panel costs less.
+- **Full screen** fills your display with the panel.
+- **View and Control.** The panel opens in View, which only shows the screen.
+  Control appears when the computer allows control. In Control:
+  - pointer moves, clicks (left, middle, right, back, forward), drags and the
+    wheel go to the screen;
+  - click the screen to give it the keyboard. Every key goes to the other
+    computer by its position (`KeyboardEvent.code`), including Escape and
+    the shortcuts Cogpit or your browser would otherwise take. **Shift+Esc**
+    gives the keyboard back; so does clicking outside the screen. Keys and
+    buttons still held are released when the screen loses the keyboard;
+  - **Send keys** (keyboard icon) sends the combinations your own computer
+    keeps for itself: Ctrl+Alt+Delete, Super/Windows/Command, Alt+Tab,
+    Command+Tab, Command+Space, Alt+F4, Ctrl+W/T/N and Print Screen;
+  - pasting while the screen has the keyboard types the pasted text on the
+    other computer, whatever its keyboard layout;
+  - **Copy the screen's clipboard** puts the other computer's clipboard text on
+    yours, where the platform offers its clipboard.
+- **Who is on the screen.** A row under the toolbar lists everyone watching or
+  controlling it right now: people with the panel open (and the device they came
+  from) and agents that took a screenshot or sent input in the last 30 seconds.
+- **What the agent did.** An agent's latest action on the screen shows as a
+  caption over the picture for a few seconds.
+
+When there is nothing to show, the panel says why and what to do:
+
+| State | What to do |
+|---|---|
+| Sharing is off | On that computer: choose View only or View and control. Elsewhere: turn it on at that computer. |
+| Permission needed | Ask for it (the system prompt appears on that computer). On a Mac, Open System Settings opens the right pane when your browser runs on that Mac. |
+| This screen can't be shared | The reason comes from the computer, for example a desktop without screen-copy support, or Cogpit running outside your desktop session. |
+| This machine needs an update | The device runs a Cogpit from before Screen. Update it. |
+| Lost the connection | Cogpit keeps retrying; Try again retries at once. |
+
+## Agents
+
+Agents use the screen through `cogpit-session screen`: `status`, `shot`,
+`click`, `move`, `drag`, `scroll`, `type`, `key` and `clipboard`, with
+`--device NAME` for a hub device. `shot` saves a screenshot on the agent's
+machine and prints its path and size; coordinates for the other commands are
+pixels of that screenshot. Agents follow the same setting as people: nothing
+while it is off, screenshots only in View only. The Cogpit agent skill's
+`references/screen.md` has the details.
+
+## When someone is on your screen
+
+Whenever anyone watches or controls this computer's screen, Cogpit says so:
+
+- **Every Cogpit window** shows a banner at the top: "Your screen is being
+  controlled by … and watched by …", with **Stop**. It always speaks for this
+  computer, whichever machine the window shows.
+- **The desktop app** says so even with no window open:
+  - macOS and Windows: a small always-on-top bar at the top of the main
+    display, with Stop. It never takes the keyboard from the app being used.
+  - Linux: a tray icon whose menu names who is on the screen and has
+    **Stop screen sharing**, plus a notification when it starts and when
+    watching turns into control. (Wayland has no always-on-top windows, and a
+    tiling desktop would tile one into your layout.)
+
+**Stop** turns screen sharing off and closes every viewer at once, people and
+agents alike. Turn it back on in Settings when you want it again.
+
+## Platforms and permissions
+
+### Linux
+
+Cogpit finds the desktop it runs in and picks how to capture and drive it:
+
+- **Wayland with wlroots protocols** (Hyprland, Sway, river and others): screen
+  copy with the pointer drawn in, plus virtual pointer and keyboard. No prompt,
+  except that Hyprland with `ecosystem:enforce_permissions` asks before it lets
+  Cogpit copy the screen.
+- **GNOME, KDE and other portal desktops**: the desktop's Remote Desktop portal
+  for input and its Screenshot portal for the picture, which gives a few frames
+  per second. The first time, someone at the computer must approve the dialog;
+  whether that approval survives a restart of Cogpit depends on the desktop
+  and its version.
+- **X11**: no permission needed.
+
+Cogpit must run inside your desktop session to reach it. Started from the
+desktop (the app, or `npx cogpit` in a terminal) it does. Run as a system
+service or on a headless server it finds no desktop, and the panel says
+"Cogpit runs outside your desktop session"; run it as a user service started
+by your session instead.
+
+### macOS
+
+Two permissions, each asked for once: **Screen Recording** to see the screen
+and **Accessibility** to use the mouse and keyboard. Cogpit asks when you choose
+the matching button in the panel; you can also grant them in System Settings →
+Privacy & Security.
+
+- Cogpit releases are not signed with a Developer ID, so macOS ties the grant to
+  one build. **After every Cogpit update both permissions stop working while
+  their switches still show on**: remove Cogpit from each list and add it
+  again. The panel reminds you.
+- macOS 15 and later ask again for Screen Recording from time to time.
+- Started through the npm launcher, the permissions belong to the terminal app
+  that launched it, not to Cogpit.
+
+### Windows
+
+No permission prompt. Two things Windows keeps from any app that is not
+running as the system:
+
+- The secure desktop — the UAC prompt, the lock screen and Ctrl+Alt+Delete — can
+  be neither seen nor used; the panel reports the screen as locked meanwhile.
+- Input to a window running as administrator is silently dropped unless Cogpit
+  also runs as administrator.
+
+## How it works
+
+```
+Screen panel (src/components/ScreenPanel)      cogpit-session screen (agents)
+   │ /__screen WebSocket, /api/screen/*                  │ /api/session-cli
+   ▼                                                     ▼
+server/screen: setting, access, presence, agent activity, Stop, relay
+   │ loopback
+   ▼
+cogpit-core (crates/core-screen): capture, scale, JPEG, input, per-platform backends
+```
+
+- The panel's socket is `/__screen`, or `/hub/<device>/__screen` for a device,
+  through the hub's proxy like the Browser panel's `/__browser`. It shares that
+  panel's framing (`shared/frames.ts`: a big-endian header length, a JSON
+  header, the JPEG), and the viewer acknowledges each frame once decoded, so
+  the core never has more than two in flight and a slow connection gets fewer
+  frames rather than a backlog. A screen that does not change sends nothing.
+- Pointer positions travel as fractions of the display (0 to 1), so they do not
+  depend on the size the panel shows the screen at; keys travel by `code`
+  name, and text as text.
+- Who is on the screen comes from the computer's `GET /api/screen/events`
+  stream and from `state` messages on the socket. The banner always reads this
+  computer's stream; the desktop app hears the same state from its server
+  process and answers Stop over the same channel.
+- Devices advertise Screen with `screenApi` in `/api/hello`.
+
+## Not included
+
+Video codecs (H.264, WebRTC), smoother video on portal desktops, the secure
+desktop on Windows, audio, file transfer, one view across several displays,
+and connecting with standard RDP or VNC clients.
