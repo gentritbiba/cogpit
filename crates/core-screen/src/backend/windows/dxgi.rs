@@ -643,7 +643,8 @@ impl DxgiCapture {
             self.size = Some(size);
             changed = true;
         }
-        Ok(changed)
+        // Until the pixels arrive, a pointer change would land on the old desktop.
+        Ok(changed && !duplication.pending)
     }
 
     fn compose(&self) -> Option<Frame> {
@@ -670,6 +671,10 @@ impl DxgiCapture {
         input::reachable()?;
         let area = displays::find(&self.display)?.area;
         let frame = gdi::grab(area, false)?;
+        // An older copy still on the GPU must not replace this one.
+        if let Some(duplication) = self.duplication.as_mut() {
+            duplication.pending = false;
+        }
         self.desktop = frame.data;
         self.size = Some((frame.width, frame.height));
         Ok(())
@@ -680,6 +685,10 @@ impl Capture for DxgiCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
         let deadline = Instant::now() + timeout;
         let mut changed = false;
+        // A copy made before the last call returned may predate a desktop switch.
+        if self.duplication.as_ref().is_some_and(|d| d.pending) {
+            input::reachable()?;
+        }
         loop {
             if self.duplication.is_none() {
                 self.duplication = Some(Duplication::open(self.api, &self.display).map_err(
