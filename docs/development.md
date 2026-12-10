@@ -14,6 +14,18 @@ cd ../..
 bun run dev
 ```
 
+To work on the Screen panel without letting it drive your own desktop, start
+the dev server on the fake screen backend: two synthetic displays that draw
+the pointer and what is typed, and record every event.
+
+```bash
+COGPIT_DEV_SCREEN_BACKEND=fake bun run dev
+```
+
+`vite.config.ts` reads it and both dev plugins pass it to the core; packaged
+apps never read it. Processes the dev server starts inherit the variable, so
+a Cogpit run from one of its terminals uses the fake screen too.
+
 For the Electron desktop app:
 
 ```bash

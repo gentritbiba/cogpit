@@ -9,14 +9,15 @@ import { resumeLocalCrewChat } from "./lib/crewChat"
 import { isSessionActive } from "./agents/runtimes"
 import { attachSocketTransports } from "./socketTransports"
 
-export function ptyPlugin(): Plugin {
+/** `screenBackend` is the dev switch's (`devScreenBackend`); the API plugin gets the same one. */
+export function ptyPlugin({ screenBackend }: { screenBackend?: "fake" } = {}): Plugin {
   return {
     name: "pty-websocket",
     async configureServer(server: ViteDevServer) {
       // Vite starts the API plugin first, but whichever runs first looks for an
       // earlier Cogpit before the session CLI and browser support write ~/.cogpit.
       await beginServerStart(getDataRoot())
-      const core = await startCore({ dataDir: getDataRoot() })
+      const core = await startCore({ dataDir: getDataRoot(), screenBackend })
       const browserSupport = initBrowserSupport(isSessionActive)
       installSessionCli()
       resumeLocalDelegations()
