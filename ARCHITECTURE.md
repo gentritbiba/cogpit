@@ -294,7 +294,9 @@ A person or an agent can see a computer's screen and drive its mouse and keyboar
   `HUB_FORWARDED_HEADER`); access (`mayActHostWide`); mode enforcement, which the core does
   not know; presence and agent activity, pushed as `ScreenHostState` on the SSE stream, on
   every `/__screen` socket and to the Electron main process (`ScreenStateMessage`, answered
-  with `ScreenStopMessage`). Everything else is `forwardToCore` / `relayToCore`.
+  with `ScreenStopMessage`). A core answer or stream error `SCREEN_STOPPED` (the person
+  ended the capture from the OS) is handled like Stop. The stream is `relayToCore`; the
+  HTTP routes read the core's answers whole, except `permissions`, which is forwarded.
 - **cogpit-core** (`crates/core-screen`, `/v1/screen`): capture, scaling, JPEG, input and
   backends per platform; coordinates are normalized to a display.
 

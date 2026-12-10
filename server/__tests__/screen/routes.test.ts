@@ -183,8 +183,10 @@ describe("/api/screen access and modes", () => {
     expect((await postInput({ display: "d2", events: [{ type: "click", x: 0.5, y: 0.25 }] })).status).toBe(204)
     expect(core.requests.at(-1)).toMatchObject({ path: "/v1/screen/input", body: { display: "d2", events: [{ type: "click", x: 0.5, y: 0.25 }] } })
     expect(await (await api("/clipboard")).json()).toEqual({ text: "remote text" })
-    await api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "pasted" }) })
+    const put = await api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "pasted" }) })
+    expect(await put.json()).toEqual({ text: "pasted" })
     expect(core.clipboard).toBe("pasted")
+    expect((await api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: 5 }) })).status).toBe(400)
   })
 
   it("answers the core's own refusals and checks the shape of input", async () => {
@@ -390,6 +392,37 @@ describe("/__screen", () => {
     await until(() => core.streamMessages.length === 2, "the later input")
     expect(core.streamMessages).toEqual([{ type: "ack", seq: 0 }, { type: "input", events: [{ type: "text", text: "late" }] }])
     viewer.ws.close()
+  })
+
+  it("treats a capture the person stopped from the system like Stop, on the viewers' streams", async () => {
+    await setScreenMode("control")
+    const other = await openViewer()
+    const viewer = await openViewer()
+    await until(() => [other, viewer].every(({ messages }) => messages.some((message) => message.type === "state")), "both states")
+    await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-3"))
+    core.stopStreams()
+    await Promise.all([other.closed, viewer.closed])
+    for (const { messages } of [other, viewer]) expect(messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_STOPPED" }))
+    await until(() => screenHostState().presence.length === 0, "presence to clear")
+    expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
+    expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" })
+  })
+
+  it.each([
+    ["a screenshot", () => api("/screenshot", { headers: agentHeader("agent-4") })],
+    ["input", () => postInput({ events: [{ type: "text", text: "x" }] }, agentHeader("agent-4"))],
+    ["the clipboard", () => api("/clipboard")],
+  ])("treats a capture the person stopped from the system like Stop, on %s", async (_what, send) => {
+    await setScreenMode("control")
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    core.stopped = true
+    const answer = await send()
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toMatchObject({ code: "SCREEN_STOPPED" })
+    expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+    await until(() => screenHostState().presence.length === 0, "presence to clear")
+    expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
   })
 
   it("closes every viewer and forgets agents on Stop", async () => {

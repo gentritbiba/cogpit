@@ -91,7 +91,11 @@ async function core(method: string, path: string, body?: unknown): Promise<CoreA
   } catch (error) {
     throw new ScreenRefusal(503, "SCREEN_UNAVAILABLE", `Cogpit core is not running: ${error instanceof Error ? error.message : String(error)}`)
   }
-  if (answer.status >= 400) throw coreError(answer)
+  if (answer.status >= 400) {
+    const refusal = coreError(answer)
+    if (refusal.code === "SCREEN_STOPPED") await screenStoppedBySystem()
+    throw refusal
+  }
   return answer
 }
 
@@ -257,11 +261,12 @@ export async function takeScreenshot(options: ScreenShotOptions, actor: ScreenAc
   return screenShotFrom(answer, options)
 }
 
-export async function readScreenClipboard(): Promise<string> {
+/** The screen's clipboard text; null when it holds none. */
+export async function readScreenClipboard(): Promise<string | null> {
   requireScreenMode("control")
   const answer = await core("GET", "/clipboard")
   const text = (JSON.parse(answer.body.toString("utf-8")) as { text?: unknown }).text
-  return typeof text === "string" ? text : ""
+  return typeof text === "string" ? text : null
 }
 
 export async function writeScreenClipboard(text: string): Promise<void> {
@@ -272,6 +277,14 @@ export async function writeScreenClipboard(text: string): Promise<void> {
 /** Stop: every screen socket closes and sharing turns off until a person turns it on again. */
 export async function stopScreenSharing(): Promise<void> {
   await setScreenMode("off")
+}
+
+/**
+ * The core says the person at this computer ended the capture with the
+ * system's own control (`SCREEN_STOPPED`): that withdraws consent, as Stop does.
+ */
+export async function screenStoppedBySystem(): Promise<void> {
+  if (screenMode() !== "off") await stopScreenSharing()
 }
 
 export function __resetScreenServiceForTest(): void {

@@ -36,6 +36,8 @@ export class FakeScreenCore {
   streamQueries: URLSearchParams[] = []
   clipboard = "remote text"
   missing = false
+  /** The person stopped the capture from the system: captures and input answer 409 SCREEN_STOPPED. */
+  stopped = false
   /** Streams wait for `releaseHello` before saying hello. */
   holdHello = false
   private heldHellos: (() => void)[] = []
@@ -83,6 +85,14 @@ export class FakeScreenCore {
     await new Promise<void>((resolve) => this.server.close(() => resolve()))
   }
 
+  /** What the core does when the person stops the capture from the system. */
+  stopStreams(): void {
+    for (const ws of this.streams) {
+      ws.send(JSON.stringify({ type: "error", code: "SCREEN_STOPPED", message: "The person at this computer stopped the capture" }))
+      ws.close(1000)
+    }
+  }
+
   releaseHello(): void {
     for (const hello of this.heldHellos.splice(0)) hello()
   }
@@ -95,6 +105,7 @@ export class FakeScreenCore {
     this.streamQueries = []
     this.streamOther = 0
     this.missing = false
+    this.stopped = false
   }
 
   private async answer(req: IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
@@ -110,6 +121,9 @@ export class FakeScreenCore {
     if (req.headers[CORE_SECRET_HEADER] !== "secret") return json(401, { error: "secret" })
     if (this.missing) return json(404, { error: "Not found" })
     const route = `${req.method} ${url.pathname}`
+    if (this.stopped && /^(GET \/v1\/screen\/screenshot|POST \/v1\/screen\/input|GET \/v1\/screen\/clipboard|PUT \/v1\/screen\/clipboard)$/.test(route)) {
+      return json(409, { error: "The person at this computer stopped the capture", code: "SCREEN_STOPPED" })
+    }
     switch (route) {
       case "GET /v1/screen/status":
       case "POST /v1/screen/permissions":

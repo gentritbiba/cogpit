@@ -72,7 +72,7 @@ interface ScreenTarget {
   status(): Promise<ScreenStatus>
   shot(options: ScreenShotOptions): Promise<ScreenShot>
   input(input: ScreenInputRequest): Promise<void>
-  clipboardGet(): Promise<string>
+  clipboardGet(): Promise<string | null>
   clipboardSet(text: string): Promise<void>
 }
 
@@ -116,7 +116,7 @@ function deviceTarget(id: string, name: string, actor: ScreenActor & { sessionId
     input: async (input) => {
       await call("POST", "/input", input)
     },
-    clipboardGet: async () => parsed<{ text?: string }>(await call("GET", "/clipboard")).text ?? "",
+    clipboardGet: async () => parsed<{ text?: string | null }>(await call("GET", "/clipboard")).text ?? null,
     clipboardSet: async (text) => {
       await call("PUT", "/clipboard", { text })
     },
@@ -242,6 +242,8 @@ function explain(error: unknown, where: string): Error {
       return new Error(`Screen sharing is off on ${where}. Only a person at that computer can turn it on (Settings → Screen sharing); ask the user.`)
     case "SCREEN_VIEW_ONLY":
       return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
+    case "SCREEN_STOPPED":
+      return new Error(`The person at ${where} stopped screen sharing from the system, so it is now off. Only they can turn it on again; ask the user.`)
     case "SCREEN_FORBIDDEN":
       return new Error(`Only an admin of ${where} can use its screen`)
     default:
@@ -282,7 +284,7 @@ export async function screenCommand(inv: CliInvocation, rest: string[]): Promise
       }
       case "clipboard": {
         const [action = "get", ...text] = args.positionals
-        if (action === "get") return json({ text: await target.clipboardGet() })
+        if (action === "get") return json({ text: (await target.clipboardGet()) ?? "" })
         if (action !== "set") throw new UsageError("screen clipboard needs get or set TEXT")
         await target.clipboardSet(text.join(" "))
         return json({ ok: true })

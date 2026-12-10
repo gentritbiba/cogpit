@@ -205,6 +205,10 @@ describe("cogpit-session screen on this computer", () => {
     await expect(run(["click", "99999", "1", "--display", "nope"])).rejects.toThrow("This computer shares its screen view only")
     await setScreenMode("off")
     await expect(run(["shot"])).rejects.toThrow("Screen sharing is off on this computer. Only a person at that computer can turn it on")
+    await setScreenMode("view")
+    core.stopped = true
+    await expect(run(["shot"])).rejects.toThrow("The person at this computer stopped screen sharing from the system, so it is now off")
+    expect(screenHostState().mode).toBe("off")
   })
 
   it("is listed and dispatched by the CLI", async () => {

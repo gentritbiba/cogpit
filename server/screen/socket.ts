@@ -13,7 +13,7 @@ import { mayActHostWide } from "../edition"
 import type { AuthorizableSocketManager, SocketAuthorizer } from "../pty-authorization"
 import { getRequestPrincipal } from "../requestPrincipal"
 import { isTrustedDirectLocalRequest } from "../security"
-import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenActorFrom } from "./service"
+import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenActorFrom, screenStoppedBySystem } from "./service"
 import { screenMode } from "./settings"
 import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState } from "./state"
 
@@ -105,7 +105,13 @@ export class ScreenSocketManager {
       toCore: (data, isBinary) => (authorized(true) ? this.toCore(connection, data, isBinary) : null),
       toClient: (data, isBinary) => {
         if (!authorized(false)) return false
-        if (!connection.greeted) this.greet(connection, data, isBinary)
+        if (isBinary) return true
+        const message = textMessage(data, isBinary)
+        if (!connection.greeted) this.greet(connection, message)
+        // The person stopped the capture from the system: as Stop, once they have been told.
+        if (message?.type === "error" && message.code === "SCREEN_STOPPED") {
+          setImmediate(() => screenStoppedBySystem().catch((error: unknown) => console.error("[screen] Could not turn sharing off:", error)))
+        }
         return true
       },
     })
@@ -152,8 +158,7 @@ export class ScreenSocketManager {
   }
 
   /** After the core's hello, the viewer gets the state, and the hello's status is remembered. */
-  private greet(connection: ScreenConnection, data: RawData, isBinary: boolean): void {
-    const message = textMessage(data, isBinary)
+  private greet(connection: ScreenConnection, message: Record<string, unknown> | null): void {
     if (message?.type !== "hello") return
     connection.greeted = true
     const status = message.status as Parameters<typeof noteCoreStatus>[0] | undefined

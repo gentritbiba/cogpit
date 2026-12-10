@@ -7,15 +7,18 @@ import { streamScreenEvents } from "../screen/events"
 import {
   isDirectScreenRequest,
   parseScreenInput,
+  readScreenClipboard,
   requireScreenMode,
   ScreenRefusal,
   screenActorFrom,
   screenStatus,
   sendScreenInput,
   stopScreenSharing,
+  takeScreenshot,
+  writeScreenClipboard,
 } from "../screen/service"
 import { isScreenMode } from "../screen/settings"
-import { noteAgent, screenHostState, setScreenMode } from "../screen/state"
+import { screenHostState, setScreenMode } from "../screen/state"
 
 const LOCAL_ONLY_MESSAGE = "Screen sharing settings change only on that computer, or in a browser signed in to it directly"
 
@@ -25,17 +28,36 @@ function localOnly(req: IncomingMessage): void {
   if (!isDirectScreenRequest(req)) throw new ScreenRefusal(403, "SCREEN_SETTINGS_LOCAL_ONLY", LOCAL_ONLY_MESSAGE)
 }
 
-/** A screenshot an agent asked for through the hub counts as its presence once it is sent. */
-function screenshot(req: IncomingMessage, res: ServerResponse): Promise<void> {
+const MAX_CLIPBOARD_BODY_BYTES = 1024 * 1024 + 1024
+
+/**
+ * Screenshots and the clipboard are read whole rather than forwarded, so an
+ * answer saying the person stopped the capture (`SCREEN_STOPPED`) turns sharing off.
+ * A screenshot an agent asked for through the hub counts as its presence.
+ */
+async function screenshot(req: IncomingMessage, res: ServerResponse): Promise<void> {
   requireScreenMode("view")
-  const actor = screenActorFrom(req)
-  if (actor.sessionId) {
-    const sessionId = actor.sessionId
-    res.once("finish", () => {
-      if (res.statusCode < 400) noteAgent({ ...actor, sessionId })
-    })
-  }
-  return forwardToCore(req, res, "/v1/screen/screenshot")
+  const query = new URL(req.url || "/", "http://localhost").searchParams
+  const number = (name: string) => (query.has(name) ? Number(query.get(name)) : undefined)
+  const format = query.get("format")
+  if (format !== null && format !== "jpeg" && format !== "png") throw new ScreenRefusal(400, "INVALID_REQUEST", "format must be jpeg or png")
+  const shot = await takeScreenshot({
+    display: query.get("display") ?? undefined,
+    maxWidth: number("maxWidth"),
+    maxHeight: number("maxHeight"),
+    format: format ?? undefined,
+    quality: number("quality"),
+  }, screenActorFrom(req))
+  res.writeHead(200, {
+    "Content-Type": shot.contentType,
+    "Content-Length": shot.image.length,
+    "x-screen-display": shot.display,
+    "x-screen-width": shot.width,
+    "x-screen-height": shot.height,
+    "x-screen-source-width": shot.sourceWidth,
+    "x-screen-source-height": shot.sourceHeight,
+  })
+  res.end(shot.image)
 }
 
 const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
@@ -73,13 +95,13 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
     },
   },
   "/clipboard": {
-    GET: (req, res) => {
+    GET: async (_req, res) => sendJson(res, 200, { text: await readScreenClipboard() }),
+    PUT: async (req, res) => {
       requireScreenMode("control")
-      return forwardToCore(req, res, "/v1/screen/clipboard")
-    },
-    PUT: (req, res) => {
-      requireScreenMode("control")
-      return forwardToCore(req, res, "/v1/screen/clipboard")
+      const { text } = await readJsonBody<{ text?: unknown }>(req, { maxBytes: MAX_CLIPBOARD_BODY_BYTES })
+      if (typeof text !== "string") throw new ScreenRefusal(400, "INVALID_REQUEST", "text must be a string")
+      await writeScreenClipboard(text)
+      sendJson(res, 200, { text })
     },
   },
   "/stop": {

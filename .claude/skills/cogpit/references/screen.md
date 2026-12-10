@@ -55,6 +55,7 @@ session.
 | --- | --- |
 | sharing is off | Ask the user to turn it on at that computer. |
 | view only | Screenshots work; input and the clipboard do not. |
+| stopped screen sharing from the system | The person ended it with the OS's own control; sharing is off until they turn it on again. |
 | runs a Cogpit without screen control | The device needs a newer Cogpit. |
 | permission | The OS has not allowed capture or input (macOS: Screen Recording and Accessibility for Cogpit). A person must grant it. |
 | outside your desktop session | Cogpit runs as a system service without the desktop; start it from the desktop or as a user service of that session. |
