@@ -216,7 +216,6 @@ async fn run_input(
     cancel: Arc<AtomicBool>,
 ) {
     let mut held = Held::default();
-    let mut last_display = None;
     while let Some(batch) = batches.recv().await {
         if cancel.load(Ordering::SeqCst) {
             continue;
@@ -230,21 +229,18 @@ async fn run_input(
                 &mut held,
                 &cancel,
             );
-            (held, batch.display, result)
+            (held, result)
         })
         .await;
-        let Ok((returned, display, result)) = outcome else {
+        let Ok((returned, result)) = outcome else {
             return;
         };
         held = returned;
-        last_display = Some(display);
         if let Err(error) = result {
             let _ = errors.send(error.into());
         }
     }
-    if let Some(display) = last_display {
-        let _ = blocking(move || state.release(backend.as_ref(), &display, &mut held)).await;
-    }
+    let _ = blocking(move || state.release(backend.as_ref(), &mut held)).await;
 }
 
 /// What a viewer is watching and what it was last sent.

@@ -2,7 +2,7 @@
 //! them and expands composites into the primitives a backend implements.
 //! Coordinates are normalized to the display's captured frame: `0..=1`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -265,48 +265,59 @@ pub fn to_pixel(normalized: f64, extent: u32) -> u32 {
     ((normalized * f64::from(extent)).floor() as u32).min(extent - 1)
 }
 
-/// Keys and buttons a source holds down, so they can be let go when it leaves.
+/// Keys and buttons a source holds down, and the display each went down
+/// on, so they can be let go there when the source leaves.
 #[derive(Debug, Default)]
 pub struct Held {
-    keys: BTreeSet<Key>,
-    buttons: BTreeSet<Button>,
+    keys: BTreeMap<Key, String>,
+    buttons: BTreeMap<Button, String>,
 }
 
 impl Held {
-    /// Records an event that reached the backend.
-    pub fn record(&mut self, event: &InputEvent) {
+    /// Records an event that reached the backend on `display`.
+    pub fn record(&mut self, display: &str, event: &InputEvent) {
         match *event {
-            InputEvent::Key { code, action } => {
-                match action {
-                    Action::Down => self.keys.insert(code),
-                    Action::Up => self.keys.remove(&code),
-                };
-            }
-            InputEvent::Button { button, action } => {
-                match action {
-                    Action::Down => self.buttons.insert(button),
-                    Action::Up => self.buttons.remove(&button),
-                };
-            }
+            InputEvent::Key { code, action } => match action {
+                Action::Down => {
+                    self.keys.insert(code, display.into());
+                }
+                Action::Up => {
+                    self.keys.remove(&code);
+                }
+            },
+            InputEvent::Button { button, action } => match action {
+                Action::Down => {
+                    self.buttons.insert(button, display.into());
+                }
+                Action::Up => {
+                    self.buttons.remove(&button);
+                }
+            },
             _ => {}
         }
     }
 
-    /// Up events for everything still held, buttons first.
-    pub fn release(&mut self) -> Vec<InputEvent> {
-        let buttons =
-            std::mem::take(&mut self.buttons)
-                .into_iter()
-                .map(|button| InputEvent::Button {
+    /// Up events for everything still held, buttons first, each with the
+    /// display it went down on.
+    pub fn release(&mut self) -> Vec<(String, InputEvent)> {
+        let buttons = std::mem::take(&mut self.buttons)
+            .into_iter()
+            .map(|(button, display)| {
+                let up = InputEvent::Button {
                     button,
                     action: Action::Up,
-                });
+                };
+                (display, up)
+            });
         let keys = std::mem::take(&mut self.keys)
             .into_iter()
             .rev()
-            .map(|code| InputEvent::Key {
-                code,
-                action: Action::Up,
+            .map(|(code, display)| {
+                let up = InputEvent::Key {
+                    code,
+                    action: Action::Up,
+                };
+                (display, up)
             });
         buttons.chain(keys).collect()
     }
@@ -482,29 +493,19 @@ mod tests {
     }
 
     #[test]
-    fn held_keys_and_buttons_are_released_once() {
+    fn held_keys_and_buttons_are_released_where_they_went_down() {
         let mut held = Held::default();
-        held.record(&InputEvent::Key {
-            code: Key::ShiftLeft,
-            action: Action::Down,
-        });
-        held.record(&InputEvent::Key {
-            code: Key::KeyA,
-            action: Action::Down,
-        });
-        held.record(&InputEvent::Key {
-            code: Key::KeyA,
-            action: Action::Up,
-        });
-        held.record(&button(Button::Left, Action::Down));
+        let key = |code, action| InputEvent::Key { code, action };
+        held.record("a", &key(Key::ShiftLeft, Action::Down));
+        held.record("a", &key(Key::KeyA, Action::Down));
+        held.record("a", &key(Key::KeyA, Action::Up));
+        held.record("b", &button(Button::Left, Action::Down));
+        held.record("b", &InputEvent::Move { x: 0.0, y: 0.0 });
         assert_eq!(
             held.release(),
             vec![
-                button(Button::Left, Action::Up),
-                InputEvent::Key {
-                    code: Key::ShiftLeft,
-                    action: Action::Up
-                },
+                ("b".to_owned(), button(Button::Left, Action::Up)),
+                ("a".to_owned(), key(Key::ShiftLeft, Action::Up)),
             ]
         );
         assert!(held.release().is_empty());

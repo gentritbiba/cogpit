@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GraphicalSession {
@@ -46,6 +47,7 @@ struct Places {
     run_user: PathBuf,
     x11_sockets: PathBuf,
     passwd: PathBuf,
+    hostname: Option<String>,
 }
 
 impl GraphicalSession {
@@ -59,6 +61,9 @@ impl GraphicalSession {
             run_user: PathBuf::from("/run/user"),
             x11_sockets: PathBuf::from("/tmp/.X11-unix"),
             passwd: PathBuf::from("/etc/passwd"),
+            hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .map(|name| name.trim().to_owned()),
         };
         let session = Self::discover_in(&places);
         tracing::debug!(?session, "graphical session");
@@ -114,11 +119,13 @@ impl GraphicalSession {
 
         let wayland = runtime_dir.as_deref().and_then(find_wayland_socket);
         let xauthority = xauthority();
-        let x11 = find_x11_display(&places.x11_sockets, xauthority.as_deref()).map(|display| {
-            X11Display {
-                display,
-                xauthority,
-            }
+        let cookies = xauthority
+            .as_deref()
+            .map(|path| local_cookie_displays(path, places.hostname.as_deref()))
+            .unwrap_or_default();
+        let x11 = find_x11_display(&places.x11_sockets, &cookies).map(|display| X11Display {
+            display,
+            xauthority,
         });
         Self {
             discovered: wayland.is_some() || x11.is_some(),
@@ -134,8 +141,18 @@ fn is_socket(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
 }
 
+/// How long a socket may take to accept a probe. A listener with a full
+/// backlog would otherwise hold selection (and every screen request) up.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
 fn accepts(path: &Path) -> bool {
-    UnixStream::connect(path).is_ok()
+    let (answer, answered) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    // A probe that hangs is left to finish on its own.
+    std::thread::spawn(move || {
+        let _ = answer.send(UnixStream::connect(path).is_ok());
+    });
+    answered.recv_timeout(PROBE_TIMEOUT).unwrap_or(false)
 }
 
 /// Entries of `dir` named `<prefix><n>…`, lowest `n` first.
@@ -166,30 +183,34 @@ fn find_wayland_socket(runtime_dir: &Path) -> Option<PathBuf> {
         .find(|path| is_socket(path) && accepts(path))
 }
 
-/// The lowest display that accepts a connection, preferring those the
-/// user's Xauthority holds a cookie for: a greeter's `:0` takes the
-/// connection and only refuses at authentication, after the user's `:1`
-/// would have gone untried.
-fn find_x11_display(sockets: &Path, xauthority: Option<&Path>) -> Option<String> {
-    let cookies = xauthority.map(xauth_displays).unwrap_or_default();
-    let mut open: Vec<u32> = numbered(sockets, "X")
+/// The first display that accepts a connection, those the user's
+/// Xauthority holds a local cookie for first, then by number: a greeter's
+/// `:0` takes the connection and only refuses at authentication, after the
+/// user's `:1` would have gone untried.
+fn find_x11_display(sockets: &Path, cookies: &[String]) -> Option<String> {
+    let mut candidates: Vec<(u32, PathBuf)> = numbered(sockets, "X")
         .into_iter()
-        .filter(|(number, path)| *number != u32::MAX && is_socket(path) && accepts(path))
-        .map(|(number, _)| number)
+        .filter(|(number, _)| *number != u32::MAX)
         .collect();
-    open.sort_by_key(|number| !cookies.contains(&number.to_string()));
-    open.first().map(|number| format!(":{number}"))
+    candidates.sort_by_key(|(number, _)| !cookies.contains(&number.to_string()));
+    candidates
+        .into_iter()
+        .find(|(_, path)| is_socket(path) && accepts(path))
+        .map(|(number, _)| format!(":{number}"))
 }
 
-/// The display numbers an Xauthority file holds cookies for. Each record is
-/// a big-endian `u16` family, then address, display number, auth name and
-/// auth data, each a big-endian `u16` length and its bytes.
-fn xauth_displays(path: &Path) -> Vec<String> {
+const FAMILY_LOCAL: u16 = 256;
+const FAMILY_WILD: u16 = 65535;
+
+/// The display numbers an Xauthority file holds a cookie for that a local
+/// connection would use: records for this host (`FamilyLocal`) or any
+/// (`FamilyWild`). Each record is a big-endian `u16` family, then address,
+/// display number, auth name and auth data, each a big-endian `u16` length
+/// and its bytes.
+fn local_cookie_displays(path: &Path, hostname: Option<&str>) -> Vec<String> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
-    let mut displays = Vec::new();
-    let mut at = 0;
     let field = |at: &mut usize| -> Option<&[u8]> {
         let length = usize::from(u16::from_be_bytes(
             bytes.get(*at..*at + 2)?.try_into().ok()?,
@@ -198,9 +219,12 @@ fn xauth_displays(path: &Path) -> Vec<String> {
         *at += 2 + length;
         Some(value)
     };
-    while at + 2 <= bytes.len() {
+    let mut displays = Vec::new();
+    let mut at = 0;
+    while let Some(family) = bytes.get(at..at + 2) {
+        let family = u16::from_be_bytes([family[0], family[1]]);
         at += 2;
-        let (Some(_address), Some(number), Some(_name), Some(_data)) = (
+        let (Some(address), Some(number), Some(_name), Some(_data)) = (
             field(&mut at),
             field(&mut at),
             field(&mut at),
@@ -208,7 +232,11 @@ fn xauth_displays(path: &Path) -> Vec<String> {
         ) else {
             break;
         };
-        displays.push(String::from_utf8_lossy(number).into_owned());
+        let local = family == FAMILY_WILD
+            || (family == FAMILY_LOCAL && hostname.is_some_and(|host| host.as_bytes() == address));
+        if local {
+            displays.push(String::from_utf8_lossy(number).into_owned());
+        }
     }
     displays
 }
@@ -296,6 +324,7 @@ mod tests {
                 run_user: self.path("run"),
                 x11_sockets: self.path("x11"),
                 passwd: self.path("passwd"),
+                hostname: Some("host".into()),
             }
         }
     }
@@ -374,10 +403,10 @@ mod tests {
         );
     }
 
-    fn xauth_record(number: &str) -> Vec<u8> {
-        let mut record = 256u16.to_be_bytes().to_vec();
+    fn xauth_record(family: u16, address: &str, number: &str) -> Vec<u8> {
+        let mut record = family.to_be_bytes().to_vec();
         for field in [
-            &b"host"[..],
+            address.as_bytes(),
             number.as_bytes(),
             b"MIT-MAGIC-COOKIE-1",
             &[7; 16],
@@ -389,29 +418,26 @@ mod tests {
     }
 
     #[test]
-    fn the_display_with_the_users_cookie_wins_over_a_lower_one() {
+    fn the_display_with_the_users_local_cookie_wins_over_a_lower_one() {
         let mut fixture = Fixture::new();
         fixture.listen("x11/X0");
         fixture.listen("x11/X1");
-        let mut cookies = xauth_record("1");
-        cookies.extend(xauth_record("7"));
-        std::fs::write(fixture.path("home/.Xauthority"), &cookies).unwrap();
+        // A remote :0 and another host's :0 do not count; this host's :1 does.
+        let mut cookies = xauth_record(0, "\x0a\0\0\x01", "0");
+        cookies.extend(xauth_record(FAMILY_LOCAL, "otherhost", "0"));
+        cookies.extend(xauth_record(FAMILY_LOCAL, "host", "1"));
+        cookies.extend(xauth_record(FAMILY_WILD, "", "7"));
+        let file = fixture.path("home/.Xauthority");
+        std::fs::write(&file, &cookies).unwrap();
+        assert_eq!(local_cookie_displays(&file, Some("host")), ["1", "7"]);
         let home = fixture.path("home");
         let session =
             GraphicalSession::discover_in(&fixture.places(&[("HOME", home.to_str().unwrap())]));
         assert_eq!(session.x11.unwrap().display, ":1");
-        assert_eq!(
-            xauth_displays(&fixture.path("home/.Xauthority")),
-            ["1", "7"]
-        );
 
         // A truncated file yields the records before the damage.
-        std::fs::write(
-            fixture.path("home/.Xauthority"),
-            &cookies[..cookies.len() - 3],
-        )
-        .unwrap();
-        assert_eq!(xauth_displays(&fixture.path("home/.Xauthority")), ["1"]);
+        std::fs::write(&file, &cookies[..cookies.len() - 3]).unwrap();
+        assert_eq!(local_cookie_displays(&file, Some("host")), ["1"]);
     }
 
     #[test]

@@ -267,7 +267,7 @@ impl ScreenState {
             match step {
                 Step::Inject(event) => {
                     backend.inject(display, event)?;
-                    held.record(event);
+                    held.record(display, event);
                 }
                 Step::Wait(pause) => std::thread::sleep(*pause),
             }
@@ -275,11 +275,12 @@ impl ScreenState {
         Ok(())
     }
 
-    /// Lets go of whatever a departing source still holds. Blocks.
-    pub(crate) fn release(&self, backend: &dyn Backend, display: &str, held: &mut Held) {
+    /// Lets go of whatever a departing source still holds, on the display
+    /// each went down on. Blocks.
+    pub(crate) fn release(&self, backend: &dyn Backend, held: &mut Held) {
         let _turn = lock(&self.inner.input);
-        for event in held.release() {
-            if let Err(error) = backend.inject(display, &event) {
+        for (display, event) in held.release() {
+            if let Err(error) = backend.inject(&display, &event) {
                 tracing::debug!(%error, "could not release a held key or button");
             }
         }
