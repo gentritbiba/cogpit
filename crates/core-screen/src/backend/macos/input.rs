@@ -18,16 +18,17 @@ use crate::keys::Key;
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart, in points, two presses still count as one double click.
 const DOUBLE_CLICK_SLOP: f64 = 4.0;
-/// How long a press goes to the last injected move rather than the cursor
-/// read back from the system, which can lag a move just posted.
+/// How long the system may take to apply a posted move to the cursor it
+/// reports back.
 const MOVE_SETTLE: Duration = Duration::from_millis(500);
+/// How close, in points, the reported cursor must be to count as unmoved.
+const CURSOR_SLOP: f64 = 0.5;
 /// `CGEventKeyboardSetUnicodeString` takes at most 20 UTF-16 units an event.
 const TEXT_CHUNK: usize = 20;
 
 pub(super) struct Injector {
     source: Option<CFRetained<CGEventSource>>,
-    /// Where the last injected move went, and when.
-    moved: Option<(CGPoint, Instant)>,
+    moved: Option<Moved>,
     buttons: BTreeSet<Button>,
     modifiers: BTreeSet<Key>,
     clicks: Clicks,
@@ -60,7 +61,11 @@ impl Injector {
         match *event {
             InputEvent::Move { x, y } => {
                 let point = point_for(target, x, y);
-                self.moved = Some((point, Instant::now()));
+                self.moved = Some(Moved {
+                    from: cursor_location(),
+                    to: point,
+                    at: Instant::now(),
+                });
                 let (kind, button) = match self.buttons.first() {
                     Some(&held) => {
                         let mouse = Mouse::of(held);
@@ -71,7 +76,7 @@ impl Injector {
                 self.mouse(kind, point, button, None)
             }
             InputEvent::Button { button, action } => {
-                let point = press_point(self.moved, Instant::now()).unwrap_or_else(cursor_location);
+                let point = press_point(self.moved, cursor_location(), Instant::now());
                 let mouse = Mouse::of(button);
                 let (kind, count) = match action {
                     Action::Down => {
@@ -198,11 +203,29 @@ fn cursor_location() -> CGPoint {
     CGEvent::location(event.as_deref())
 }
 
-/// The last injected move's point while the system may still lag it.
-fn press_point(moved: Option<(CGPoint, Instant)>, now: Instant) -> Option<CGPoint> {
-    moved
-        .filter(|&(_, at)| now.saturating_duration_since(at) < MOVE_SETTLE)
-        .map(|(point, _)| point)
+/// The last injected move: where the cursor was, where it was sent, when.
+#[derive(Clone, Copy)]
+struct Moved {
+    from: CGPoint,
+    to: CGPoint,
+    at: Instant,
+}
+
+/// Where a press goes: the cursor the system reports, unless it still sits
+/// where it was before a move just posted (the system has not applied it).
+fn press_point(moved: Option<Moved>, cursor: CGPoint, now: Instant) -> CGPoint {
+    let near = |a: CGPoint, b: CGPoint| {
+        (a.x - b.x).abs() <= CURSOR_SLOP && (a.y - b.y).abs() <= CURSOR_SLOP
+    };
+    match moved {
+        Some(moved)
+            if now.saturating_duration_since(moved.at) < MOVE_SETTLE
+                && near(cursor, moved.from) =>
+        {
+            moved.to
+        }
+        _ => cursor,
+    }
 }
 
 /// The global point under a normalized position on `target`.
@@ -381,16 +404,22 @@ mod tests {
     }
 
     #[test]
-    fn presses_follow_a_fresh_move_and_the_cursor_later() {
-        let moved_at = Instant::now();
-        let point = CGPoint { x: 5.0, y: 6.0 };
-        let moved = Some((point, moved_at));
-        assert_eq!(
-            press_point(moved, moved_at + Duration::from_millis(10)),
-            Some(point)
-        );
-        assert_eq!(press_point(moved, moved_at + MOVE_SETTLE), None);
-        assert_eq!(press_point(None, moved_at), None);
+    fn presses_follow_a_pending_move_and_otherwise_the_cursor() {
+        let at = Instant::now();
+        let from = CGPoint { x: 100.0, y: 100.0 };
+        let to = CGPoint { x: 5.0, y: 6.0 };
+        let moved = Some(Moved { from, to, at });
+        let soon = at + Duration::from_millis(10);
+        // The system has not applied the move yet.
+        assert_eq!(press_point(moved, from, soon), to);
+        // It has.
+        assert_eq!(press_point(moved, to, soon), to);
+        // The person moved the mouse since, even right after the move.
+        let elsewhere = CGPoint { x: 300.0, y: 40.0 };
+        assert_eq!(press_point(moved, elsewhere, soon), elsewhere);
+        // A later request with the cursor back where it started.
+        assert_eq!(press_point(moved, from, at + MOVE_SETTLE), from);
+        assert_eq!(press_point(None, from, soon), from);
     }
 
     #[test]
