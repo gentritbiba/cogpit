@@ -260,7 +260,8 @@ function namedUserWebsocketRejection(req: IncomingMessage, url: URL): 401 | 403 
 /**
  * Which transport an upgrade path opens. Only this server's own `/__browser`
  * is a browser viewer, which checks its caller against the browser it shows;
- * a hub upgrade reaches a whole device, as the terminal does.
+ * a hub upgrade reaches a whole device, as the terminal does, and so does
+ * `/__screen`, which is why both stay with whoever may hold a terminal.
  */
 export function socketTransportFor(pathname: string): SocketTransport {
   return pathname === "/__browser" ? "browser" : "terminal"
@@ -930,7 +931,7 @@ export function bodySizeLimit(req: IncomingMessage, res: ServerResponse, next: N
 const PUBLIC_PATHS = new Set(["/api/auth/verify", "/api/hello", "/api/share/verify"])
 
 // /hub/* is the multi-device reverse proxy — protected exactly like /api/*.
-const PROTECTED_TRANSPORT_PREFIXES = ["/api/", "/__pty", "/__browser", "/hub/"] as const
+const PROTECTED_TRANSPORT_PREFIXES = ["/api/", "/__pty", "/__browser", "/__screen", "/hub/"] as const
 
 function startsWithProtectedPrefix(path: string): boolean {
   // Express routes case-insensitively, so a case-variant prefix (/HUB, /API,
@@ -943,7 +944,7 @@ function startsWithProtectedPrefix(path: string): boolean {
 
 /**
  * True when `path` names the API, the hub proxy, or a socket transport (PTY,
- * browser viewer) — the transports that require authentication and must never
+ * browser viewer, screen) — the transports that require authentication and must never
  * be cached.
  *
  * Both the path as sent and its single percent-decode are tested, and either

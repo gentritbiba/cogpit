@@ -1,0 +1,372 @@
+// @vitest-environment node
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { createServer, type Server } from "node:http"
+import type { AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import express from "express"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { WebSocket } from "ws"
+
+import { HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
+import { SCREEN_ACTOR_HEADER, type ScreenHostState, type ScreenServerMessage, type ScreenStatus } from "../../../shared/screen/types"
+import type { CoreEndpoint } from "../../core/supervisor"
+import { FakeScreenCore } from "./fakeCore"
+
+const hoisted = vi.hoisted(() => ({
+  endpoint: null as CoreEndpoint | null,
+  admin: true,
+  telemetry: vi.fn(),
+}))
+vi.mock("../../core/supervisor", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../core/supervisor")>()),
+  whenCoreReady: async () => hoisted.endpoint!,
+}))
+vi.mock("../../edition", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../edition")>()),
+  mayActHostWide: () => hoisted.admin,
+}))
+vi.mock("../../telemetry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../telemetry")>()),
+  recordTelemetry: hoisted.telemetry,
+}))
+
+import { getDataRoot, setDataRoot } from "../../config"
+import { registerScreenRoutes } from "../../routes/screen"
+import { __resetScreenServiceForTest } from "../../screen/service"
+import { __resetScreenSettingsForTest } from "../../screen/settings"
+import { __expireScreenAgentsForTest, __resetScreenStateForTest, AGENT_PRESENCE_MS, screenHostState, setScreenMode } from "../../screen/state"
+import { authMiddleware, bodySizeLimit } from "../../security"
+import { attachSocketTransports, type SocketTransports } from "../../socketTransports"
+
+const core = new FakeScreenCore()
+let server: Server
+let transports: SocketTransports
+let origin: string
+let dataDir: string
+const previousDataRoot = getDataRoot()
+let clock = Date.now()
+
+beforeAll(async () => {
+  await core.start()
+  hoisted.endpoint = core.endpoint
+  const app = express()
+  app.use(bodySizeLimit)
+  app.use(authMiddleware)
+  registerScreenRoutes((path, handler) => app.use(path, handler))
+  app.use("/api", (_req, res) => void res.status(404).json({ error: "Not found" }))
+  server = createServer(app)
+  transports = attachSocketTransports(server)
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  origin = `127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+
+afterAll(async () => {
+  await transports.close()
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  await core.stop()
+  setDataRoot(previousDataRoot)
+})
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), "cogpit-screen-"))
+  setDataRoot(dataDir)
+  __resetScreenSettingsForTest()
+  __resetScreenServiceForTest()
+  clock = Date.now()
+  __resetScreenStateForTest(() => clock)
+  core.reset()
+  hoisted.admin = true
+  hoisted.telemetry.mockClear()
+})
+
+afterEach(async () => {
+  await rm(dataDir, { recursive: true, force: true })
+})
+
+function api(path: string, init: RequestInit = {}) {
+  return fetch(`http://${origin}/api/screen${path}`, init)
+}
+
+function putMode(mode: string, headers: Record<string, string> = {}) {
+  return api("/settings", { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ mode }) })
+}
+
+function postInput(body: unknown, headers: Record<string, string> = {}) {
+  return api("/input", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+}
+
+const agentHeader = (sessionId: string, device?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}) }) })
+
+describe("/api/screen settings", () => {
+  it("is off until a person at this computer turns it on, and keeps the mode in an owner-only file", async () => {
+    expect((await (await api("/status")).json() as ScreenStatus).mode).toBe("off")
+    const answer = await putMode("control")
+    expect(answer.status).toBe(200)
+    expect((await answer.json() as ScreenHostState).mode).toBe("control")
+    const file = join(dataDir, "screen.json")
+    expect(JSON.parse(await readFile(file, "utf-8"))).toEqual({ mode: "control" })
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600)
+    __resetScreenSettingsForTest()
+    expect(screenHostState().mode).toBe("control")
+  })
+
+  it("refuses a change that comes through a hub or with a machine client's token", async () => {
+    for (const headers of [{ [HUB_FORWARDED_HEADER]: "1" }, { authorization: "Bearer hub-token" }]) {
+      const answer = await putMode("control", headers)
+      expect(answer.status).toBe(403)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_SETTINGS_LOCAL_ONLY" })
+      const permissions = await api("/permissions", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ kind: "capture" }) })
+      expect(permissions.status).toBe(403)
+    }
+    expect(screenHostState().mode).toBe("off")
+    expect(core.requests).toEqual([])
+  })
+
+  it("refuses a mode it does not know", async () => {
+    const answer = await putMode("everything")
+    expect(answer.status).toBe(400)
+    expect(await answer.json()).toMatchObject({ code: "INVALID_REQUEST" })
+  })
+
+  it("asks the core for permissions on a direct local request", async () => {
+    const answer = await api("/permissions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "input" }) })
+    expect(answer.status).toBe(200)
+    expect(core.requests.at(-1)).toMatchObject({ method: "POST", path: "/v1/screen/permissions", body: { kind: "input" } })
+  })
+})
+
+describe("/api/screen access and modes", () => {
+  it("answers only this computer's administrator", async () => {
+    hoisted.admin = false
+    for (const [path, method] of [["/status", "GET"], ["/events", "GET"], ["/screenshot", "GET"], ["/stop", "POST"], ["/settings", "PUT"]] as const) {
+      const answer = await api(path, { method })
+      expect(answer.status, path).toBe(403)
+    }
+  })
+
+  it("refuses everything but status and settings while sharing is off", async () => {
+    for (const answer of [await api("/screenshot"), await postInput({ events: [{ type: "text", text: "x" }] }), await api("/clipboard")]) {
+      expect(answer.status).toBe(403)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_DISABLED" })
+    }
+    expect(core.requests).toEqual([])
+  })
+
+  it("serves screenshots but no input or clipboard in view mode", async () => {
+    await setScreenMode("view")
+    const shot = await api("/screenshot?display=d1&maxWidth=640&maxHeight=640")
+    expect(shot.status).toBe(200)
+    expect(shot.headers.get("x-screen-width")).toBe("640")
+    expect(Buffer.from(await shot.arrayBuffer()).toString()).toBe("fake-image")
+    expect(core.requests.at(-1)?.query.get("maxWidth")).toBe("640")
+    for (const answer of [await postInput({ events: [{ type: "text", text: "x" }] }), await api("/clipboard"), await api("/clipboard", { method: "PUT", body: "{}" })]) {
+      expect(answer.status).toBe(403)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_VIEW_ONLY" })
+    }
+  })
+
+  it("passes input and the clipboard to the core in control mode", async () => {
+    await setScreenMode("control")
+    expect((await postInput({ display: "d2", events: [{ type: "click", x: 0.5, y: 0.25 }] })).status).toBe(204)
+    expect(core.requests.at(-1)).toMatchObject({ path: "/v1/screen/input", body: { display: "d2", events: [{ type: "click", x: 0.5, y: 0.25 }] } })
+    expect(await (await api("/clipboard")).json()).toEqual({ text: "remote text" })
+    await api("/clipboard", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "pasted" }) })
+    expect(core.clipboard).toBe("pasted")
+  })
+
+  it("answers the core's own refusals and checks the shape of input", async () => {
+    await setScreenMode("control")
+    const refused = await postInput({ events: [{ type: "key", code: "Bogus", action: "down" }] })
+    expect(refused.status).toBe(400)
+    expect(await refused.json()).toMatchObject({ code: "INVALID_REQUEST", error: "Unknown key code Bogus" })
+    for (const body of [{}, { events: [] }, { events: [{ type: "teleport" }] }, { events: [{ type: "text", text: 5 }] }]) {
+      expect((await postInput(body)).status).toBe(400)
+    }
+  })
+
+  it("reports an unavailable screen when the core has no screen routes", async () => {
+    core.missing = true
+    const status = await (await api("/status")).json() as ScreenStatus
+    expect(status).toMatchObject({ available: false, backend: null, displays: [], mode: "off" })
+    expect(status.reason).toMatch(/no screen support/)
+  })
+})
+
+describe("agent presence and activity", () => {
+  it("counts an agent's screenshot as watching and its input as control, for 30 s", async () => {
+    await setScreenMode("control")
+    await api("/status")
+    await api("/screenshot", { headers: agentHeader("agent-1", "laptop") })
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ kind: "agent", sessionId: "agent-1", device: "laptop", control: false, label: "Agent agent-1 on laptop" })])
+    expect(hoisted.telemetry).toHaveBeenCalledWith("screen.started", { actor: "agent", remote: true, backend: "fake" })
+
+    await postInput({ events: [{ type: "move", x: 0.1, y: 0.2 }, { type: "scroll", dx: 0, dy: 3 }] }, agentHeader("agent-1", "laptop"))
+    const state = screenHostState()
+    expect(state.presence[0]).toMatchObject({ control: true })
+    expect(state.agentActivity).toMatchObject({ sessionId: "agent-1", summary: "Scrolled", display: "d1", point: { x: 0.1, y: 0.2 } })
+    expect(hoisted.telemetry).toHaveBeenCalledTimes(1)
+
+    clock += AGENT_PRESENCE_MS
+    __expireScreenAgentsForTest()
+    expect(screenHostState().presence).toEqual([])
+  })
+
+  it("records nothing for a call that names no agent", async () => {
+    await setScreenMode("control")
+    await api("/screenshot")
+    await postInput({ events: [{ type: "text", text: "hello" }] })
+    expect(screenHostState()).toMatchObject({ presence: [], agentActivity: null })
+  })
+
+  it("places a drag at its end and a double click by its count", async () => {
+    await setScreenMode("control")
+    await postInput({ display: "d2", events: [{ type: "drag", from: { x: 0, y: 0 }, to: { x: 0.6, y: 0.7 } }] }, agentHeader("a"))
+    expect(screenHostState().agentActivity).toMatchObject({ summary: "Dragged", display: "d2", point: { x: 0.6, y: 0.7 } })
+    await postInput({ events: [{ type: "click", x: 0.3, y: 0.3, count: 2, button: "right" }] }, agentHeader("a"))
+    expect(screenHostState().agentActivity?.summary).toBe("Double-clicked with the right button")
+    await postInput({ events: [{ type: "text", text: "secret" }] }, agentHeader("a"))
+    expect(screenHostState().agentActivity).toEqual(expect.objectContaining({ summary: "Typed 6 characters" }))
+    expect(screenHostState().agentActivity?.point).toBeUndefined()
+  })
+
+  it("tells the Electron main process about every change", async () => {
+    const postMessage = vi.fn()
+    const processWithPort = process as NodeJS.Process & { parentPort?: unknown }
+    processWithPort.parentPort = { postMessage }
+    try {
+      await setScreenMode("view")
+      expect(postMessage).toHaveBeenLastCalledWith({ type: "screen-state", state: expect.objectContaining({ mode: "view", presence: [] }) })
+    } finally {
+      delete processWithPort.parentPort
+    }
+  })
+})
+
+describe("GET /api/screen/events", () => {
+  it("sends the state at once as an unnamed event, then every change", async () => {
+    const controller = new AbortController()
+    const response = await api("/events", { signal: controller.signal })
+    expect(response.headers.get("content-type")).toBe("text/event-stream")
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffered = ""
+    const nextEvent = async () => {
+      while (!buffered.includes("\n\n")) buffered += decoder.decode((await reader.read()).value)
+      const end = buffered.indexOf("\n\n")
+      const event = buffered.slice(0, end)
+      buffered = buffered.slice(end + 2)
+      return event
+    }
+    const first = await nextEvent()
+    expect(first.startsWith("data: ")).toBe(true)
+    expect(JSON.parse(first.slice(6))).toEqual({ type: "state", state: { mode: "off", presence: [], agentActivity: null } })
+    await putMode("view")
+    expect(JSON.parse((await nextEvent()).slice(6)).state.mode).toBe("view")
+    controller.abort()
+  })
+})
+
+// ── /__screen ─────────────────────────────────────────────────────────────
+
+interface Viewer {
+  ws: WebSocket
+  messages: ScreenServerMessage[]
+  closed: Promise<{ code: number; reason: string }>
+}
+
+async function openViewer(query = "", headers: Record<string, string> = {}): Promise<Viewer> {
+  const ws = new WebSocket(`ws://${origin}/__screen${query}`, { headers })
+  const messages: ScreenServerMessage[] = []
+  ws.on("message", (data, isBinary) => {
+    if (!isBinary) messages.push(JSON.parse(data.toString()) as ScreenServerMessage)
+  })
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() })))
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve())
+    ws.once("error", reject)
+  })
+  return { ws, messages, closed }
+}
+
+async function until(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 3_000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+describe("/__screen", () => {
+  it("closes at once while sharing is off", async () => {
+    const viewer = await openViewer()
+    expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing is off" })
+    expect(viewer.messages).toEqual([expect.objectContaining({ type: "error", code: "SCREEN_DISABLED" })])
+  })
+
+  it("closes for anyone who may not act on this computer", async () => {
+    await setScreenMode("view")
+    hoisted.admin = false
+    const viewer = await openViewer()
+    expect((await viewer.closed).code).toBe(1008)
+  })
+
+  it("relays the core's stream with its own query, then the state, and counts the viewer present", async () => {
+    await setScreenMode("view")
+    const viewer = await openViewer("?display=d2&maxWidth=800&token=nope&other=1")
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    expect(viewer.messages[0]).toMatchObject({ type: "hello" })
+    const state = viewer.messages.find((message) => message.type === "state")
+    expect(state).toMatchObject({ state: { mode: "view", presence: [expect.objectContaining({ kind: "person", label: "this computer", control: false })] } })
+    expect(Object.fromEntries(core.streamQueries[0])).toEqual({ display: "d2", maxWidth: "800" })
+    expect(hoisted.telemetry).toHaveBeenCalledWith("screen.started", { actor: "person", remote: false, backend: "fake" })
+    viewer.ws.close()
+    await viewer.closed
+    await until(() => screenHostState().presence.length === 0, "the viewer to leave")
+  })
+
+  it("labels a viewer that came through a hub with the hub's name", async () => {
+    await setScreenMode("view")
+    const viewer = await openViewer("", { [SCREEN_ACTOR_HEADER]: JSON.stringify({ device: "omarchy" }) })
+    await until(() => screenHostState().presence.length === 1, "the viewer")
+    expect(screenHostState().presence[0]).toMatchObject({ kind: "person", label: "omarchy", device: "omarchy" })
+    viewer.ws.close()
+  })
+
+  it("drops input in view mode and tells the viewer, and passes it on in control mode", async () => {
+    await setScreenMode("view")
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "no" }] }))
+    viewer.ws.send(Buffer.from(JSON.stringify({ type: "input", events: [] })), { binary: true })
+    viewer.ws.send("not json")
+    viewer.ws.send('{"type":"input","events":[],"type":"ack"}')
+    viewer.ws.send(JSON.stringify({ type: "ack", seq: 1 }))
+    await until(() => core.streamMessages.length === 2, "the acks")
+    // A message reaches the core as the server read it: the duplicate key is gone.
+    expect(core.streamMessages).toEqual([{ type: "ack", events: [] }, { type: "ack", seq: 1 }])
+    expect(core.streamOther).toBe(0)
+    expect(viewer.messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_VIEW_ONLY" }))
+
+    await setScreenMode("control")
+    await until(() => viewer.messages.some((message) => message.type === "state" && message.state.mode === "control"), "the control state")
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "yes" }] }))
+    await until(() => core.streamMessages.length === 3, "the input")
+    expect(core.streamMessages[2]).toEqual({ type: "input", events: [{ type: "text", text: "yes" }] })
+    await until(() => screenHostState().presence[0]?.control === true, "the viewer to count as controlling")
+    viewer.ws.close()
+  })
+
+  it("closes every viewer and forgets agents on Stop", async () => {
+    await setScreenMode("control")
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-2"))
+    const answer = await api("/stop", { method: "POST" })
+    expect(answer.status).toBe(200)
+    expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+    expect(viewer.messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_DISABLED" }))
+    await until(() => screenHostState().presence.length === 0, "presence to clear")
+    expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
+  })
+})

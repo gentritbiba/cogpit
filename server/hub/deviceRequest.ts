@@ -1,5 +1,6 @@
 import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
+import { HUB_FORWARDED_HEADER } from "../../shared/contracts/hub"
 import { getDevice, type HubDevice } from "./registry"
 import {
   DeviceAuthError,
@@ -49,6 +50,7 @@ function openRequest(input: DeviceHttpRequest, onResponse: (response: IncomingMe
     headers: {
       ...input.headers,
       "X-Cogpit-Client": "1",
+      [HUB_FORWARDED_HEADER]: "1",
       "Content-Length": String(body.length),
       ...(input.device.auth === "password" && input.token?.token ? { Authorization: `Bearer ${input.token.token}` } : {}),
     },

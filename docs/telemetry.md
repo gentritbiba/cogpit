@@ -27,7 +27,8 @@ The events themselves:
 | `agent.status` | A couple of minutes after Cogpit starts, then once a day | For each agent: whether it is installed, whether you are signed in, and its version number |
 | `agent.error` | An agent fails to start or a turn fails | The agent, whether it was the start or a turn, the kind of failure (such as not installed, not signed in, or a model that is not available) and its HTTP status code |
 | `usage.daily` | Once a day, for the day before | For each agent and model: input, cached input, cache write, output and reasoning tokens, number of responses and sessions, and the estimated cost |
-| `feature.used` | You use a feature such as branching a session, answering a permission, sharing a session, opening the Browser panel, saving settings, managing automations or worktrees, or a `cogpit-session` command | The feature's name and which kind of client used it |
+| `feature.used` | You use a feature such as branching a session, answering a permission, sharing a session, opening the Browser panel, saving settings, changing or stopping screen sharing, managing automations or worktrees, or a `cogpit-session` command | The feature's name and which kind of client used it |
+| `screen.started` | Someone starts watching or controlling this computer's screen: a person opens the Screen panel, or an agent takes its first screenshot or sends its first input | Whether it was a person or an agent, whether it came through another computer acting as a hub, and which screen backend the computer uses (such as `wlr`, `x11`, `macos` or `windows`) |
 
 Token counts and turns cover only sessions you started or messaged from Cogpit, never agent
 work you ran elsewhere. They start from the day Cogpit first sent usage data and are never sent
