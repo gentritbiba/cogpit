@@ -43,8 +43,8 @@ export function sharingGeneration(): number {
   return generation
 }
 
-/** Whether the last attempt to save that sharing is off failed every way it was tried. */
-let revocationUnsaved = false
+/** The request whose "off" failed to save every way it was tried, until a later save lands. */
+let unsavedOff: number | null = null
 /** Counts change requests, so a slow write cannot apply over a later change. */
 let requests = 0
 
@@ -84,14 +84,17 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
     if (next === "off") {
       try {
         await persistOff(path)
-        revocationUnsaved = false
       } catch (error) {
-        revocationUnsaved = true
+        unsavedOff = request
         throw error
       }
+      unsavedOff = null
       return
     }
+    // A raise someone has since changed their mind about is not saved either.
+    if (!lowers && request !== requests) return
     await writeOwnerOnlyJson(path, { mode: next })
+    unsavedOff = null
     if (lowers || request !== requests) return
     if (screenMode() === "off") generation++
     mode = next
@@ -100,13 +103,24 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
   return write
 }
 
-/** Sharing is off, but saving that failed: try again, so a restart does not bring it back. */
+/**
+ * Sharing is off but saving that failed: save it again, so a restart does not
+ * bring it back. Not a change of its own, and skipped once anything newer was asked.
+ */
 export function retryUnsavedRevocation(): Promise<void> | null {
-  return screenMode() === "off" && revocationUnsaved ? changeScreenMode("off") : null
+  if (screenMode() !== "off" || unsavedOff === null || unsavedOff !== requests) return null
+  const path = settingsPath()
+  const retry = writes.then(async () => {
+    if (unsavedOff !== requests) return
+    await persistOff(path)
+    unsavedOff = null
+  })
+  writes = retry.catch(() => undefined)
+  return retry
 }
 
 export function __resetScreenSettingsForTest(): void {
   mode = null
   writes = Promise.resolve()
-  revocationUnsaved = false
+  unsavedOff = null
 }

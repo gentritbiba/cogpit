@@ -112,4 +112,48 @@ describe("screen sharing settings", () => {
     expect(retryUnsavedRevocation()).toBeNull()
     expect(reload()).toBe("off")
   })
+
+  it("saves only the latest of several queued raises, so a failed one cannot leave an earlier one on disk", async () => {
+    let release!: () => void
+    write.gate = new Promise<void>((resolve) => { release = resolve })
+    const first = changeScreenMode("control")
+    const second = changeScreenMode("view")
+    write.fail = true
+    release()
+    await first
+    await expect(second).rejects.toThrow("disk full")
+    expect(screenMode()).toBe("off")
+    expect(reload()).toBe("off")
+  })
+
+  it("does not let a retry of an unsaved Stop cancel a turn-on asked for since", async () => {
+    await writeFile(file(), JSON.stringify({ mode: "view" }))
+    expect(reload()).toBe("view")
+    write.fail = true
+    fsWrites.fail = true
+    await expect(changeScreenMode("off")).rejects.toThrow()
+    write.fail = false
+    fsWrites.fail = false
+    let release!: () => void
+    write.gate = new Promise<void>((resolve) => { release = resolve })
+    const enabling = changeScreenMode("control")
+    expect(retryUnsavedRevocation()).toBeNull()
+    release()
+    await enabling
+    expect(screenMode()).toBe("control")
+    expect(reload()).toBe("control")
+  })
+
+  // Residual risk, for the lead to accept or close with an always-off start:
+  // when every way of saving fails and the process restarts before a retry,
+  // the earlier mode comes back.
+  it("cannot keep a Stop across a restart when nothing at all can be saved", async () => {
+    await writeFile(file(), JSON.stringify({ mode: "control" }))
+    expect(reload()).toBe("control")
+    write.fail = true
+    fsWrites.fail = true
+    await expect(changeScreenMode("off")).rejects.toThrow()
+    expect(screenMode()).toBe("off")
+    expect(reload()).toBe("control")
+  })
 })
