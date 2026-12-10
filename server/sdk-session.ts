@@ -33,6 +33,7 @@ import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from
 import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
 import { connectionEnv, connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
+import { codeModeSettings } from "./agents/codeModeSettings"
 import type { AgentConnections } from "./connections/launches"
 import * as streamBus from "./lib/streamBus"
 import { sessionConfigKey, updateSessionConfig } from "./lib/sessionConfigStore"
@@ -495,6 +496,7 @@ function buildQueryOptions(state: SDKSessionState, opts: {
     ...(state.ultracode ? { ultracode: true, enableWorkflows: true } : {}),
     ...(state.fastMode ? { fastMode: true } : {}),
     ...limits.settings,
+    ...codeModeSettings(),
   }
 
   queryOpts.env = { ...cogpitAgentEnv({ ...process.env }, state.sessionId), ...connectionEnv(state.connections, onCommandLine) }

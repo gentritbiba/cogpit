@@ -175,6 +175,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => {
 
 const failureLog = vi.hoisted(() => ({ logAgentFailure: vi.fn() }))
 vi.mock("../agents/failureLog", () => failureLog)
+const codeMode = vi.hoisted(() => ({ settings: {} as { env?: Record<string, string> } }))
+vi.mock("../agents/codeModeSettings", () => ({ codeModeSettings: () => codeMode.settings }))
 const connections = vi.hoisted(() => ({ forAgent: (): AgentConnections | null => null }))
 vi.mock("../connections/launches", async (importOriginal) => ({
   ...await importOriginal<typeof import("../connections/launches")>(),
@@ -1523,6 +1525,30 @@ describe("sdk-session effort propagation", () => {
     expect(captured[0].options.effort).toBe("high")
     // A full session refuses every message, so it compacts even when the user's settings turn that off.
     expect(captured[0].options.settings).toEqual({ autoCompactEnabled: true })
+  })
+
+  it("turns on Code Mode in the settings layer, new and resumed sessions alike, while the setting is on", async () => {
+    codeMode.settings = { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } }
+    try {
+      const { createSDKSession, resumeSDKSession } = await loadModule()
+      createSDKSession({ sessionId: "cm-new", cwd: "/tmp", message: "first" })
+      await waitUntil(() => captured.length === 1)
+      expect(captured[0].options.settings).toEqual({ autoCompactEnabled: true, env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } })
+
+      resumeSDKSession({ sessionId: "cm-resumed", cwd: "/tmp", message: "again" })
+      await waitUntil(() => captured.length === 2)
+      expect(captured[1].options.resume).toBe("cm-resumed")
+      expect(captured[1].options.settings).toEqual(expect.objectContaining({ env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } }))
+
+      // Undo with no live query resumes the transcript in a control query, which needs it too.
+      const { rewindClaudeFiles } = await loadModule()
+      await rewindClaudeFiles("cm-cold", "user-1", "/tmp", true)
+      const control = captured.at(-1)!
+      expect(control.options.resume).toBe("cm-cold")
+      expect(control.options.settings).toEqual({ env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } })
+    } finally {
+      codeMode.settings = {}
+    }
   })
 
   it("passes Fast as an independent Claude session setting", async () => {

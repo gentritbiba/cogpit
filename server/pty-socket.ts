@@ -3,11 +3,8 @@ import type { RawData, WebSocket } from "ws"
 
 import { relayToCore, type CoreSocketRelay } from "./core"
 import { agentSignInLaunch } from "./agents/signIn"
-import { agentCodeModeLaunch, codeModeRequest } from "./agents/codeMode"
-import type { AgentTerminalLaunch } from "./agents/terminalLaunch"
 import { AGENT_KINDS, type AgentKind } from "../shared/session/agent-descriptors"
 import type { AuthorizableSocketManager, SocketAuthorizer } from "./pty-authorization"
-import { editionOwnsSignIn } from "./edition"
 
 /** `crates/core-pty`'s socket, nested by cogpit-core under `/v1/pty`. */
 const CORE_PTY_PATH = "/v1/pty/ws"
@@ -21,42 +18,11 @@ function signInRequest(value: unknown): { agent: AgentKind; instanceId: string |
   return { agent: agent as AgentKind, instanceId: typeof instanceId === "string" && instanceId ? instanceId : null }
 }
 
-/** The agent launch a spawn asks for, with the session it runs; null for a plain terminal or an unreadable sign-in. */
-function agentLaunchFor(signIn: unknown, codeMode: unknown): { launch: AgentTerminalLaunch; sessionId?: string } | null {
-  if (signIn !== undefined && codeMode !== undefined) throw new Error("A terminal runs a sign-in or a Code Mode session, not both")
-  if (signIn !== undefined) {
-    const request = signInRequest(signIn)
-    if (!request) return null
-    const launch = agentSignInLaunch(request.agent, request.instanceId)
-    if (!launch) throw new Error("This agent has no sign-in to run")
-    return { launch }
-  }
-  if (codeMode === undefined) return null
-  // An edition that signs accounts in decides who owns a new session and
-  // accounts for its prompts; a terminal launch would go around both.
-  if (editionOwnsSignIn()) throw new Error("Code Mode sessions are not available on a server that signs in accounts")
-  const request = codeModeRequest(codeMode)
-  if (!request) throw new Error("This server cannot start that Code Mode session")
-  return { launch: agentCodeModeLaunch(request), sessionId: request.sessionId }
-}
-
-/** `metadata` naming only the session the server itself launched, if any: a client cannot tie a terminal to a session. */
-function metadataFor(metadata: unknown, sessionId: string | undefined): Record<string, unknown> {
-  const own: Record<string, unknown> = metadata && typeof metadata === "object" ? { ...(metadata as Record<string, unknown>) } : { type: "terminal" }
-  delete own.sessionId
-  return sessionId ? { ...own, sessionId } : own
-}
-
-function claimsSession(metadata: unknown): boolean {
-  return Boolean(metadata) && typeof metadata === "object" && "sessionId" in (metadata as object)
-}
-
 /**
- * A spawn naming an agent's sign-in or a Code Mode session becomes the plain
- * command the core runs: the server picks the binary, its Windows shim
- * handling and the account's environment, never the client. The environment
- * is the server's to choose, so a client's own `env` is dropped. Null when the
- * spawn was answered here.
+ * A spawn naming an agent's sign-in becomes the plain command the core runs:
+ * the server picks the binary, its Windows shim handling and the account's
+ * environment, never the client. The environment is the server's to choose,
+ * so a client's own `env` is dropped. Null when the spawn was answered here.
  */
 function frameForCore(ws: WebSocket, data: RawData): RawData | string | null {
   let message: Record<string, unknown>
@@ -66,15 +32,22 @@ function frameForCore(ws: WebSocket, data: RawData): RawData | string | null {
     return data
   }
   if (!message || typeof message !== "object" || message.type !== "spawn") return data
-  const { signIn, codeMode, env, metadata, ...spawn } = message
-  if (signIn === undefined && codeMode === undefined && env === undefined && !claimsSession(metadata)) return data
+  // An older Cogpit asks for Code Mode as a terminal launch; refuse it rather
+  // than open a plain shell its prompt never reaches.
+  if (message.codeMode !== undefined) {
+    const id = typeof message.id === "string" ? message.id : ""
+    ws.send(JSON.stringify({ type: "error", id, message: "Failed to spawn PTY: this server runs Code Mode in its chat sessions, so update the Cogpit you started it from" }))
+    return null
+  }
+  const { signIn: requested, env, ...spawn } = message
+  if (requested === undefined && env === undefined) return data
+  const signIn = signInRequest(requested)
+  if (!signIn) return JSON.stringify(spawn)
   try {
-    const agent = agentLaunchFor(signIn, codeMode)
-    const plain = metadata === undefined && !agent?.sessionId ? spawn : { ...spawn, metadata: metadataFor(metadata, agent?.sessionId) }
-    if (!agent) return JSON.stringify(plain)
-    const { launch } = agent
+    const launch = agentSignInLaunch(signIn.agent, signIn.instanceId)
+    if (!launch) throw new Error("This agent has no sign-in to run")
     return JSON.stringify({
-      ...plain,
+      ...spawn,
       command: launch.command,
       // cmd.exe takes its `/c` line as one verbatim string.
       args: launch.verbatimArgs ? launch.args.join(" ") : launch.args,
