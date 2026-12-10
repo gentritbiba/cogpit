@@ -585,6 +585,25 @@ describe("listing tools", () => {
     })
     expect(await upstream().listTools(target(server), null)).toHaveLength(50)
   })
+
+  it("says in the service's own cleaned words why it would not start or list, without the login", async () => {
+    let refusing = "initialize"
+    const server = await startMcp((message, _received, res) => {
+      if (message.method !== refusing) return answerMcp(message, res)
+      sendJson(res, { jsonrpc: "2.0", id: message.id, error: { code: -32600, message: `App "A1" is not enabled\nfor ${TOKEN}` } }, 400)
+    })
+    const refusal = (attempt: Promise<unknown>) => attempt.then(() => null, (error: unknown) => error as VaultError)
+    expect(await refusal(upstream().listTools(target(server), null))).toMatchObject({
+      code: "UPSTREAM",
+      message: "Acme did not accept the connection.",
+      detail: `Acme said: "App 'A1' is not enabled for [hidden]"`,
+    })
+    refusing = "tools/list"
+    expect(await refusal(upstream().listTools(target(server), null))).toMatchObject({
+      message: "Acme could not list its tools.",
+      detail: `Acme said: "App 'A1' is not enabled for [hidden]"`,
+    })
+  })
 })
 
 describe("the stateless protocol", () => {

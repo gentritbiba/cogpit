@@ -14,6 +14,11 @@ sends you to a page that says you're signed in instead: go back to Cogpit,
 which connects it within a few seconds or says why it couldn't. Slack first
 walks you through its sign-in app, once; Keyword Tool asks for its API key.
 
+A service can accept the sign-in and still refuse to work with Cogpit, as
+Slack does until its app has the MCP server turned on. The connection then
+says so under **Connected**, in the service's own words, until the service
+starts answering.
+
 The home shows **Connect the tools you use**, with Google, ClickUp, Notion and
 Slack until you've added them, and any service you added but haven't connected
 yet. **Not now** hides it in that browser.

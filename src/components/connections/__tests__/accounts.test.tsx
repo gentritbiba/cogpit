@@ -639,6 +639,14 @@ describe("signing in", () => {
     expect(await screen.findByText("Waiting for you to finish signing in…")).toBeInTheDocument()
   })
 
+  it("says why a connected account does not work yet, in the service's words", async () => {
+    const problem = 'Slack did not accept the connection. Slack said: "App is not enabled for Slack MCP server access."'
+    server.mine = [connection("slack", "Slack", { status: status("connected", { account: "Honest Digital", problem }) })]
+    renderView()
+
+    expect(await screen.findByText(`Connected as Honest Digital, but it does not work yet. ${problem}`)).toBeInTheDocument()
+  })
+
   it("waits for a new sign-in when switching accounts", async () => {
     server.mine = [connection("clickup", "ClickUp", { status: status("connected", { account: "old", connectedAt: 5 }) })]
     allowSignIn()
