@@ -18,14 +18,16 @@ use crate::keys::Key;
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart, in points, two presses still count as one double click.
 const DOUBLE_CLICK_SLOP: f64 = 4.0;
+/// How long a press goes to the last injected move rather than the cursor
+/// read back from the system, which can lag a move just posted.
+const MOVE_SETTLE: Duration = Duration::from_millis(500);
 /// `CGEventKeyboardSetUnicodeString` takes at most 20 UTF-16 units an event.
 const TEXT_CHUNK: usize = 20;
 
 pub(super) struct Injector {
     source: Option<CFRetained<CGEventSource>>,
-    /// Where the last injected move went. Presses go there: the system may
-    /// not have moved the cursor yet when the next event is posted.
-    position: Option<CGPoint>,
+    /// Where the last injected move went, and when.
+    moved: Option<(CGPoint, Instant)>,
     buttons: BTreeSet<Button>,
     modifiers: BTreeSet<Key>,
     clicks: Clicks,
@@ -47,7 +49,7 @@ impl Injector {
         CGEventSource::set_local_events_suppression_interval(source.as_deref(), 0.0);
         Self {
             source,
-            position: None,
+            moved: None,
             buttons: BTreeSet::new(),
             modifiers: BTreeSet::new(),
             clicks: Clicks::default(),
@@ -58,7 +60,7 @@ impl Injector {
         match *event {
             InputEvent::Move { x, y } => {
                 let point = point_for(target, x, y);
-                self.position = Some(point);
+                self.moved = Some((point, Instant::now()));
                 let (kind, button) = match self.buttons.first() {
                     Some(&held) => {
                         let mouse = Mouse::of(held);
@@ -69,7 +71,7 @@ impl Injector {
                 self.mouse(kind, point, button, None)
             }
             InputEvent::Button { button, action } => {
-                let point = self.position.unwrap_or_else(cursor_location);
+                let point = press_point(self.moved, Instant::now()).unwrap_or_else(cursor_location);
                 let mouse = Mouse::of(button);
                 let (kind, count) = match action {
                     Action::Down => {
@@ -194,6 +196,13 @@ fn post(event: &CGEvent) {
 fn cursor_location() -> CGPoint {
     let event = CGEvent::new(None);
     CGEvent::location(event.as_deref())
+}
+
+/// The last injected move's point while the system may still lag it.
+fn press_point(moved: Option<(CGPoint, Instant)>, now: Instant) -> Option<CGPoint> {
+    moved
+        .filter(|&(_, at)| now.saturating_duration_since(at) < MOVE_SETTLE)
+        .map(|(point, _)| point)
 }
 
 /// The global point under a normalized position on `target`.
@@ -369,6 +378,19 @@ mod tests {
         assert_eq!((middle.x, middle.y), (1512.0 + 756.0, -200.0 + 491.0));
         let corner = point_for(&target, 1.0, 1.0);
         assert_eq!((corner.x, corner.y), (1512.0 + 1511.5, -200.0 + 981.5));
+    }
+
+    #[test]
+    fn presses_follow_a_fresh_move_and_the_cursor_later() {
+        let moved_at = Instant::now();
+        let point = CGPoint { x: 5.0, y: 6.0 };
+        let moved = Some((point, moved_at));
+        assert_eq!(
+            press_point(moved, moved_at + Duration::from_millis(10)),
+            Some(point)
+        );
+        assert_eq!(press_point(moved, moved_at + MOVE_SETTLE), None);
+        assert_eq!(press_point(None, moved_at), None);
     }
 
     #[test]

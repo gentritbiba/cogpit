@@ -27,7 +27,7 @@ use crate::error::ScreenError;
 use crate::input::InputEvent;
 use crate::types::{BackendStatus, CaptureOptions, DisplayInfo, PermissionKind};
 
-use capture::ScreenCaptureKit;
+use capture::{PersonStops, ScreenCaptureKit};
 use input::Injector;
 use permission::Permissions;
 
@@ -38,6 +38,8 @@ pub fn open(context: &BackendContext) -> Opened {
         sck,
         permissions: Permissions::new(state_dir),
         injector: Mutex::new(None),
+        stops: Arc::default(),
+        clipboard: Mutex::new(()),
     }))
 }
 
@@ -47,6 +49,9 @@ struct MacBackend {
     /// Made on the first input: creating its HID event source makes TCC
     /// check Input Monitoring and event posting, which status alone must not.
     injector: Mutex<Option<Injector>>,
+    stops: Arc<PersonStops>,
+    /// Holds Cogpit's reads off its own clear-then-write of the pasteboard.
+    clipboard: Mutex<()>,
 }
 
 impl Backend for MacBackend {
@@ -71,7 +76,7 @@ impl Backend for MacBackend {
             return Err(ScreenError::Permission(self.permissions.capture_reason()));
         }
         let target = display::find(display)?;
-        match self.sck.start(&target, options) {
+        match self.sck.start(&target, options, &self.stops) {
             Ok(stream) => Ok(Box::new(stream)),
             Err(ScreenError::Permission(_)) => {
                 Err(ScreenError::Permission(self.permissions.capture_reason()))
@@ -105,6 +110,10 @@ impl Backend for MacBackend {
     }
 
     fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {
+        let _serial = self
+            .clipboard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Ok(autoreleasepool(|_| {
             let pasteboard = NSPasteboard::generalPasteboard();
             // SAFETY: an AppKit constant, present since macOS 10.6.
@@ -114,6 +123,10 @@ impl Backend for MacBackend {
     }
 
     fn clipboard_set(&self, text: &str) -> Result<(), ScreenError> {
+        let _serial = self
+            .clipboard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let written = autoreleasepool(|_| {
             let pasteboard = NSPasteboard::generalPasteboard();
             // SAFETY: as in `clipboard_get`.

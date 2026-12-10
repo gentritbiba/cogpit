@@ -26,8 +26,8 @@ pub(super) struct Permissions {
     state_dir: Option<PathBuf>,
     /// The app TCC grants to: the outermost `.app` among this process's ancestors.
     app: String,
-    /// The System Settings pane for capture, renamed in macOS 15.
-    capture_pane: &'static str,
+    /// Where to grant each permission on this macOS version.
+    panes: Panes,
     asked_capture: AtomicBool,
     asked_input: AtomicBool,
     input_granted_at: Mutex<Option<Instant>>,
@@ -52,7 +52,7 @@ impl Permissions {
             asked_input: AtomicBool::new(asked(PermissionKind::Input)),
             state_dir,
             app: responsible_app().unwrap_or_else(|| "Cogpit".into()),
-            capture_pane: capture_pane(super::macos_version().as_deref()),
+            panes: Panes::for_version(super::macos_version().as_deref()),
             input_granted_at: Mutex::new(None),
         }
     }
@@ -142,17 +142,18 @@ impl Permissions {
 
     pub fn capture_reason(&self) -> String {
         format!(
-            "Allow {} to record the screen in System Settings → Privacy & Security → {}, then restart Cogpit. {}",
+            "Allow {} to record the screen in {}, then restart Cogpit. {}",
             self.app,
-            self.capture_pane,
+            self.panes.capture,
             self.reset_hint()
         )
     }
 
     pub fn input_reason(&self) -> String {
         format!(
-            "Allow {} to control the computer in System Settings → Privacy & Security → Accessibility. {}",
+            "Allow {} to control the computer in {}. {}",
             self.app,
+            self.panes.input,
             self.reset_hint()
         )
     }
@@ -169,13 +170,33 @@ impl Permissions {
     }
 }
 
-fn capture_pane(version: Option<&str>) -> &'static str {
-    let major = version
-        .and_then(|version| version.split('.').next())
-        .and_then(|major| major.parse::<u32>().ok());
-    match major {
-        Some(major) if major < 15 => "Screen Recording",
-        _ => "Screen & System Audio Recording",
+#[derive(Debug, PartialEq)]
+struct Panes {
+    capture: &'static str,
+    input: &'static str,
+}
+
+impl Panes {
+    /// macOS 13 replaced System Preferences with System Settings; 15 renamed
+    /// Screen Recording.
+    fn for_version(version: Option<&str>) -> Self {
+        let major = version
+            .and_then(|version| version.split('.').next())
+            .and_then(|major| major.parse::<u32>().ok());
+        match major {
+            Some(major) if major < 13 => Self {
+                capture: "System Preferences → Security & Privacy → Privacy → Screen Recording",
+                input: "System Preferences → Security & Privacy → Privacy → Accessibility",
+            },
+            Some(major) if major < 15 => Self {
+                capture: "System Settings → Privacy & Security → Screen Recording",
+                input: "System Settings → Privacy & Security → Accessibility",
+            },
+            _ => Self {
+                capture: "System Settings → Privacy & Security → Screen & System Audio Recording",
+                input: "System Settings → Privacy & Security → Accessibility",
+            },
+        }
     }
 }
 
@@ -265,18 +286,28 @@ mod tests {
     }
 
     #[test]
-    fn the_capture_pane_follows_the_macos_version() {
-        assert_eq!(capture_pane(Some("12.3")), "Screen Recording");
-        assert_eq!(capture_pane(Some("14.7.1")), "Screen Recording");
-        assert_eq!(
-            capture_pane(Some("15.0")),
-            "Screen & System Audio Recording"
+    fn the_settings_path_follows_the_macos_version() {
+        let monterey = Panes::for_version(Some("12.3"));
+        assert!(
+            monterey
+                .capture
+                .starts_with("System Preferences → Security & Privacy")
         );
+        assert!(monterey.capture.ends_with("Screen Recording"));
+        assert!(monterey.input.ends_with("Privacy → Accessibility"));
+        let sonoma = Panes::for_version(Some("14.7.1"));
         assert_eq!(
-            capture_pane(Some("26.1")),
-            "Screen & System Audio Recording"
+            sonoma.capture,
+            "System Settings → Privacy & Security → Screen Recording"
         );
-        assert_eq!(capture_pane(None), "Screen & System Audio Recording");
+        let current = Panes::for_version(Some("26.1"));
+        assert!(current.capture.ends_with("Screen & System Audio Recording"));
+        assert_eq!(
+            current.input,
+            "System Settings → Privacy & Security → Accessibility"
+        );
+        assert_eq!(Panes::for_version(None), current);
+        assert_eq!(Panes::for_version(Some("15.0")), current);
     }
 
     #[test]

@@ -6,10 +6,12 @@
 //! so it is opened with `dlopen` and driven through the Objective-C
 //! runtime: `cogpit-core` has no load command for it at all.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
@@ -17,7 +19,7 @@ use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::{CFArray, CFRetained, CFString};
-use objc2_core_graphics::kCGColorSpaceSRGB;
+use objc2_core_graphics::{CGDirectDisplayID, kCGColorSpaceSRGB};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
@@ -86,13 +88,48 @@ fn stream_error(error: &NSError) -> ScreenError {
         ERROR_USER_DECLINED => {
             ScreenError::Permission("macOS refused to let Cogpit record the screen".into())
         }
-        ERROR_USER_STOPPED => {
-            ScreenError::Unavailable("Screen sharing was stopped from the macOS menu bar".into())
-        }
+        ERROR_USER_STOPPED => stopped_by_person(),
         code => ScreenError::Other(format!(
             "ScreenCaptureKit failed: {} ({code})",
             error.localizedDescription()
         )),
+    }
+}
+
+fn stopped_by_person() -> ScreenError {
+    ScreenError::Unavailable(
+        "Screen sharing was stopped from the macOS menu bar; open the screen again to resume"
+            .into(),
+    )
+}
+
+/// Displays a person stopped from the macOS menu bar, with the capture
+/// thread that saw it. That thread retries while its viewers stay, so it
+/// must not reopen the display; new viewers get a new thread, which may.
+#[derive(Default)]
+pub(super) struct PersonStops(Mutex<HashMap<CGDirectDisplayID, ThreadId>>);
+
+impl PersonStops {
+    fn lock(&self) -> MutexGuard<'_, HashMap<CGDirectDisplayID, ThreadId>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn check(&self, display: CGDirectDisplayID) -> Result<(), ScreenError> {
+        let mut stops = self.lock();
+        match stops.get(&display) {
+            Some(&thread) if thread == thread::current().id() => Err(stopped_by_person()),
+            Some(_) => {
+                stops.remove(&display);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn record(&self, display: CGDirectDisplayID) {
+        self.lock().insert(display, thread::current().id());
     }
 }
 
@@ -176,14 +213,21 @@ impl ScreenCaptureKit {
         }
     }
 
-    pub fn start(&self, target: &Target, options: &CaptureOptions) -> Result<Stream, ScreenError> {
-        autoreleasepool(|_| self.start_in_pool(target, options))
+    pub fn start(
+        &self,
+        target: &Target,
+        options: &CaptureOptions,
+        stops: &Arc<PersonStops>,
+    ) -> Result<Stream, ScreenError> {
+        stops.check(target.id)?;
+        autoreleasepool(|_| self.start_in_pool(target, options, stops))
     }
 
     fn start_in_pool(
         &self,
         target: &Target,
         options: &CaptureOptions,
+        stops: &Arc<PersonStops>,
     ) -> Result<Stream, ScreenError> {
         let content = self.shareable_content()?;
         // SAFETY: `displays` is an `NSArray<SCDisplay *>` and `displayID` a
@@ -264,6 +308,8 @@ impl ScreenCaptureKit {
             stream: Sendable(stream),
             _output: Sendable(output),
             slot,
+            display: target.id,
+            stops: stops.clone(),
         })
     }
 }
@@ -275,6 +321,7 @@ type Latest = Sendable<CFRetained<CVPixelBuffer>>;
 struct SlotState {
     latest: Option<Latest>,
     error: Option<ScreenError>,
+    stopped_by_person: bool,
 }
 
 /// Where the stream leaves its newest frame for `next_frame`.
@@ -301,8 +348,11 @@ impl Slot {
         self.ready.notify_all();
     }
 
-    fn fail(&self, error: ScreenError) {
-        self.lock().error = Some(error);
+    fn fail(&self, error: &NSError) {
+        let mut state = self.lock();
+        state.error = Some(stream_error(error));
+        state.stopped_by_person = error.code() == ERROR_USER_STOPPED;
+        drop(state);
         self.ready.notify_all();
     }
 
@@ -380,7 +430,7 @@ define_class!(
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _stream: &AnyObject, error: &NSError) {
-            self.ivars().fail(stream_error(error));
+            self.ivars().fail(error);
         }
     }
 );
@@ -398,6 +448,8 @@ pub(super) struct Stream {
     /// Kept alive while the stream may still call it.
     _output: Sendable<Retained<Output>>,
     slot: Arc<Slot>,
+    display: CGDirectDisplayID,
+    stops: Arc<PersonStops>,
 }
 
 impl Capture for Stream {
@@ -406,6 +458,9 @@ impl Capture for Stream {
         let mut state = self.slot.lock();
         loop {
             if let Some(error) = &state.error {
+                if state.stopped_by_person {
+                    self.stops.record(self.display);
+                }
                 return Err(error.clone());
             }
             if let Some(Sendable(image)) = state.latest.take() {
@@ -470,4 +525,26 @@ fn copy(image: &CVPixelBuffer) -> Result<Frame, ScreenError> {
         format: PixelFormat::Bgra8,
         data,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_stop_holds_its_capture_thread_but_not_a_new_one() {
+        let stops = Arc::new(PersonStops::default());
+        assert!(stops.check(1).is_ok());
+        stops.record(1);
+        assert!(matches!(stops.check(1), Err(ScreenError::Unavailable(_))));
+        assert!(stops.check(2).is_ok());
+        let other = stops.clone();
+        std::thread::spawn(move || assert!(other.check(1).is_ok()))
+            .join()
+            .unwrap();
+        assert!(
+            stops.check(1).is_ok(),
+            "a new thread's open clears the stop"
+        );
+    }
 }
