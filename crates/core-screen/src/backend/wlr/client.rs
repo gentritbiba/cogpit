@@ -237,12 +237,12 @@ impl Client {
     /// Whether `output` is powered on, when the compositor says. The
     /// compositor lets one client at a time hold an output's power control,
     /// so it is held only for this question.
-    pub fn powered(&self, output: &wl_output::WlOutput) -> Option<bool> {
+    pub fn powered(&self, output: &wl_output::WlOutput, within: Duration) -> Option<bool> {
         let manager = self.globals.output_power.as_ref()?;
         let id = self.shared.next_id();
         self.shared.lock().power.insert(id, None);
         let power = manager.get_output_power(output, &self.qh, id);
-        let answered = self.roundtrip(Duration::from_millis(200));
+        let answered = self.roundtrip(within);
         power.destroy();
         let _ = self.flush();
         let mode = self.shared.lock().power.remove(&id).flatten();

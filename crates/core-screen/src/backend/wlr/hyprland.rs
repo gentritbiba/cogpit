@@ -26,9 +26,23 @@ pub(super) fn instance_dir(runtime_dir: &Path, wayland_socket: &Path) -> Option<
         })
 }
 
-/// Whether `ecosystem:enforce_permissions` is on, when the IPC answers.
-pub(super) fn enforces_permissions(instance: &Path) -> Option<bool> {
-    let mut stream = UnixStream::connect(instance.join(".socket.sock")).ok()?;
+/// Whether `ecosystem:enforce_permissions` is on, when the IPC answers
+/// within `within`. The question runs on its own thread, so not even a
+/// connect to a stuck socket holds the caller longer.
+pub(super) fn enforces_permissions(instance: &Path, within: Duration) -> Option<bool> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let socket = instance.join(".socket.sock");
+    std::thread::Builder::new()
+        .name("screen-hyprland".into())
+        .spawn(move || {
+            let _ = answer.send(ask(&socket));
+        })
+        .ok()?;
+    answered.recv_timeout(within).ok().flatten()
+}
+
+fn ask(socket: &Path) -> Option<bool> {
+    let mut stream = UnixStream::connect(socket).ok()?;
     stream.set_read_timeout(Some(IPC_TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(IPC_TIMEOUT)).ok()?;
     stream
@@ -103,7 +117,10 @@ mod tests {
             assert!(String::from_utf8_lossy(&request[..read]).starts_with("j/getoption "));
             stream.write_all(br#"{"int": 1}"#).unwrap();
         });
-        assert_eq!(enforces_permissions(instance.path()), Some(true));
+        assert_eq!(
+            enforces_permissions(instance.path(), Duration::from_secs(5)),
+            Some(true)
+        );
         server.join().unwrap();
         assert!(waiting_reason().contains(", screencopy, allow"));
     }

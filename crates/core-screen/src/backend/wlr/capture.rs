@@ -33,6 +33,8 @@ use crate::types::{CaptureOptions, Frame};
 /// How long a first frame may be missing before we ask whether the
 /// display is asleep: compositors render nothing for a powered-off output.
 const POWER_WAIT: Duration = Duration::from_secs(1);
+/// The most a diagnostic probe takes of a frame wait.
+const PROBE: Duration = Duration::from_millis(200);
 /// How long a first frame may be missing before Hyprland's permission
 /// prompt is named as the reason.
 const PERMISSION_WAIT: Duration = Duration::from_secs(3);
@@ -339,33 +341,36 @@ impl OutputCapture {
         }
     }
 
-    /// Why no first frame came, asked once per capture so a wait never
-    /// overruns its timeout by more than one short probe.
-    fn timed_out(&mut self) -> Result<Option<Frame>, ScreenError> {
-        if self.delivered {
-            return Ok(None);
+    /// Asks once per capture why a first frame is late, inside the frame
+    /// budget: a display switched off, or Hyprland's permission prompt.
+    fn diagnose(&mut self, deadline: Instant) -> Result<(), ScreenError> {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .min(PROBE);
+        if self.delivered || left.is_zero() {
+            return Ok(());
         }
         let waited = self.opened.elapsed();
         if waited >= POWER_WAIT && !self.asked_power {
             self.asked_power = true;
-            self.check_power()?;
+            self.check_power(left)?;
         } else if waited >= PERMISSION_WAIT
             && !self.asked_permission
             && !self.client.captured.load(Ordering::SeqCst)
             && let Some(instance) = &self.client.hyprland
         {
             self.asked_permission = true;
-            if hyprland::enforces_permissions(instance) == Some(true) {
+            if hyprland::enforces_permissions(instance, left) == Some(true) {
                 return Err(ScreenError::Permission(hyprland::waiting_reason()));
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Fails when the display is switched off: compositors render nothing
     /// for it, so its frames wait forever or fail.
-    fn check_power(&self) -> Result<(), ScreenError> {
-        if self.client.powered(&self.output) == Some(false) {
+    fn check_power(&self, within: Duration) -> Result<(), ScreenError> {
+        if self.client.powered(&self.output, within) == Some(false) {
             return Err(ScreenError::Unavailable(format!(
                 "The display {} is switched off to save power; it can be shown again once it wakes up",
                 self.display
@@ -385,9 +390,10 @@ enum Next {
 impl Capture for OutputCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
         let deadline = Instant::now() + timeout;
+        self.diagnose(deadline)?;
         loop {
             if self.frame.is_none() && !self.start(deadline)? {
-                return self.timed_out();
+                return Ok(None);
             }
             let Some((id, _)) = &self.frame else {
                 unreachable!("a frame was just started");
@@ -414,7 +420,7 @@ impl Capture for OutputCapture {
                 None
             })?;
             match next {
-                None => return self.timed_out(),
+                None => return Ok(None),
                 Some(Next::Copy(spec)) => {
                     let with_damage = self.delivered;
                     let buffer = self.buffer_for(spec)?.buffer.clone();
@@ -472,7 +478,8 @@ impl Capture for OutputCapture {
                         Failure::Stopped => return Err(gone()),
                         Failure::BufferConstraints => self.buffer = None,
                         Failure::Unknown => {
-                            self.check_power()?;
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            self.check_power(left.min(PROBE))?;
                             return Err(ScreenError::Other(
                                 "The compositor could not copy the screen".into(),
                             ));

@@ -30,6 +30,8 @@ mod output;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long asking for capture permission waits for Hyprland's prompt to show.
 const PERMISSION_PROBE: Duration = Duration::from_secs(1);
+/// How long `status` waits for Hyprland's IPC.
+const HYPRLAND_IPC: Duration = Duration::from_millis(300);
 
 /// `NotApplicable` when the compositor lacks the protocols, so selection
 /// tries the portal next.
@@ -115,7 +117,7 @@ impl WlrBackend {
                 .client
                 .hyprland
                 .as_deref()
-                .and_then(hyprland::enforces_permissions)
+                .and_then(|instance| hyprland::enforces_permissions(instance, HYPRLAND_IPC))
                 == Some(true)
     }
 }
@@ -258,19 +260,15 @@ mod desktop_tests {
         }
     }
 
+    /// One test, so no other test's clipboard lands in the middle.
     #[test]
     #[ignore = "needs a wlroots compositor"]
-    fn wlr_clipboard_round_trips() {
+    fn wlr_clipboard_round_trips_and_keeps_the_last_concurrent_set() {
         let backend = backend(Protocol::Ext);
         let text = "héllo ✓ from the wlr backend\nsecond line";
         backend.clipboard_set(text).unwrap();
         assert_eq!(backend.clipboard_get().unwrap().as_deref(), Some(text));
-    }
 
-    #[test]
-    #[ignore = "needs a wlroots compositor"]
-    fn wlr_concurrent_clipboard_sets_keep_the_last_selected() {
-        let backend = backend(Protocol::Ext);
         let texts: Vec<String> = (0..8).map(|n| format!("concurrent set {n}")).collect();
         std::thread::scope(|scope| {
             for text in &texts {

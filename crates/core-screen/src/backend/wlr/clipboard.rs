@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -36,6 +37,8 @@ const TEXT_TYPES: [&str; 5] = [
 ];
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_WRITERS: usize = 8;
+static WRITERS: AtomicUsize = AtomicUsize::new(0);
 /// Reads retried when the clipboard changed under one.
 const READ_ATTEMPTS: usize = 3;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -194,12 +197,16 @@ impl DataControl {
             };
             client.flush()?;
             drop(write);
-            let bytes = read_all(read, Instant::now() + READ_TIMEOUT)?;
-            // A compositor may drop a request to an offer the clipboard
-            // moved on from; the closed pipe then reads as empty.
-            let moved_on = client.shared.lock().clipboard.selection.as_ref() != Some(&asked);
-            if !(bytes.is_empty() && moved_on) {
+            let deadline = Instant::now() + READ_TIMEOUT;
+            let bytes = read_all(read, deadline)?;
+            if !bytes.is_empty() {
                 return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+            }
+            // A compositor may close the pipe of an offer the clipboard moved
+            // on from before we hear of the new one: catch up, then compare.
+            client.roundtrip(deadline.saturating_duration_since(Instant::now()))?;
+            if client.shared.lock().clipboard.selection.as_ref() == Some(&asked) {
+                return Ok(Some(String::new()));
             }
         }
         Err(ScreenError::Other(
@@ -280,12 +287,25 @@ fn read_all(fd: OwnedFd, deadline: Instant) -> Result<Vec<u8>, ScreenError> {
 
 /// Hands our text to a program pasting it, off the dispatch thread: the
 /// reader may be slow, and it may be us. A reader that stops reading is
-/// given up on after [`WRITE_TIMEOUT`].
+/// given up on after [`WRITE_TIMEOUT`], and at most [`MAX_WRITERS`] pastes
+/// are served at once (more get an empty pipe), so stalled readers cannot
+/// pile up threads.
 fn send(text: &Arc<str>, fd: OwnedFd) {
+    if WRITERS.fetch_add(1, Ordering::SeqCst) >= MAX_WRITERS {
+        WRITERS.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
     let text = text.clone();
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("screen-clipboard".into())
-        .spawn(move || write_all(&fd, text.as_bytes(), Instant::now() + WRITE_TIMEOUT));
+        .spawn(move || {
+            write_all(&fd, text.as_bytes(), Instant::now() + WRITE_TIMEOUT);
+            drop(fd);
+            WRITERS.fetch_sub(1, Ordering::SeqCst);
+        });
+    if spawned.is_err() {
+        WRITERS.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn write_all(fd: &OwnedFd, mut bytes: &[u8], deadline: Instant) {
