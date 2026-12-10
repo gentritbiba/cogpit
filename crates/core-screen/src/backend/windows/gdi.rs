@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
     SRCCOPY, SelectObject,
 };
@@ -147,7 +147,7 @@ pub fn grab(area: Area, cursor: bool) -> Result<Frame, ScreenError> {
             screen,
             area.x,
             area.y,
-            SRCCOPY,
+            SRCCOPY | CAPTUREBLT,
         )
     };
     if copied == 0 {

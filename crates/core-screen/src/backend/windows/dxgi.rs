@@ -578,7 +578,8 @@ impl DxgiCapture {
             }
             Ok(changed)
         });
-        unsafe { release(duplication.duplication.raw()) };
+        // A desktop switch can surface here first; the caller recovers.
+        check(unsafe { release(duplication.duplication.raw()) })?;
         taken
     }
 
