@@ -44,6 +44,7 @@ import {
   ownerFor,
   peopleConnected,
   setupProblem,
+  signInPageName,
   signInServiceFor,
   statusOf,
   toolsOf,
@@ -242,7 +243,7 @@ async function beginFor(req: IncomingMessage, redirectUri: string | null, connec
   const handoff = returnTo.type === "service" ? (returnTo.back === null ? "code" : "return") : null
   const ended = recordAttempt(state, { connectorId: connector.id, userId: starter.userId, expiresAt, handoff, link: starter.link, url })
   if (handoff !== null) void claimFromService(req, state, connector, owner, starter, ended, expiresAt)
-  return { url, expiresAt, attempt: state, handoff }
+  return { url, expiresAt, attempt: state, handoff, provider: returnTo.type === "service" ? vaultConnector(connector).provider : null }
 }
 
 /** How sentences name the sign-in service a connector signs in through. */
@@ -362,14 +363,16 @@ function readCompletionCode(value: unknown): string | null {
   return /^[A-Z0-9]{6}$/.test(code) ? code : null
 }
 
-const CODE_ASK = "Enter the six letters and digits Google's page shows"
+function codeAsk(connector: Connector): string {
+  return `Enter the six letters and digits ${signInPageName(connector)}'s page shows`
+}
 
-/** POST /:id/sign-in/code — the code Google's page showed, for one of the caller's sign-ins to it that waits for one. */
+/** POST /:id/sign-in/code — the code the provider's page showed, for one of the caller's sign-ins to it that waits for one. */
 async function postSignInCode(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
   const { attempt, code } = await readObjectBody(req)
   const { connector, caller } = managed(req, id)
   const proof = readCompletionCode(code)
-  if (proof === null) throw invalidRequest(CODE_ASK)
+  if (proof === null) throw invalidRequest(codeAsk(connector))
   const theirs = typeof attempt === "string" && outcomeOf(attempt, { connectorId: connector.id, userId: caller.userId })?.live === true
   if (!theirs || !giveProof(attempt, proof, "code")) throw new RouteError(409, "NO_SIGN_IN", "This sign-in does not wait for a code now. Connect again.")
   sendJson(res, 200, { ok: true })
@@ -746,6 +749,7 @@ function showCodePage(req: IncomingMessage, res: ServerResponse, token: string, 
   if (signInUrl === null) return sendSettledPage(res, connector, { result: "over" })
   sendCodePage(res, {
     heading: `Connect ${connector.name}`,
+    provider: signInPageName(connector),
     signInUrl,
     attempt,
     confirmation: newConfirmation(req, res, token),
@@ -823,7 +827,7 @@ async function followStartLink(req: IncomingMessage, res: ServerResponse, token:
   const state = form?.get("attempt") ?? ""
   if (!isLinkAttempt(state, token)) return sendSettledPage(res, connector, { result: "over" })
   const proof = readCompletionCode(typed)
-  if (proof === null) return showCodePage(req, res, token, connector, state, `${CODE_ASK}.`)
+  if (proof === null) return showCodePage(req, res, token, connector, state, `${codeAsk(connector)}.`)
   if (!giveProof(state, proof, "code")) return sendSettledPage(res, connector, { result: "over" })
   const outcome = await settled(state, { connectorId: connector.id, userId: link.userId })
   if (outcome.result === "wrong") return showCodePage(req, res, token, connector, state, "That code is not right. Check it and enter it again.")

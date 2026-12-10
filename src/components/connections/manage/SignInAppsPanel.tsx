@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog"
-import type { ProviderId, SignInApp, SignInServiceSetting } from "../../../../shared/contracts/connections"
+import { serviceSignsInWith, type ProviderId, type SignInApp, type SignInServiceSetting } from "../../../../shared/contracts/connections"
 import { removeSignInApp } from "../api"
 import { announceConnectionsChanged } from "../changes"
 import { ConnectionIcon } from "../ConnectionIcon"
@@ -21,26 +21,23 @@ interface SignInAppsPanelProps {
   onSetUp: (setup: SignInAppSetup) => void
 }
 
-/** The one-time registrations Slack, and Google without the sign-in service, ask for; other services need none. */
+/** The one-time registrations Google and Slack ask for without the sign-in service; other services need none. */
 export function SignInAppsPanel({ apps, signInService, onSetUp }: SignInAppsPanelProps) {
   return (
     <Card>
       <CardHeader>
         <CardTitle>Sign-in apps</CardTitle>
-        <CardDescription>
-          {signInService
-            ? "Google works through Cogpit's sign-in service, or an app of your own. Slack asks for a one-time setup. Other services need none."
-            : "Google and Slack ask for a one-time setup before anyone can sign in. Other services need none."}
-        </CardDescription>
+        <CardDescription>{panelDescription(signInService)}</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-4">
+        {signInService && <SignInServiceField key={signInService.url} setting={signInService} />}
         <ul className="divide-y">
           {PROVIDERS.map((provider) => (
             <ProviderRow
               key={provider}
               provider={provider}
               apps={apps.filter((app) => app.provider === provider)}
-              signInService={provider === "google" ? signInService : undefined}
+              signInService={signInService}
               onSetUp={onSetUp}
             />
           ))}
@@ -54,18 +51,26 @@ interface ProviderRowProps extends SignInAppsPanelProps {
   provider: ProviderId
 }
 
+function panelDescription(signInService: SignInServiceSetting | undefined): string {
+  if (!signInService) return "Google and Slack ask for a one-time setup before anyone can sign in. Other services need none."
+  if (!serviceSignsInWith(signInService, "slack")) {
+    return "Google works through Cogpit's sign-in service, or an app of your own. Slack asks for a one-time setup. Other services need none."
+  }
+  return "Google and Slack work through Cogpit's sign-in service, or an app of your own. Other services need none."
+}
+
 function ProviderRow({ provider, apps, signInService, onSetUp }: ProviderRowProps) {
   const name = PROVIDER_LABEL[provider]
-  if (signInService && apps.length === 0) {
+  const served = serviceSignsInWith(signInService, provider) ? signInService : undefined
+  if (served && apps.length === 0) {
     return (
       <li aria-label={`${name} sign-in`} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
         <AppLine
           provider={provider}
           title={name}
-          note={signInService.url === null ? "Not set up: the sign-in service's address is wrong" : "Signs in through the sign-in service"}
-          ready={signInService.url !== null}
+          note={served.url === null ? "Not set up: the sign-in service's address is wrong" : "Signs in through the sign-in service"}
+          ready={served.url !== null}
         />
-        <SignInServiceField key={signInService.url} setting={signInService} />
         <Button
           variant="outline"
           size="sm"
@@ -91,7 +96,7 @@ function ProviderRow({ provider, apps, signInService, onSetUp }: ProviderRowProp
           provider={provider}
           title={app.label}
           ready={app.hasSecret}
-          note={app.hasSecret ? (signInService ? "Your own app, used instead of the sign-in service" : "Set up") : "The client secret is missing"}
+          note={app.hasSecret ? (served ? "Your own app, used instead of the sign-in service" : "Set up") : "The client secret is missing"}
         >
           <Button
             variant="outline"

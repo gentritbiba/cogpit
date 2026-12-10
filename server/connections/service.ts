@@ -2,6 +2,7 @@ import { listenerSet } from "../lib/listenerSet"
 import type { Connector, ConnectorPreset, ConnectionStatus, SignInApp } from "../../shared/contracts/connections"
 import { connectionsDirectory } from "./directory"
 import { openVault } from "./vault"
+import { providerLabel } from "./vault/providers"
 import type { CredentialOwner, StoredConnection, UpstreamTool, Vault, VaultConnector } from "./vault/types"
 import { identifyFor, presetById, presetScopes } from "./presets"
 import { SERVICE_ADDRESS_PROBLEM, signInServiceSetting } from "./signInService"
@@ -163,10 +164,16 @@ function hasSameTools(connector: Connector): boolean {
   return connector.presetId !== null || connector.kind === "shared"
 }
 
-/** Google's, without an app of its own: Cogpit's own Google app, through the sign-in service. */
+/** Whose sign-in page a connector's sign-in shows: Google's, Slack's, or the service's own. */
+export function signInPageName(connector: Connector): string {
+  const { provider } = vaultConnector(connector)
+  return provider === null ? connector.name : providerLabel(provider)
+}
+
+/** Google's or Slack's, without an app of its own: Cogpit's own app there, through the sign-in service. */
 export function signsInThroughService(connector: Connector): boolean {
   const { auth } = connector
-  return auth.type === "oauth" && auth.appId === null && vaultConnector(connector).provider === "google"
+  return auth.type === "oauth" && auth.appId === null && vaultConnector(connector).provider !== null
 }
 
 /** The sign-in service a connector signs in through; null for one that does not, or while the service's address is wrong. */

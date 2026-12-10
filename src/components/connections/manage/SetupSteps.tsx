@@ -71,9 +71,6 @@ export function SlackSteps({ callbackUrl, scopes }: SlackStepsProps) {
           </a>
         )}
       </Step>
-      <Step title="Let agents use it">
-        <p>In the app, open <b>Agents</b> and turn on <b>Slack Model Context Protocol (MCP) Server</b>.</p>
-      </Step>
       <Step title="Paste what Slack shows you">
         <p>
           Under <b>Basic Information</b> in <OutLink href={SLACK_APPS_URL}>your app</OutLink>, copy the Client ID and
