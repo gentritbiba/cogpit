@@ -49,23 +49,32 @@ let unsavedOff: number | null = null
 let requests = 0
 
 /**
- * Save "off" so that a restart cannot bring back the consent a person
- * withdrew: the atomic write, else the file rewritten in place (which still
- * works on a full disk), else the file removed, which also reads as off.
+ * Save a mode in effect so that a restart cannot bring back more than a
+ * person allows: the atomic write, else the file rewritten in place (which
+ * still works on a full disk), else "off" in place, else the file removed,
+ * which reads as off. Each fallback grants no more than the one before.
  */
-async function persistOff(path: string): Promise<void> {
+async function persistAccepted(path: string, accepted: ScreenMode): Promise<void> {
   try {
-    await writeOwnerOnlyJson(path, { mode: "off" })
+    await writeOwnerOnlyJson(path, { mode: accepted })
+    return
   } catch (error) {
-    try {
-      await writeFile(path, JSON.stringify({ mode: "off" }), { mode: 0o600 })
-    } catch {
+    const fallbacks = [
+      () => writeFile(path, JSON.stringify({ mode: accepted }), { mode: 0o600 }),
+      ...(accepted === "off" ? [] : [() => writeFile(path, JSON.stringify({ mode: "off" }), { mode: 0o600 })]),
+      () => unlink(path).catch((unlinkError: NodeJS.ErrnoException) => {
+        if (unlinkError.code !== "ENOENT") throw unlinkError
+      }),
+    ]
+    for (const fallback of fallbacks) {
       try {
-        await unlink(path)
-      } catch (unlinkError) {
-        if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw error
+        await fallback()
+        return
+      } catch {
+        // Try the next, more cautious, way.
       }
     }
+    throw error
   }
 }
 
@@ -81,27 +90,27 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
   if (lowers) mode = next
   const path = settingsPath()
   const write = writes.then(async () => {
-    if (next === "off") {
+    if (lowers || next === "off") {
       try {
-        await persistOff(path)
+        await persistAccepted(path, next)
       } catch (error) {
-        unsavedOff = request
+        if (next === "off") unsavedOff = request
         throw error
       }
       unsavedOff = null
       return
     }
     // A raise someone has since changed their mind about is not saved either.
-    if (!lowers && request !== requests) return
+    if (request !== requests) return
     try {
       await writeOwnerOnlyJson(path, { mode: next })
     } catch (error) {
       // An earlier write may have left a mode that was never accepted: put back the one in effect.
-      await (screenMode() === "off" ? persistOff(path) : writeOwnerOnlyJson(path, { mode: screenMode() })).catch(() => undefined)
+      await persistAccepted(path, screenMode()).catch(() => undefined)
       throw error
     }
     unsavedOff = null
-    if (lowers || request !== requests) return
+    if (request !== requests) return
     if (screenMode() === "off") generation++
     mode = next
   })
@@ -118,7 +127,7 @@ export function retryUnsavedRevocation(): Promise<void> | null {
   const path = settingsPath()
   const retry = writes.then(async () => {
     if (unsavedOff !== requests) return
-    await persistOff(path)
+    await persistAccepted(path, "off")
     unsavedOff = null
   })
   writes = retry.catch(() => undefined)

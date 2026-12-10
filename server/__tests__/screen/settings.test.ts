@@ -174,4 +174,13 @@ describe("screen sharing settings", () => {
     expect(screenMode()).toBe("off")
     expect(reload()).toBe("off")
   })
+
+  it("saves a step down in place when the atomic write fails, so a restart keeps it down", async () => {
+    await changeScreenMode("control")
+    write.fail = true
+    await changeScreenMode("view")
+    expect(screenMode()).toBe("view")
+    expect(await stored()).toEqual({ mode: "view" })
+    expect(reload()).toBe("view")
+  })
 })

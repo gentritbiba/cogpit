@@ -421,7 +421,8 @@ describe("/__screen", () => {
     expect(closes[told.indexOf(false)]).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
     await until(() => screenHostState().presence.length === 0, "presence to clear")
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
-    expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" })
+    // Announced at once; the file follows.
+    await vi.waitFor(async () => expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" }))
   })
 
   it.each([
