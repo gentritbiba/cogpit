@@ -16,6 +16,8 @@ import { startupFailureMessage, waitForServerReady } from "./serverStartup.ts"
 import { loginShellPath } from "./shellPath.ts"
 import { openStartupLog, type StartupLog } from "./startupLog.ts"
 import { bundledCoreBinary } from "./bundledCore.ts"
+import { createScreenIndicator, type ScreenIndicator } from "./screenIndicator.ts"
+import { isScreenStateMessage, type ScreenStopMessage } from "../shared/screen/types"
 
 // Windows routes toasts through this ID; it must match the electron-builder
 // appId or notifications are silently dropped.
@@ -33,6 +35,8 @@ let quitting = false
 const shellPathProbe = new AbortController()
 /** Set once the worker exists; re-reports desktop presence to it. */
 let reportAttention: (() => void) | null = null
+/** Created with the worker, which is the only one who knows who is on the screen. */
+let screenIndicator: ScreenIndicator | null = null
 
 function processName(metric: Electron.ProcessMetric): string {
   if (metric.pid === serverProcess?.pid) return "Server"
@@ -159,6 +163,16 @@ function startServerWorker(userDataDir: string, isDev: boolean, log: StartupLog)
   worker.on("message", (msg: unknown) =>
     handleWorkerNotification(msg, mainWindow, (reply) => serverProcess?.postMessage(reply)))
 
+  // Someone on the screen is said outside any window, with a Stop that reaches the worker.
+  screenIndicator ??= createScreenIndicator({
+    platform: process.platform,
+    iconPath: join(STATIC_DIR, "apple-touch-icon.png"),
+    stop: () => serverProcess?.postMessage({ type: "screen-stop" } satisfies ScreenStopMessage),
+  })
+  worker.on("message", (msg: unknown) => {
+    if (isScreenStateMessage(msg)) screenIndicator?.update(msg.state)
+  })
+
   // ...and it cannot see window focus, so we tell it when to use the phone.
   reportAttention = startAttentionReporting(
     () => mainWindow,
@@ -170,6 +184,8 @@ function startServerWorker(userDataDir: string, isDev: boolean, log: StartupLog)
       console.error(`[main] Server worker exited with code ${code}`)
     }
     if (serverProcess === worker) serverProcess = null
+    // Nobody is on a screen the worker no longer serves.
+    screenIndicator?.dispose()
   })
 
   const ready = waitForServerReady(worker)
@@ -237,6 +253,7 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => {
   quitting = true
   shellPathProbe.abort()
+  screenIndicator?.dispose()
   if (!serverProcess) return
   const pid = serverProcess.pid
   // Windows has no process groups, so killing the worker alone orphans every

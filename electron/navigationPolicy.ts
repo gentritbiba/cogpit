@@ -1,4 +1,5 @@
 import type { WebContents, WebFrameMain } from "electron"
+import { isMacPrivacyPane } from "../shared/screen/systemSettings"
 
 type Frame = Pick<WebFrameMain, "frameTreeNodeId" | "url"> & { parent: Frame | null }
 interface Navigation { url: string; isMainFrame: boolean; frame: Frame | null; initiator?: Frame | null }
@@ -8,6 +9,11 @@ export function externalBrowserUrl(value: string): string | null {
     const url = new URL(value)
     return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : null
   } catch { return null }
+}
+
+/** What a `window.open` may hand to the OS: a web page, or a macOS privacy pane the Screen panel asks for. */
+export function windowOpenTarget(value: string): string | null {
+  return isMacPrivacyPane(value) ? value : externalBrowserUrl(value)
 }
 
 export function createNavigationPolicy(appOrigin: string, mainFrame: () => Frame) {
@@ -44,7 +50,7 @@ export function createNavigationPolicy(appOrigin: string, mainFrame: () => Frame
 export function installNavigationPolicy(contents: WebContents, appOrigin: string, openExternal: (url: string) => Promise<void>): void {
   const decide = createNavigationPolicy(appOrigin, () => contents.mainFrame)
   contents.setWindowOpenHandler(({ url }) => {
-    const external = externalBrowserUrl(url)
+    const external = windowOpenTarget(url)
     if (external) void openExternal(external).catch(() => {})
     return { action: "deny" }
   })
