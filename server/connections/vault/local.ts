@@ -127,19 +127,19 @@ export function createLocalVault({
     const { id } = credential
     const client = oauthClient(store, grant)
     if (!client) throw await expire(id, name, `The sign-in app of ${name} changed. Connect again.`)
-    // A login made through a sign-in service is renewed there, wherever the setting points now: the service holds its secret.
-    const through = grant.client.type === "service" ? grant.client.url : null
+    // A login made through a sign-in service, which is always Google's or Slack's, is renewed there, wherever the setting points now: the service holds its secret.
+    const through = grant.client.type === "service" && grant.provider !== null ? { url: grant.client.url, provider: grant.provider } : null
     let answer: TokenAnswer
     try {
       answer = through === null
         ? await oauth.refresh(name, grant, client, credential.urls)
-        : await service.refresh(name, through, grant.refreshToken ?? "")
+        : await service.refresh(name, through.url, through.provider, grant.refreshToken ?? "")
     } catch (error) {
-      if (error instanceof RequestError) throw requestProblem(through === null ? `The sign-in of ${name}` : serviceName(through), error)
+      if (error instanceof RequestError) throw requestProblem(through === null ? `The sign-in of ${name}` : serviceName(through.url), error)
       if (!(error instanceof OAuthError)) throw error
       if (error.ended) throw await expire(id, name, `${name} ended this sign-in. Connect again.`)
       if (!error.clientRefused) throw new VaultError("UPSTREAM", `${name} could not renew the sign-in${error.note}. Try again in a moment.`)
-      if (through !== null) throw serviceRefused(through)
+      if (through !== null) throw serviceRefused(through.url, through.provider)
       if (grant.client.type === "app") {
         throw new VaultError("UPSTREAM", `${name} did not accept the sign-in app's client ID or secret. An admin needs to check them.`)
       }

@@ -413,7 +413,7 @@ describe("sign-in apps", () => {
     const manifest = JSON.parse(url.searchParams.get("manifest_json")!)
     expect(manifest.oauth_config.redirect_urls).toEqual([CALLBACK_URL])
     expect(manifest.oauth_config.scopes.user).toEqual(["search:read.public", "chat:write"])
-    expect(manifest.settings).toEqual({ org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false })
+    expect(manifest.settings).toEqual({ org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false, is_mcp_enabled: true })
   })
 
   it("says the server needs its public address first", async () => {
@@ -433,60 +433,78 @@ describe("sign-in apps", () => {
   })
 })
 
-describe("Google's sign-in service", () => {
+describe("Cogpit's sign-in service", () => {
   const SERVICE = "https://auth.cogpit.dev"
   const PATH = "/api/connections/sign-in-service"
 
   beforeEach(() => {
-    server.admin = { ...server.admin, signInService: { url: SERVICE, defaultUrl: SERVICE } }
+    server.admin = { ...server.admin, signInService: { url: SERVICE, defaultUrl: SERVICE, providers: ["google", "slack"] } }
   })
 
-  it("signs people in to Google with no app of yours, which you can point elsewhere, or override with your own app", async () => {
+  /** The address field, shown once for every provider, and its form. */
+  async function serviceField() {
+    const field = await screen.findByLabelText("Sign-in service")
+    return { field, form: within(field.closest("form")!) }
+  }
+
+  it("signs people in to Google and Slack with no app of yours, which you can point elsewhere, or override with your own app", async () => {
     const user = await openManage()
 
     const google = await row("Google sign-in")
-    expect(google.getByText("Signs in through the sign-in service")).toBeInTheDocument()
-    expect(google.getByLabelText("Sign-in service")).toHaveValue(SERVICE)
-    expect(google.queryByRole("button", { name: "Set up Google" })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Set up Slack" })).toBeInTheDocument()
+    const slack = await row("Slack sign-in")
+    for (const each of [google, slack]) expect(each.getByText("Signs in through the sign-in service")).toBeInTheDocument()
+    expect(screen.getAllByLabelText("Sign-in service")).toHaveLength(1)
+    expect((await serviceField()).field).toHaveValue(SERVICE)
+    expect(screen.queryByRole("button", { name: /^Set up (Google|Slack)$/ })).not.toBeInTheDocument()
 
-    await user.click(google.getByRole("button", { name: "Use your own Google app" }))
-    expect(await screen.findByRole("dialog", { name: "Set up Google sign-in" })).toBeInTheDocument()
+    await user.click(slack.getByRole("button", { name: "Use your own Slack app" }))
+    expect(await screen.findByRole("dialog", { name: "Set up Slack sign-in" })).toBeInTheDocument()
+  })
+
+  it("leaves Slack to an app of yours on an older server, whose service signs in with Google alone", async () => {
+    server.admin = { ...server.admin, signInService: { url: SERVICE, defaultUrl: SERVICE } }
+    const user = await openManage()
+
+    expect((await row("Google sign-in")).getByText("Signs in through the sign-in service")).toBeInTheDocument()
+    expect(screen.getByText(/Slack asks for a one-time setup/)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Set up Slack" }))
+    expect(await screen.findByRole("dialog", { name: "Set up Slack sign-in" })).toBeInTheDocument()
   })
 
   it("saves the address of your own deployment, and says what is wrong with one", async () => {
     server.on("PUT", PATH, (body) => {
       const { url } = body as { url: string }
       if (url.endsWith("/path")) return json({ error: "Enter the service's address alone, such as https://auth.example.com" }, 400)
-      server.admin = { ...server.admin, signInService: { url, defaultUrl: SERVICE } }
+      server.admin = { ...server.admin, signInService: { url, defaultUrl: SERVICE, providers: ["google", "slack"] } }
       return json(server.admin.signInService)
     })
     const user = await openManage()
-    const google = await row("Google sign-in")
-    const field = google.getByLabelText("Sign-in service")
-    expect(google.getByRole("button", { name: "Save" })).toBeDisabled()
+    const { field, form } = await serviceField()
+    expect(form.getByRole("button", { name: "Save" })).toBeDisabled()
 
     await user.clear(field)
     await user.type(field, "https://auth.example.com/path")
-    await user.click(google.getByRole("button", { name: "Save" }))
-    expect(await google.findByText("Enter the service's address alone, such as https://auth.example.com")).toBeInTheDocument()
+    await user.click(form.getByRole("button", { name: "Save" }))
+    expect(await form.findByText("Enter the service's address alone, such as https://auth.example.com")).toBeInTheDocument()
 
     await user.clear(field)
     await user.type(field, "https://auth.example.com")
-    await user.click(google.getByRole("button", { name: "Save" }))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Google sign-ins go through the new address"))
+    await user.click(form.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Sign-ins go through the new address"))
     expect(server.sent("PUT", PATH).at(-1)).toEqual({ url: "https://auth.example.com" })
-    await waitFor(() => expect(google.getByLabelText("Sign-in service")).toHaveValue("https://auth.example.com"))
+    await waitFor(() => expect(screen.getByLabelText("Sign-in service")).toHaveValue("https://auth.example.com"))
   })
 
   it("says so while COGPIT_SIGNIN_SERVICE_URL names no service", async () => {
-    server.admin = { ...server.admin, signInService: { url: null, defaultUrl: null } }
+    server.admin = { ...server.admin, signInService: { url: null, defaultUrl: null, providers: ["google", "slack"] } }
     await openManage()
 
-    const google = await row("Google sign-in")
-    expect(google.getByText("Not set up: the sign-in service's address is wrong")).toBeInTheDocument()
-    expect(google.getByText(/COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address/)).toBeInTheDocument()
-    expect(google.getByLabelText("Sign-in service")).toHaveValue("")
+    for (const name of ["Google sign-in", "Slack sign-in"]) {
+      expect((await row(name)).getByText("Not set up: the sign-in service's address is wrong")).toBeInTheDocument()
+    }
+    const { field, form } = await serviceField()
+    expect(form.getByText(/COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address/)).toBeInTheDocument()
+    expect(field).toHaveValue("")
   })
 
   it("steps aside once you have a Google app of your own", async () => {

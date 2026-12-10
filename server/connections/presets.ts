@@ -1,5 +1,6 @@
 import type { ConnectorPreset, PresetService } from "../../shared/contracts/connections"
 import { GOOGLE_API, GOOGLE_SERVICE_SCOPES } from "../../shared/googleScopes"
+import { SLACK_SCOPES } from "../../shared/slackScopes"
 
 /** The services an admin adds without typing an address. Any other is a custom address. */
 
@@ -14,15 +15,6 @@ function single(slug: string, label: string, url: string): PresetService[] {
 const SELF_REGISTERING: ConnectorPreset["auth"] = { type: "oauth", provider: null, scopes: [] }
 const EVERY_TOOL = { mode: "all" } as const
 const READ_ONLY = { mode: "read" } as const
-
-const SLACK_SCOPES = [
-  "search:read.public", "search:read.private", "search:read.mpim", "search:read.im", "search:read.files", "search:read.users",
-  "files:read", "files:write", "emoji:read", "chat:write",
-  "channels:history", "groups:history", "im:history", "mpim:history",
-  "channels:read", "channels:write", "groups:read", "groups:write", "im:read", "im:write", "mpim:read", "mpim:write",
-  "reactions:read", "reactions:write", "canvases:read", "canvases:write",
-  "users:read", "users:read.email", "lists:read", "lists:write",
-]
 
 export const PRESETS: readonly ConnectorPreset[] = [
   {
@@ -74,7 +66,7 @@ export const PRESETS: readonly ConnectorPreset[] = [
     description: "Read and search channels, and send messages as the person who asked.",
     kind: "personal",
     tools: EVERY_TOOL,
-    auth: { type: "oauth", provider: "slack", scopes: SLACK_SCOPES },
+    auth: { type: "oauth", provider: "slack", scopes: [...SLACK_SCOPES] },
     services: single("slack", "Slack", "https://mcp.slack.com/mcp"),
   },
   {

@@ -1,14 +1,14 @@
 /**
  * One sign-in under way, as a Durable Object of its own, which keeps every
  * request about it in order: what Cogpit started it with, the browser it was
- * begun in, then Google's answer and the proof that hands it over, until the
+ * begun in, then the provider's answer and the proof that hands it over, until the
  * Cogpit that started it claims it. Claiming deletes everything, and so does
  * an alarm once its ten minutes are up. The alarm is set before anything is
  * kept, and data goes before the alarm does, so nothing is left behind by a
  * write that fails halfway.
  */
 
-/** What Google sent the browser back with: the one-time code, or why there is none. */
+/** What Google or Slack sent the browser back with: the one-time code, or why there is none. */
 export type Outcome = { code: string } | { error: string }
 
 interface Entry {
@@ -21,7 +21,7 @@ interface Entry {
   /** The cookie of the browser it was begun in; null until one began it. */
   browser: string | null
   outcome: Outcome | null
-  /** What the claim must present with the verifier for a code: the handle, or the completion code. Null until Google answered with one. */
+  /** What the claim must present with the verifier for a code: the handle, or the completion code. Null until the provider answered with one. */
   proof: string | null
   /** Claims that presented the wrong proof. */
   wrong: number
@@ -126,7 +126,7 @@ export class SignIn {
   }
 
   /**
-   * Google's answer, once, for whoever holds the verifier of the challenge the
+   * The provider's answer, once, for whoever holds the verifier of the challenge the
    * sign-in started with and, for a code, the proof that it reached the right
    * Cogpit. A refusal needs no proof: it hands nothing over.
    */

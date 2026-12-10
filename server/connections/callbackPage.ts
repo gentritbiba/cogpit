@@ -86,7 +86,7 @@ export function sendNoticePage(res: ServerResponse, status: number, heading: str
  * Asks a browser not signed in here to confirm whose sign-in a card's link
  * starts. Going on posts the page to where it was served, with `confirmation`,
  * which only a cookie set beside it also holds. `onward` are the origins the
- * answer sends the browser on to: the sign-in service, then Google.
+ * answer sends the browser on to: the sign-in service, then Google or Slack.
  */
 export function sendConfirmPage(res: ServerResponse, { heading, detail, label, confirmation, onward }: {
   heading: string
@@ -99,12 +99,14 @@ export function sendConfirmPage(res: ServerResponse, { heading, detail, label, c
 }
 
 /**
- * For a browser on another computer than this server's: the way to Google's
- * sign-in in a new tab, and a form for the code its page then shows, posted
- * back here with `confirmation`, as the confirmation page's is.
+ * For a browser on another computer than this server's: the way to the
+ * provider's sign-in in a new tab, and a form for the code its page then shows,
+ * posted back here with `confirmation`, as the confirmation page's is.
  */
-export function sendCodePage(res: ServerResponse, { heading, signInUrl, attempt, confirmation, problem }: {
+export function sendCodePage(res: ServerResponse, { heading, provider, signInUrl, attempt, confirmation, problem }: {
   heading: string
+  /** Whose sign-in page it is, such as Google. */
+  provider: string
   signInUrl: string
   /** The sign-in the code is for. */
   attempt: string
@@ -112,8 +114,8 @@ export function sendCodePage(res: ServerResponse, { heading, signInUrl, attempt,
   problem: string | null
 }): void {
   sendFormPage(res, heading, [], [
-    `<p>Sign in on Google's page, then enter the code it shows here.</p>`,
-    `<p><a href="${escape(signInUrl)}" target="_blank" rel="noopener noreferrer">Open Google's sign-in</a></p>`,
+    `<p>Sign in on ${escape(provider)}'s page, then enter the code it shows here.</p>`,
+    `<p><a href="${escape(signInUrl)}" target="_blank" rel="noopener noreferrer">Open ${escape(provider)}'s sign-in</a></p>`,
     `<form method="post"><input type="hidden" name="confirmation" value="${escape(confirmation)}">`,
     `<input type="hidden" name="attempt" value="${escape(attempt)}">`,
     `<label for="code">Code</label><input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required>`,

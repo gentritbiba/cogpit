@@ -401,13 +401,20 @@ async function callGmail(connections: AgentConnections): Promise<Record<string, 
   return messages.find(({ id }) => id === 1)?.result
 }
 
-describe("the scopes of Google's presets", () => {
+describe("the scopes of Google's and Slack's presets", () => {
   it("are every one the sign-in service allows, so the two cannot drift apart", () => {
     const google = PRESETS.filter(({ auth }) => auth.type === "oauth" && auth.provider === "google")
     const asked = google.flatMap(({ services }) => services.flatMap(({ scopes }) => scopes))
     expect(asked.length).toBeGreaterThan(0)
     expect(asked.filter((scope) => !GOOGLE_SCOPES.has(scope))).toEqual([])
-    expect(allowedScopes([...new Set(asked), "openid", "email"].join(" "))).toBe(true)
+    expect(allowedScopes("google", [...new Set(asked), "openid", "email"].join(" "))).toBe(true)
+  })
+
+  it("and Slack's are too", () => {
+    const slack = PRESETS.filter(({ auth }) => auth.type === "oauth" && auth.provider === "slack")
+    const asked = slack.flatMap(({ auth }) => (auth.type === "oauth" ? auth.scopes : []))
+    expect(asked.length).toBeGreaterThan(0)
+    expect(allowedScopes("slack", asked.join(" "))).toBe(true)
   })
 })
 
@@ -429,22 +436,22 @@ describe("Google through Cogpit's sign-in service", () => {
     const older = ["gmail.readonly", "gmail.compose", "gmail.modify"].map((scope) => `https://www.googleapis.com/auth/${scope}`)
     await changeConnector(added.id, (connector) => ({ ...connector, auth: { type: "oauth", appId: null, scopes: older } }))
     const { body: started } = await call<SignInStart>("POST", `/api/connections/${added.id}/sign-in`, {})
-    expect(signIns.stored(started.attempt!)).toMatchObject({ scope: `${GMAIL_SCOPES.join(" ")} openid email` })
+    expect(signIns.stored(`google:${started.attempt!}`)).toMatchObject({ scope: `${GMAIL_SCOPES.join(" ")} openid email` })
   })
 
   it("signs in with no app of the owner's, keeps the login it claims, and renews it through the service", async () => {
     const overview = (await call<AdminConnectionsResponse>("GET", "/api/connections/admin")).body
-    expect(overview.signInService).toEqual({ url: SERVICE, defaultUrl: SERVICE })
+    expect(overview.signInService).toEqual({ url: SERVICE, defaultUrl: SERVICE, providers: ["google", "slack"] })
     const added = await addGoogle()
     expect(added).toMatchObject({ auth: { appId: null }, setupProblem: null })
 
     const { body: started } = await call<SignInStart>("POST", `/api/connections/${added.id}/sign-in`, {})
     const state = new URL(started.url).searchParams.get("id")!
-    expect(started).toMatchObject({ url: `${SERVICE}/google/begin?id=${state}`, attempt: state, handoff: "return" })
-    expect(signIns.stored(state)).toMatchObject({ scope: `${GMAIL_SCOPES.join(" ")} openid email`, browser: null, outcome: null })
+    expect(started).toMatchObject({ url: `${SERVICE}/google/begin?id=${state}`, attempt: state, handoff: "return", provider: "google" })
+    expect(signIns.stored(`google:${state}`)).toMatchObject({ scope: `${GMAIL_SCOPES.join(" ")} openid email`, browser: null, outcome: null })
     expect(await outcomeOf(added.id, state)).toEqual({ connected: false, account: null, failed: null, code: null })
     // This Cogpit is on the browser's own computer: the service takes the handle back here.
-    expect(signIns.stored(state)).toMatchObject({ returnTo: `${base}/api/connections/service-return` })
+    expect(signIns.stored(`google:${state}`)).toMatchObject({ returnTo: `${base}/api/connections/service-return` })
 
     const mine = browser()
     const begun = await mine.open(started.url)
@@ -469,7 +476,7 @@ describe("Google through Cogpit's sign-in service", () => {
     expect(page).toMatchObject({ status: 200, text: expect.stringContaining("Google is connected") })
     expect(await status()).toMatchObject({ state: "connected", account: "dana@example.com" })
     expect(await outcomeOf(added.id, state)).toEqual({ connected: true, account: "dana@example.com", failed: null, code: null })
-    expect(signIns.stored(state)).toBeNull()
+    expect(signIns.stored(`google:${state}`)).toBeNull()
 
     const connections = await startTurn()
     expect(await callGmail(connections)).toEqual({ content: [{ type: "text", text: "3 threads" }] })
@@ -611,7 +618,7 @@ describe("Google through Cogpit's sign-in service", () => {
     expect([codePage.status, codePage.text]).toEqual([200, expect.stringContaining("enter the code it shows here")])
     const signInUrl = /href="([^"]+)" target="_blank" rel="noopener noreferrer"/.exec(codePage.text)![1]!.replaceAll("&#38;", "&")
     expect(signInUrl).toMatch(new RegExp(`^${SERVICE}/google/begin\\?id=[\\w-]{43}$`))
-    expect(signIns.stored(new URL(signInUrl).searchParams.get("id")!)).toMatchObject({ returnTo: null })
+    expect(signIns.stored(`google:${new URL(signInUrl).searchParams.get("id")!}`)).toMatchObject({ returnTo: null })
 
     const shown = await signInThrough(signInUrl)
     expect(shown.text).toContain("Enter this code in Cogpit, where you chose Connect.")
@@ -671,7 +678,7 @@ describe("Google through Cogpit's sign-in service", () => {
     // A direct request asking for a code, as Connections does through the hub, or once coming back did not work.
     const { body: asked } = await call<SignInStart>("POST", `/api/connections/${added.id}/sign-in`, { handoff: "code" })
     expect(asked.handoff).toBe("code")
-    expect(signIns.stored(asked.attempt)).toMatchObject({ returnTo: null })
+    expect(signIns.stored(`google:${asked.attempt}`)).toMatchObject({ returnTo: null })
   })
 
   it("goes on with a code from a card whose browser reached Google but never came back to this computer", async () => {
@@ -932,8 +939,8 @@ describe("Google through Cogpit's sign-in service", () => {
   it("refuses to sign in while COGPIT_SIGNIN_SERVICE_URL names no service, rather than use Cogpit's", async () => {
     process.env.COGPIT_SIGNIN_SERVICE_URL = "auth.example.com"
     const added = await addGoogle()
-    expect(added.setupProblem).toBe("COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address. Fix it, or set up a Google app of your own")
-    expect((await call<AdminConnectionsResponse>("GET", "/api/connections/admin")).body.signInService).toEqual({ url: null, defaultUrl: null })
+    expect(added.setupProblem).toBe("COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address. Fix it, or set up a sign-in app of your own")
+    expect((await call<AdminConnectionsResponse>("GET", "/api/connections/admin")).body.signInService).toEqual({ url: null, defaultUrl: null, providers: ["google", "slack"] })
     const refused = await call<{ code: string; error: string }>("POST", `/api/connections/${added.id}/sign-in`)
     expect([refused.status, refused.body.code]).toEqual([409, "NOT_READY"])
     expect(refused.body.error).toContain("COGPIT_SIGNIN_SERVICE_URL")
@@ -942,18 +949,18 @@ describe("Google through Cogpit's sign-in service", () => {
     // An admin's own choice still works, and emptying it goes back to the error, not to Cogpit's service.
     await call("PUT", "/api/connections/sign-in-service", { url: SERVICE })
     expect((await call<SignInStart>("POST", `/api/connections/${added.id}/sign-in`)).status).toBe(200)
-    expect((await call<SignInServiceSetting>("PUT", "/api/connections/sign-in-service", { url: "" })).body).toEqual({ url: null, defaultUrl: null })
+    expect((await call<SignInServiceSetting>("PUT", "/api/connections/sign-in-service", { url: "" })).body).toEqual({ url: null, defaultUrl: null, providers: ["google", "slack"] })
   })
 
   it("goes where an admin points it, back to the default when emptied, and to the operator's default", async () => {
     expect((await call("PUT", "/api/connections/sign-in-service", { url: "http://auth.example.com" })).status).toBe(400)
     expect((await call("PUT", "/api/connections/sign-in-service", { url: "https://auth.example.com/path" })).status).toBe(400)
     expect((await call<SignInServiceSetting>("PUT", "/api/connections/sign-in-service", { url: " https://auth.example.com/ " })).body)
-      .toEqual({ url: "https://auth.example.com", defaultUrl: SERVICE })
+      .toEqual({ url: "https://auth.example.com", defaultUrl: SERVICE, providers: ["google", "slack"] })
     process.env.COGPIT_SIGNIN_SERVICE_URL = "https://signin.example.org"
-    expect((await call<AdminConnectionsResponse>("GET", "/api/connections/admin")).body.signInService).toEqual({ url: "https://auth.example.com", defaultUrl: "https://signin.example.org" })
+    expect((await call<AdminConnectionsResponse>("GET", "/api/connections/admin")).body.signInService).toEqual({ url: "https://auth.example.com", defaultUrl: "https://signin.example.org", providers: ["google", "slack"] })
     expect((await call<SignInServiceSetting>("PUT", "/api/connections/sign-in-service", { url: "" })).body)
-      .toEqual({ url: "https://signin.example.org", defaultUrl: "https://signin.example.org" })
+      .toEqual({ url: "https://signin.example.org", defaultUrl: "https://signin.example.org", providers: ["google", "slack"] })
   })
 
   it("leaves Google to an app of the owner's own once there is one", async () => {

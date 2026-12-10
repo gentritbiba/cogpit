@@ -10,12 +10,12 @@ tools, and the agent never sees your password or the service's tokens.
 Open **Connections** from the side rail, or go to `#connections`. Pick a
 service and choose **Connect**. Your browser opens the service's own sign-in
 page, then comes back to Cogpit, and the service shows as connected. Google
-sends you to a page that says you're signed in instead: go back to Cogpit,
-which connects it within a few seconds or says why it couldn't. Slack first
-walks you through its sign-in app, once; Keyword Tool asks for its API key.
+and Slack send you to a page that says you're signed in instead: go back to
+Cogpit, which connects it within a few seconds or says why it couldn't.
+Keyword Tool asks for its API key.
 
 A service can accept the sign-in and still refuse to work with Cogpit, as
-Slack does until its app has the MCP server turned on. The connection then
+Slack does for an app it does not let use its MCP server. The connection then
 says so under **Connected**, in the service's own words, until the service
 starts answering.
 
@@ -33,16 +33,15 @@ agent carries on by itself. **Not now** tells the agent to stop and say so.
 |---|---|---|
 | Google | Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts | Cogpit's sign-in service, or your own Google app |
 | Google Analytics, Google Search Console | reports, read only | Cogpit's sign-in service, or your own Google app |
-| Slack | messages, channels, canvases, lists | your own Slack app |
+| Slack | messages, channels, canvases, lists | Cogpit's sign-in service, or your own Slack app |
 | ClickUp, Notion, Linear, Jira and Confluence, Figma, Sentry, Dataslayer | the service's own tools | registers by itself |
 | Keyword Tool | keyword ideas and search volume | an API key |
 
 Under **Manage**, **Add connection** takes any other service that speaks MCP:
 its address, and a sign-in or an API key.
 
-**Slack** needs an app of yours, registered once. **Connect** shows every step,
-with the values to paste, and so does Manage → **Sign-in apps**. The other
-services register Cogpit by themselves, except Google.
+The other services register Cogpit by themselves, except Google and Slack,
+which sign in through Cogpit's sign-in service.
 
 ## Google sign-in
 
@@ -81,9 +80,9 @@ takes the handle to their own computer, or they see a code only they have.
 
 Under Manage → **Sign-in apps** → Google:
 
-- **Sign-in service** is the service's address. If you run your own copy
-  (`packages/auth-relay` in the Cogpit repository, with your own Google app),
-  enter its address here. Emptying it goes back to the default, which an
+- **Sign-in service** is the service's address, for Google and Slack alike. If
+  you run your own copy (`packages/auth-relay` in the Cogpit repository, with
+  your own Google and Slack apps), enter its address here. Emptying it goes back to the default, which an
   operator can change with `COGPIT_SIGNIN_SERVICE_URL`.
 - **Use your own Google app** registers an app of yours instead, which is then
   used for every new Google sign-in. Tick *Use this client for an AI-powered
@@ -95,6 +94,24 @@ Under Manage → **Sign-in apps** → Google:
 Finish the sign-in in the browser where you chose **Connect**: the service
 refuses Google's page opened anywhere else. A card's link opened in a browser
 that isn't signed in to Cogpit first asks whose account it connects.
+
+## Slack sign-in
+
+**Slack** signs in the same way as Google, through the sign-in service, as
+Cogpit's own Slack app. The service holds that app's secret and hands the
+person's Slack token over once, with the same handle or six-character code.
+Slack's tokens for it don't expire, so nothing is renewed.
+
+Slack lets only two kinds of app use its MCP server, which is what agents talk
+to: apps listed in the Slack Marketplace, and a workspace's own internal apps.
+Until Cogpit's app is listed, it works in its own workspace only. In any other
+workspace, Slack refuses the connection, and Connections shows Slack's reason
+under **Connected**. Use an app of your own there.
+
+Under Manage → **Sign-in apps** → Slack, **Use your own Slack app** registers
+one, which is then used for every new Slack sign-in. **Create the Slack app**
+opens Slack's form filled in: the redirect URL, the scopes and the MCP server
+setting. Then copy its Client ID and Client Secret into Cogpit.
 
 Cogpit's app is open to anything that uses the service, as an installed app's
 is: a program other than Cogpit could ask people for access under Cogpit's
@@ -160,9 +177,9 @@ service. It applies from each session's next message.
 Services send your browser back to
 `<Cogpit's address>/api/connections/callback`. On the desktop app that's
 `http://127.0.0.1:<port>`, the address the app itself uses. Services that
-register by themselves accept it. Slack, and Google with your own app, need it
-registered in your app; Manage shows the exact URL. Google through the sign-in
-service needs none.
+register by themselves accept it. Google and Slack with your own app need it
+registered in your app; Manage shows the exact URL. Through the sign-in
+service they need none.
 
 If you reach Cogpit through another address, set `COGPIT_PUBLIC_URL` to it.
 That covers a server you open from another computer, or a tunnel. Many
