@@ -14,6 +14,9 @@ see a password or token, and you never need one.
   Call it when you need that service: the user gets a card in the chat to sign
   in, and the call returns once they have. The service's real tools appear
   after that.
+- A connected service that will not work with Cogpit yet offers the same
+  tool. Calling it returns the service's own reason, such as a setting to
+  turn on in its app. Pass that on to the user; don't ask them to connect again.
 - If a call says the account is not connected, or that the user chose not to
   connect it, tell them and stop. Don't retry it or work around it unless they
   ask again.

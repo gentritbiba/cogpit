@@ -694,6 +694,24 @@ describe("tools", () => {
     expect(provider.received.length).toBeGreaterThan(asked)
   })
 
+  it("keeps a sign-in its service will not serve yet, says why in the service's words, and clears that once it does", async () => {
+    let enabled = false
+    const { clock, provider, vault } = await connected({
+      mcp: (message: RpcMessage, _received, res: ServerResponse) => {
+        if (enabled || message.method !== "initialize") return answerMcp(message, res)
+        sendJson(res, { jsonrpc: "2.0", id: message.id, error: { code: -32600, message: "App is not enabled for MCP access. Enable it at https://acme.example/apps" } }, 400)
+      },
+    })
+    const problem = 'Acme did not accept the connection. Acme said: "App is not enabled for MCP access. Enable it at https://acme.example/apps"'
+    expect(await vault.connections()).toMatchObject([{ state: "connected", problem }])
+    expect(await failure(vault.tools(provider.connector, "main", OWNER))).toMatchObject({ code: "UPSTREAM", detail: expect.stringContaining("not enabled") })
+
+    enabled = true
+    clock.now += 10 * 60_000
+    expect(await vault.tools(provider.connector, "main", OWNER)).toHaveLength(1)
+    expect(await vault.connections()).toMatchObject([{ state: "connected", problem: null }])
+  })
+
   it("ends a login the listing shows is over, and answers what it remembers", async () => {
     const { clock, provider, vault } = await connected()
     provider.validTokens.clear()

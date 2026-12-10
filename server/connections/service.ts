@@ -200,6 +200,9 @@ export async function toolsOf(connector: Connector, service: string, owner: Cred
     if (listed !== null) toolLists.set(key, listed)
   } catch (error) {
     if (!toolLists.has(key)) throw error
+  } finally {
+    // A list asked with a login may have found its service refusing it, or serving it again.
+    if (owner) await refresh()
   }
   return toolLists.get(key) ?? null
 }

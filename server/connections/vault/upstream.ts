@@ -58,6 +58,13 @@ export interface ServiceRefusal {
   codes: string[]
 }
 
+/** What `who` said when it refused, for the person: its sentence and codes, already cleaned. */
+export function refusalDetail(who: string, { said, codes }: ServiceRefusal): string | null {
+  const coded = codes.length === 0 ? "" : ` (${codes.join(", ")})`
+  if (said !== null) return `${who} said: "${said}"${coded}`
+  return coded === "" ? null : `${who} answered${coded}.`
+}
+
 export interface UpstreamTarget {
   /** The service, as the person knows it. */
   name: string
@@ -224,6 +231,11 @@ function googleRefusal(name: string, body: unknown): VaultError {
     return upstream(`This ${name} service is not turned on in the Google Cloud project of the sign-in app. An admin needs to enable it there.`)
   }
   return statusProblem(name, 403)
+}
+
+/** A service that answered with an error where it should have served, in its own words when it gave some. */
+function answeredWith(name: string, sentence: string, error: RpcError): VaultError {
+  return new VaultError("UPSTREAM", sentence, { detail: refusalDetail(name, { said: shownText(error.message, []), codes: [] }) })
 }
 
 function missingScopes(name: string): VaultError {
@@ -561,7 +573,7 @@ export function createUpstream(options: { fetch: Fetch; now: () => number; limit
       }, scope)
       if ("error" in answer) {
         if (STATELESS_ONLY.has(answer.error.code)) return newSession(target, true)
-        throw upstream(`${target.name} did not accept the connection.`)
+        throw answeredWith(target.name, `${target.name} did not accept the connection.`, answer.error)
       }
       const { protocolVersion } = answer.result
       if (typeof protocolVersion !== "string" || !SESSION_VERSIONS.has(protocolVersion)) {
@@ -631,7 +643,7 @@ export function createUpstream(options: { fetch: Fetch; now: () => number; limit
     let cursor: string | null = null
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const { answer } = await request(target, session, "tools/list", cursor === null ? {} : { cursor }, scope)
-      if ("error" in answer) throw upstream(`${target.name} could not list its tools.`)
+      if ("error" in answer) throw answeredWith(target.name, `${target.name} could not list its tools.`, answer.error)
       for (const listed of Array.isArray(answer.result.tools) ? answer.result.tools : []) {
         const tool = upstreamTool(listed)
         if (tool && !tools.has(tool.name) && tools.size < MAX_TOOLS) tools.set(tool.name, tool)
