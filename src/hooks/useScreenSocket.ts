@@ -20,7 +20,8 @@ import type {
  * the next one, so a slow viewer gets fewer frames rather than a backlog.
  */
 
-export type ScreenSocketStatus = "idle" | "connecting" | "connected" | "disconnected"
+/** `stopped`: the person at that computer ended the capture (`SCREEN_STOPPED`); nothing reconnects until `retry`. */
+export type ScreenSocketStatus = "idle" | "connecting" | "connected" | "disconnected" | "stopped"
 
 /** A decoded frame. Whoever paints it releases it (`releaseFrame`). */
 export interface ScreenFrame {
@@ -73,8 +74,12 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const [frame, setFrame] = useState<ScreenFrame | null>(null)
   const [error, setError] = useState<ScreenSocketError | null>(null)
   const socketRef = useRef<ReconnectingSocket | null>(null)
+  const stoppedRef = useRef(false)
+  /** Bumped by `retry` after a stop, which opens a fresh socket. */
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    stoppedRef.current = false
     setHello(null)
     setDisplays(NO_DISPLAYS)
     setHostState(null)
@@ -128,6 +133,12 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
           break
         case "error":
           setError({ code: message.code, message: message.message })
+          if (message.code === "SCREEN_STOPPED") {
+            stoppedRef.current = true
+            sink.close()
+            socket.close()
+            setStatus("stopped")
+          }
           break
       }
     }
@@ -153,7 +164,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
       socketRef.current = null
       releaseFrame(shown)
     }
-  }, [deviceId])
+  }, [deviceId, attempt])
 
   const send = useCallback((message: ScreenClientMessage) => {
     socketRef.current?.send(JSON.stringify(message))
@@ -161,7 +172,10 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const input = useCallback((events: ScreenInputEvent[]) => {
     if (events.length > 0) socketRef.current?.send(JSON.stringify({ type: "input", events } satisfies ScreenClientMessage))
   }, [])
-  const retry = useCallback(() => socketRef.current?.retry(), [])
+  const retry = useCallback(() => {
+    if (stoppedRef.current) setAttempt((value) => value + 1)
+    else socketRef.current?.retry()
+  }, [])
 
   return { status, connection, failures, hello, displays, hostState, frame, error, send, input, retry }
 }

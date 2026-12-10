@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { useDeviceId, useDeviceScopedKey } from "@/contexts/DevicePaneContext"
+import { useDeviceId, useDeviceScopedKey, useMachines } from "@/contexts/DevicePaneContext"
 import { useLocalStorage } from "@/hooks/useLocalStorage"
 import { useScreenEvents } from "@/hooks/useScreenEvents"
 import { useScreenSocket } from "@/hooks/useScreenSocket"
@@ -86,6 +86,12 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const streaming = active && status !== null && status.available && mode !== "off" && !captureMissing
   const socket = useScreenSocket(streaming ? deviceId : null)
 
+  // Ended by the person at that computer: said until sharing is on again there, and never reconnected meanwhile.
+  const [stopped, setStopped] = useState(false)
+  if (socket.status === "stopped" && !stopped) setStopped(true)
+  if (stopped && socket.status !== "stopped" && mode !== "off") setStopped(false)
+  const machineName = useMachines().find((machine) => machine.id === deviceId)?.name
+
   const host = events ?? socket.hostState ?? status
   const core = socket.hello ?? status
   const mac = core?.backend === "macos"
@@ -168,6 +174,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     // The socket's hello is the newer word: a screen can go away after the status was read.
     const reported = socket.hello ?? ready
     if (!reported.available) return <ScreenUnavailable reason={reported.reason} onRetry={retry} />
+    if (stopped) {
+      return <ScreenSharingOff local={sameMachine} onTurnOn={turnOn} stoppedOn={local ? "this computer" : machineName ?? "that computer"} onCheckAgain={retry} />
+    }
     if (mode === "off") return <ScreenSharingOff local={sameMachine} onTurnOn={turnOn} />
     if (captureMissing) {
       return (
@@ -204,7 +213,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     )
   }
 
-  const live = streaming && !lost && socket.hello?.available !== false
+  const live = streaming && !lost && !stopped && socket.hello?.available !== false
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col bg-background">
       <ScreenToolbar

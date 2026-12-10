@@ -68,11 +68,15 @@ const TURN_ON: Array<{ mode: Exclude<ScreenMode, "off">; label: string; icon: Re
 
 /**
  * Sharing is off. Only someone at the machine itself may turn it on, so a
- * remote machine gets directions instead of buttons.
+ * remote machine gets directions instead of buttons. `stoppedOn` names the
+ * computer whose person ended it from the system's own control.
  */
-export function ScreenSharingOff({ local, onTurnOn }: {
+export function ScreenSharingOff({ local, onTurnOn, stoppedOn, onCheckAgain }: {
   local: boolean
   onTurnOn: (mode: Exclude<ScreenMode, "off">) => Promise<string | null>
+  stoppedOn?: string
+  /** Look again, for a stop that may since have been undone over there. */
+  onCheckAgain?: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -83,9 +87,15 @@ export function ScreenSharingOff({ local, onTurnOn }: {
     setBusy(false)
   }
 
+  const title = stoppedOn ? `Sharing was stopped on ${stoppedOn}` : local ? "Screen sharing is off" : "Screen sharing is off on that machine"
   if (!local) {
     return (
-      <State icon={<MonitorOff />} title="Screen sharing is off on that machine">
+      <State
+        icon={<MonitorOff />}
+        title={title}
+        actions={onCheckAgain && <Button variant="outline" size="sm" onClick={onCheckAgain}><RefreshCw data-icon="inline-start" />Check again</Button>}
+      >
+        {stoppedOn ? "The person at that computer ended it. " : ""}
         It can only be turned on there: open Cogpit on that machine, then Settings → Screen sharing.
       </State>
     )
@@ -93,7 +103,7 @@ export function ScreenSharingOff({ local, onTurnOn }: {
   return (
     <State
       icon={<MonitorOff />}
-      title="Screen sharing is off"
+      title={title}
       actions={<>
         <div className="flex flex-wrap justify-center gap-2">
           {TURN_ON.map((option) => (
@@ -106,6 +116,7 @@ export function ScreenSharingOff({ local, onTurnOn }: {
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </>}
     >
+      {stoppedOn ? "It was ended from the system's own control, so sharing is off. " : ""}
       Let this panel, and agents you start, see this machine&rsquo;s screen — or also use its mouse and keyboard.
       You can turn it off here or in Settings at any time.
     </State>

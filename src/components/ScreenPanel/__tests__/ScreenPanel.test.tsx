@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { DevicePaneProvider } from "@/contexts/DevicePaneContext"
+import { DevicePaneProvider, MachinesProvider } from "@/contexts/DevicePaneContext"
 import type { ScreenStatusState } from "@/hooks/useScreenStatus"
 import type { ScreenFrame, UseScreenSocket } from "@/hooks/useScreenSocket"
 import type { WorkspacePanelContext } from "@/plugin-api"
@@ -164,6 +164,54 @@ describe("ScreenPanel", () => {
       renderPanel()
       expect(screen.getByText("This Wayland desktop has no screen-copy support")).toBeInTheDocument()
       expect(socketDevices.at(-1)).toBeNull()
+    })
+
+    it("says the person at this computer stopped sharing, and offers to turn it on again", async () => {
+      ready()
+      socket = { status: "stopped", error: { code: "SCREEN_STOPPED", message: "stopped" } }
+      api.setScreenMode.mockResolvedValue({ ok: true, value: {} })
+      const view = renderPanel()
+      expect(screen.getByText("Sharing was stopped on this computer")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+
+      // The server then turns sharing off; the socket closes with it.
+      events = { mode: "off", presence: [], agentActivity: null }
+      socket = {}
+      view.rerender(
+        <DevicePaneProvider value="local">
+          <ScreenPanel context={CONTEXT} active closePanel={closePanel} />
+        </DevicePaneProvider>,
+      )
+      expect(screen.getByText("Sharing was stopped on this computer")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "View only" }))
+      await waitFor(() => expect(api.setScreenMode).toHaveBeenCalledWith("local", "view"))
+
+      // Turned on again: the panel streams instead of repeating the stop.
+      events = { mode: "view", presence: [], agentActivity: null }
+      view.rerender(
+        <DevicePaneProvider value="local">
+          <ScreenPanel context={CONTEXT} active closePanel={closePanel} />
+        </DevicePaneProvider>,
+      )
+      expect(screen.queryByText("Sharing was stopped on this computer")).toBeNull()
+      expect(socketDevices.at(-1)).toBe("local")
+    })
+
+    it("names the device whose person stopped sharing, and checks again on request", () => {
+      ready()
+      socket = { status: "stopped", error: { code: "SCREEN_STOPPED", message: "stopped" } }
+      render(
+        <MachinesProvider value={[{ id: "local", name: "This machine" }, { id: "dev_x", name: "Studio Mac" }]}>
+          <DevicePaneProvider value="dev_x">
+            <ScreenPanel context={CONTEXT} active closePanel={closePanel} />
+          </DevicePaneProvider>
+        </MachinesProvider>,
+      )
+      expect(screen.getByText("Sharing was stopped on Studio Mac")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "View only" })).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+      expect(retry).toHaveBeenCalled()
+      expect(refresh).toHaveBeenCalled()
     })
 
     it("trusts the socket's hello over the status when the screen goes away", () => {

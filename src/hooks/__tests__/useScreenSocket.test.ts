@@ -108,6 +108,31 @@ describe("useScreenSocket", () => {
     expect(result.current.error).toBeNull()
   })
 
+  it("stays closed after the person at that computer stops the capture, until asked to retry", () => {
+    vi.useFakeTimers()
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => {
+      MockWebSocket.latest().open()
+      emit({ type: "error", code: "SCREEN_STOPPED", message: "Sharing was stopped on this computer" })
+    })
+    const stopped = MockWebSocket.latest()
+    expect(result.current.status).toBe("stopped")
+    expect(result.current.error?.code).toBe("SCREEN_STOPPED")
+    expect(stopped.readyState).toBe(MockWebSocket.CLOSED)
+
+    act(() => {
+      stopped.drop()
+      vi.advanceTimersByTime(30_000)
+    })
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(result.current.status).toBe("stopped")
+
+    act(() => result.current.retry())
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(result.current.status).toBe("connecting")
+    vi.useRealTimers()
+  })
+
   it("takes a frame after an error as recovery", async () => {
     const { result } = renderHook(() => useScreenSocket("local"))
     act(() => {

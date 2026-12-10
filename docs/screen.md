@@ -97,7 +97,10 @@ Whenever anyone watches or controls this computer's screen, Cogpit says so:
     tiling desktop would tile one into your layout.)
 
 **Stop** turns screen sharing off and closes every viewer at once, people and
-agents alike. Turn it back on in Settings when you want it again.
+agents alike. Ending the capture with the system's own control (the macOS
+menu-bar indicator, a desktop's "stop sharing") does the same; panels watching
+it then say "Sharing was stopped on …" and do not reconnect. Turn it back on in
+Settings when you want it again.
 
 ## Platforms and permissions
 
