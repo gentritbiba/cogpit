@@ -170,5 +170,11 @@ export type ScreenErrorCode =
   | "SCREEN_PERMISSION"
   | "SCREEN_DISPLAY_NOT_FOUND"
   | "SCREEN_LOCKED"
+  /**
+   * The person at that computer stopped the capture with the system's own control
+   * (the macOS menu-bar indicator, a desktop's "stop sharing"). The server treats it
+   * like Stop: sharing turns off and every viewer is disconnected.
+   */
+  | "SCREEN_STOPPED"
   | "SCREEN_UNSUPPORTED"
   | "INVALID_REQUEST"
