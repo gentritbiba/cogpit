@@ -8,9 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GraphicalSession {
@@ -141,18 +139,23 @@ fn is_socket(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
 }
 
-/// How long a socket may take to accept a probe. A listener with a full
-/// backlog would otherwise hold selection (and every screen request) up.
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-
+/// Whether something listens on the socket at `path`. The probe never
+/// blocks: a listener whose backlog is full refuses it at once instead of
+/// holding selection (and every screen request) up.
 fn accepts(path: &Path) -> bool {
-    let (answer, answered) = std::sync::mpsc::channel();
-    let path = path.to_path_buf();
-    // A probe that hangs is left to finish on its own.
-    std::thread::spawn(move || {
-        let _ = answer.send(UnixStream::connect(path).is_ok());
-    });
-    answered.recv_timeout(PROBE_TIMEOUT).unwrap_or(false)
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+    let Ok(address) = SocketAddrUnix::new(path) else {
+        return false;
+    };
+    let Ok(socket) = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    ) else {
+        return false;
+    };
+    rustix::net::connect(&socket, &address).is_ok()
 }
 
 /// Entries of `dir` named `<prefix><n>…`, lowest `n` first.
@@ -438,6 +441,28 @@ mod tests {
         // A truncated file yields the records before the damage.
         std::fs::write(&file, &cookies[..cookies.len() - 3]).unwrap();
         assert_eq!(local_cookie_displays(&file, Some("host")), ["1"]);
+    }
+
+    #[test]
+    fn a_listener_with_a_full_backlog_is_refused_at_once() {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+        let fixture = Fixture::new();
+        let path = fixture.path("run/1000/wayland-9");
+        let listener = rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        rustix::net::listen(&listener, 0).unwrap();
+        let started = std::time::Instant::now();
+        let answers: Vec<bool> = (0..50).map(|_| accepts(&path)).collect();
+        assert!(answers[0], "an open listener accepts the first probe");
+        assert!(!answers[49], "a full backlog refuses");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(!accepts(&fixture.path("run/1000/nothing-here")));
     }
 
     #[test]

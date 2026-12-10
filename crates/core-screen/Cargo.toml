@@ -20,6 +20,9 @@ tracing.workspace = true
 # Linux backends. The shipped Linux core is a static musl binary: pure-Rust
 # protocol crates only, nothing that links or dlopens a C library.
 [target.'cfg(target_os = "linux")'.dependencies]
+# -- shared: session discovery and any Linux backend (add features here, not a second line) --
+rustix = { version = "1", features = ["net"] }
+
 # -- x11 --
 
 # -- wlr --
