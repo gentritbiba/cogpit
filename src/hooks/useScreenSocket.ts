@@ -91,6 +91,8 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
     const publish = (next: ScreenFrame) => {
       shown = next
       setFrame(next)
+      // The core sends a frame after an error once it has recovered.
+      setError(null)
     }
     // One sink per connection: a decode still running when it drops never becomes the picture.
     let sink = createFrameSink<ScreenFrame>(publish)

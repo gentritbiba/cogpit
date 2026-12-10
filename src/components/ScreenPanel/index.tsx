@@ -128,6 +128,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const copyClipboard = useCallback(() => {
     void readRemoteClipboard(deviceId).then(async (result) => {
       if (!result.ok) toast.error(`Could not read the screen's clipboard: ${result.error}`)
+      else if (result.value.text === null) toast.info("The screen's clipboard holds no text")
       else if (await copyToClipboard(result.value.text)) toast.success("Copied the screen's clipboard")
     })
   }, [deviceId])
@@ -164,7 +165,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
       case "failed": return <ScreenConnectionLost message={state.error} onRetry={refresh} />
     }
     const ready = state.status
-    if (!ready.available) return <ScreenUnavailable reason={ready.reason} onRetry={refresh} />
+    // The socket's hello is the newer word: a screen can go away after the status was read.
+    const reported = socket.hello ?? ready
+    if (!reported.available) return <ScreenUnavailable reason={reported.reason} onRetry={retry} />
     if (mode === "off") return <ScreenSharingOff local={sameMachine} onTurnOn={turnOn} />
     if (captureMissing) {
       return (
@@ -201,7 +204,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     )
   }
 
-  const live = streaming && !lost
+  const live = streaming && !lost && socket.hello?.available !== false
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col bg-background">
       <ScreenToolbar

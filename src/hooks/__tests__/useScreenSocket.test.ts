@@ -108,6 +108,17 @@ describe("useScreenSocket", () => {
     expect(result.current.error).toBeNull()
   })
 
+  it("takes a frame after an error as recovery", async () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => {
+      MockWebSocket.latest().open()
+      emit({ type: "error", code: "SCREEN_UNAVAILABLE", message: "Capture failed" })
+    })
+    expect(result.current.error?.code).toBe("SCREEN_UNAVAILABLE")
+    await act(async () => MockWebSocket.latest().emit(frameBuffer(2)))
+    expect(result.current.error).toBeNull()
+  })
+
   it("sends input as one batch and skips an empty one", () => {
     const { result } = renderHook(() => useScreenSocket("local"))
     act(() => MockWebSocket.latest().open())

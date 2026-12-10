@@ -66,7 +66,8 @@ export function requestScreenPermission(deviceId: string, kind: ScreenPermission
   return call("/permissions", deviceId, jsonInit("POST", { kind }))
 }
 
-export function readRemoteClipboard(deviceId: string): Promise<ScreenResult<{ text: string }>> {
+/** `text` is null when the clipboard holds no text. */
+export function readRemoteClipboard(deviceId: string): Promise<ScreenResult<{ text: string | null }>> {
   return call("/clipboard", deviceId)
 }
 

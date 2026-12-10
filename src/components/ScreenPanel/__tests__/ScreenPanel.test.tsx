@@ -166,6 +166,17 @@ describe("ScreenPanel", () => {
       expect(socketDevices.at(-1)).toBeNull()
     })
 
+    it("trusts the socket's hello over the status when the screen goes away", () => {
+      ready()
+      socket = { hello: statusOf({ available: false, reason: "The desktop session ended", displays: [] }) }
+      renderPanel()
+      expect(screen.getByText("The desktop session ended")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+      expect(retry).toHaveBeenCalled()
+      expect(refresh).toHaveBeenCalled()
+    })
+
     it("lets the person at this machine turn sharing on", async () => {
       ready({ mode: "off" })
       api.setScreenMode.mockResolvedValue({ ok: true, value: {} })
@@ -284,6 +295,15 @@ describe("ScreenPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Control" }))
       fireEvent.click(screen.getByRole("button", { name: "Copy the screen's clipboard" }))
       await waitFor(() => expect(copied).toHaveBeenCalledWith("from the screen"))
+    })
+
+    it("says so when the screen's clipboard holds no text", async () => {
+      api.readRemoteClipboard.mockResolvedValue({ ok: true, value: { text: null } })
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      fireEvent.click(screen.getByRole("button", { name: "Copy the screen's clipboard" }))
+      await waitFor(() => expect(api.readRemoteClipboard).toHaveBeenCalled())
+      expect(copied).not.toHaveBeenCalled()
     })
 
     it("asks the core for frames of the panel's size on the chosen display", async () => {

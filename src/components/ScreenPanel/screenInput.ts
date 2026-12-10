@@ -123,7 +123,12 @@ export function streamBounds(
   panel: { width: number; height: number; dpr: number },
   display: ScreenDisplay | null,
 ): { maxWidth: number; maxHeight: number } | null {
-  if (scale === "actual") return display ? { maxWidth: display.width, maxHeight: display.height } : null
+  if (scale === "actual") return display ? { maxWidth: streamSize(display.width), maxHeight: streamSize(display.height) } : null
   if (panel.width <= 0 || panel.height <= 0) return null
-  return { maxWidth: Math.round(panel.width * panel.dpr), maxHeight: Math.round(panel.height * panel.dpr) }
+  return { maxWidth: streamSize(panel.width * panel.dpr), maxHeight: streamSize(panel.height * panel.dpr) }
+}
+
+/** The core takes frame bounds from 16 to 8192 pixels. */
+function streamSize(pixels: number): number {
+  return Math.min(Math.max(Math.round(pixels), 16), 8192)
 }
