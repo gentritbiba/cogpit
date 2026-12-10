@@ -378,6 +378,20 @@ describe("ScreenPanel", () => {
       expect(screen.queryByTestId("screen-ping")).toBeNull()
     })
 
+    it("pings no input without a display on a picture from an earlier connection", () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => ({}) })
+      const agentActivity = { sessionId: "s1", summary: "click", at: new Date().toISOString(), point: { x: 0.5, y: 0.5 } }
+      events = { mode: "control", presence: [], agentActivity }
+      const { unmount } = renderPanel()
+      expect(screen.getByTestId("screen-ping")).toBeInTheDocument()
+      unmount()
+
+      socket = { ...socket, connection: 2 }
+      renderPanel()
+      expect(screen.queryByTestId("screen-ping")).toBeNull()
+    })
+
     it("keeps the last picture mounted under the lost-connection screen", () => {
       const close = vi.fn()
       socket = { ...socket, status: "disconnected", failures: 3, frame: { ...frameOf(), bitmap: { close } as unknown as ImageBitmap } }

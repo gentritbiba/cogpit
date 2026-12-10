@@ -149,8 +149,8 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
 
   const activity = useMemo(() => freshActivity(host?.agentActivity ?? null), [host?.agentActivity])
   const caption = useMemo(() => agentCaption(activity), [activity])
-  const shownDisplay = aimed ? socket.frame?.header.display : undefined
-  const ping = useMemo(() => agentPing(activity, shownDisplay), [activity, shownDisplay])
+  const shownDisplay = socket.frame?.header.display
+  const ping = useMemo(() => (aimed ? agentPing(activity, shownDisplay) : null), [aimed, activity, shownDisplay])
   const failure = socket.error?.message ?? null
   const problem = failure !== null && failure !== dismissed ? failure : null
   const lost = streaming && socket.status === "disconnected" && socket.failures >= GIVE_UP_AFTER
