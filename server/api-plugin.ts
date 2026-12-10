@@ -37,8 +37,11 @@ export function devConnectionsRoot(checkout: string, home = homedir()): string {
 /** Vite's own deny list, which one a config gives replaces rather than extends. */
 const VITE_DENIED = [".env", ".env.*", "*.{crt,pem}", "**/.git/**"]
 
-/** `connectionsRoot` moves the dev shell's connections elsewhere than `devConnectionsRoot`, as tests do. */
-export function sessionApiPlugin({ connectionsRoot }: { connectionsRoot?: string } = {}): Plugin {
+/**
+ * `connectionsRoot` moves the dev shell's connections elsewhere than `devConnectionsRoot`, as tests do.
+ * `screenBackend` is the dev switch's (`devScreenBackend`); the PTY plugin gets the same one.
+ */
+export function sessionApiPlugin({ connectionsRoot, screenBackend }: { connectionsRoot?: string; screenBackend?: "fake" } = {}): Plugin {
   /** Each dev server's connections stop, by its client environment, which `closeBundle` runs in. */
   const connectionStops = new WeakMap<object, () => Promise<void>>()
   return {
@@ -85,7 +88,7 @@ export function sessionApiPlugin({ connectionsRoot }: { connectionsRoot?: string
       if (suppression) console.warn(suppression)
       connectionStops.set(server.environments.client, await startConnections(connectionsRoot ?? devConnectionsRoot(dataDir), editionModule().connectionsDirectory))
       const pluginManager = await initializeAppPlugins(dataDir, { legacyHost, legacyClickUpPath: CLICKUP_CONFIG_FILE })
-      const core = await startCore({ dataDir })
+      const core = await startCore({ dataDir, screenBackend })
       server.httpServer?.on("close", () => {
         void Promise.all([pluginManager.close(), disposeHubPluginRelay(), flushSessionCatalog(), core.release()])
       })

@@ -46,6 +46,7 @@ import { startCore } from "./core"
 import { startConnections } from "./connections/lifecycle"
 import { hideConnectionsStorage } from "./connections/storageGuard"
 import type { HubMode } from "./routes/hello"
+import type { ScreenBackend } from "../shared/screen/types"
 
 /** How long shutdown still waits on its other steps once one has failed. */
 const FAILED_SHUTDOWN_GRACE_MS = 10_000
@@ -90,6 +91,8 @@ export interface AppServerEnvironment {
   legacyClickUpPath?: string
   /** The packaged cogpit-core binary; `COGPIT_CORE_BIN` overrides it. */
   coreBin?: string
+  /** Tests only: the core's screen backend. Packaged shells never set it. */
+  screenBackend?: ScreenBackend
   /** Where this copy came from, for usage data; the desktop app's is implied. */
   distribution?: Exclude<TelemetryDistribution, "desktop">
 }
@@ -133,7 +136,7 @@ export async function createServerComposition(
   const pluginManager = await initializeAppPlugins(userDataDir, { legacyHost, legacyClickUpPath: environment.legacyClickUpPath })
   let core: Awaited<ReturnType<typeof startCore>>
   try {
-    core = await startCore({ coreBin: environment.coreBin, dataDir: userDataDir })
+    core = await startCore({ coreBin: environment.coreBin, dataDir: userDataDir, screenBackend: environment.screenBackend })
   } catch (error) {
     await pluginManager.close()
     throw error
