@@ -98,6 +98,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
 
   const { send, input, hello, retry: reconnect } = socket
   const connected = socket.status === "connected"
+  // Input is aimed at the picture, so it waits for one from this connection of the display chosen.
+  const aimed = connected && socket.frame !== null && socket.frame.connection === socket.connection
+    && socket.frame.header.display === display?.id
   const bounds = streamBounds(scale, panelSize, display)
   const maxWidth = bounds?.maxWidth
   const maxHeight = bounds?.maxHeight
@@ -119,7 +122,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     if (document.fullscreenElement) void document.exitFullscreen()
     else void rootRef.current?.requestFullscreen()
   }, [])
-  const sendKeys = useCallback((keys: string[]) => input([{ type: "press", keys }]), [input])
+  const sendKeys = useCallback((keys: string[]) => {
+    if (aimed) input([{ type: "press", keys }])
+  }, [aimed, input])
   const copyClipboard = useCallback(() => {
     void readRemoteClipboard(deviceId).then(async (result) => {
       if (!result.ok) toast.error(`Could not read the screen's clipboard: ${result.error}`)
@@ -144,14 +149,12 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
 
   const activity = useMemo(() => freshActivity(host?.agentActivity ?? null), [host?.agentActivity])
   const caption = useMemo(() => agentCaption(activity), [activity])
-  const ping = useMemo(() => agentPing(activity, displayId), [activity, displayId])
+  const shownDisplay = aimed ? socket.frame?.header.display : undefined
+  const ping = useMemo(() => agentPing(activity, shownDisplay), [activity, shownDisplay])
   const failure = socket.error?.message ?? null
   const problem = failure !== null && failure !== dismissed ? failure : null
   const lost = streaming && socket.status === "disconnected" && socket.failures >= GIVE_UP_AFTER
   const reconnecting = streaming && !lost && socket.frame !== null && socket.status !== "connected"
-  // Input is aimed at the picture, so it waits for one from this connection of the display chosen.
-  const aimed = connected && socket.frame !== null && socket.frame.connection === socket.connection
-    && socket.frame.header.display === displayId
 
   function body() {
     switch (state.kind) {
@@ -174,7 +177,6 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         />
       )
     }
-    if (lost) return <ScreenConnectionLost message={failure} onRetry={retry} />
     return (
       <ScreenViewport
         className="flex-1"
@@ -193,6 +195,8 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
           </div>
         )}
         <AgentCaption caption={caption} />
+        {/* Over the screen rather than instead of it: the viewport keeps the last picture it owns. */}
+        {lost && <div className="absolute inset-0 flex bg-background"><ScreenConnectionLost message={failure} onRetry={retry} /></div>}
       </ScreenViewport>
     )
   }
@@ -211,6 +215,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         control={control}
         onControl={setWantsControl}
         onSendKeys={sendKeys}
+        keysReady={aimed}
         onCopyClipboard={control && core?.clipboard ? copyClipboard : undefined}
         fullscreen={fullscreen}
         onFullscreen={toggleFullscreen}

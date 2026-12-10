@@ -362,6 +362,31 @@ describe("ScreenPanel", () => {
       expect(input).not.toHaveBeenCalled()
     })
 
+    it("holds Send keys back until the picture is the chosen display's", () => {
+      localStorage.setItem("screen-panel-display", JSON.stringify("fake-1"))
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      expect(screen.getByRole("button", { name: "Send keys" })).toBeDisabled()
+    })
+
+    it("pings nothing on a picture of another display than the agent's", () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => ({}) })
+      localStorage.setItem("screen-panel-display", JSON.stringify("fake-1"))
+      events = { mode: "control", presence: [], agentActivity: { sessionId: "s1", summary: "click", at: new Date().toISOString(), display: "fake-1", point: { x: 0.5, y: 0.5 } } }
+      renderPanel()
+      expect(screen.queryByTestId("screen-ping")).toBeNull()
+    })
+
+    it("keeps the last picture mounted under the lost-connection screen", () => {
+      const close = vi.fn()
+      socket = { ...socket, status: "disconnected", failures: 3, frame: { ...frameOf(), bitmap: { close } as unknown as ImageBitmap } }
+      renderPanel()
+      expect(screen.getByText("Lost the connection to the screen")).toBeInTheDocument()
+      expect(screen.getByRole("img", { name: "Remote screen, view only" })).toBeInTheDocument()
+      expect(close).not.toHaveBeenCalled()
+    })
+
     it("sends input at a picture of the chosen display from this connection", () => {
       renderPanel()
       fireEvent.click(screen.getByRole("button", { name: "Control" }))

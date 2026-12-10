@@ -133,11 +133,23 @@ describe("useScreenSocket", () => {
     act(() => MockWebSocket.latest().open())
     expect(result.current.connection).toBe(2)
 
-    await act(async () => resolve({ close: vi.fn() } as unknown as ImageBitmap))
+    const late = { close: vi.fn() }
+    await act(async () => resolve(late as unknown as ImageBitmap))
 
     expect(MockWebSocket.latest()).not.toBe(first)
     expect(MockWebSocket.latest().sent).toEqual([])
-    expect(result.current.frame?.connection).toBe(1)
+    expect(result.current.frame).toBeNull()
+    expect(late.close).toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it("keeps the picture it already showed through a reconnect", async () => {
+    vi.useFakeTimers()
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => MockWebSocket.latest().open())
+    await act(async () => MockWebSocket.latest().emit(frameBuffer(1)))
+    act(() => MockWebSocket.latest().drop())
+    expect(result.current.frame?.header.seq).toBe(1)
     vi.useRealTimers()
   })
 

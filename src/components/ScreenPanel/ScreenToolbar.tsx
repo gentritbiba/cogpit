@@ -33,6 +33,8 @@ export interface ScreenToolbarProps {
   control: boolean
   onControl: (control: boolean) => void
   onSendKeys: (keys: string[]) => void
+  /** The picture is the one keys would reach; until then Send keys waits. */
+  keysReady: boolean
   /** Present when the remote clipboard can be read. */
   onCopyClipboard?: () => void
   fullscreen: boolean
@@ -65,10 +67,10 @@ function DisplayPicker({ displays, display, onDisplay }: Pick<ScreenToolbarProps
   )
 }
 
-function SpecialKeysMenu({ onSendKeys }: Pick<ScreenToolbarProps, "onSendKeys">) {
+function SpecialKeysMenu({ onSendKeys, keysReady }: Pick<ScreenToolbarProps, "onSendKeys" | "keysReady">) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Send keys" title="Send keys" />}>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Send keys" title="Send keys" disabled={!keysReady} />}>
         <Keyboard data-icon="inline-start" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
@@ -94,6 +96,7 @@ export const ScreenToolbar = memo(function ScreenToolbar({
   control,
   onControl,
   onSendKeys,
+  keysReady,
   onCopyClipboard,
   fullscreen,
   onFullscreen,
@@ -145,7 +148,7 @@ export const ScreenToolbar = memo(function ScreenToolbar({
             </ToggleGroup>
           )}
 
-          {control && <SpecialKeysMenu onSendKeys={onSendKeys} />}
+          {control && <SpecialKeysMenu onSendKeys={onSendKeys} keysReady={keysReady} />}
 
           {onCopyClipboard && (
             <Button variant="ghost" size="icon-sm" aria-label="Copy the screen's clipboard" title="Copy the screen’s clipboard" onClick={onCopyClipboard}>

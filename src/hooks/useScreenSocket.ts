@@ -88,10 +88,12 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
 
     let opened = 0
     let shown: ScreenFrame | null = null
-    const sink = createFrameSink<ScreenFrame>((next) => {
+    const publish = (next: ScreenFrame) => {
       shown = next
       setFrame(next)
-    })
+    }
+    // One sink per connection: a decode still running when it drops never becomes the picture.
+    let sink = createFrameSink<ScreenFrame>(publish)
 
     function receiveFrame(buffer: ArrayBuffer, reply: (data: string) => boolean): void {
       let decoded: ReturnType<typeof decodeScreenFrame>
@@ -131,6 +133,10 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
     const socket = openReconnectingSocket(screenSocketUrl(deviceId), {
       onStatus: (next, lost) => {
         if (next === "connected") setConnection(++opened)
+        if (next === "disconnected") {
+          sink.close()
+          sink = createFrameSink<ScreenFrame>(publish)
+        }
         setStatus(next)
         setFailures(lost)
       },
