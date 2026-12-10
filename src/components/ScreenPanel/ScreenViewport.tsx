@@ -14,8 +14,11 @@ import { useMeasuredSize, usePaintedFrame } from "@/hooks/useFrameCanvas"
 import type { ScreenFrame } from "@/hooks/useScreenSocket"
 import { fitRect, toDevicePoint, type FitRect } from "@/components/BrowserPanel/pointerMath"
 import type { ScreenButton, ScreenInputEvent } from "../../../shared/screen/types"
+import { ScreenPing } from "./ScreenPing"
 import {
   actualSizeRect,
+  isLocalPasteShortcut,
+  isMacPlatform,
   isReleaseShortcut,
   normalizedPoint,
   screenButton,
@@ -33,10 +36,17 @@ import {
 interface ScreenViewportProps {
   frame: ScreenFrame | null
   control: boolean
+  /**
+   * The picture is not yet the one input would land on (another display, or
+   * an earlier connection): input waits, and anything held is let go.
+   */
+  paused?: boolean
   scale: ScreenScale
   input: (events: ScreenInputEvent[]) => void
   /** The panel area's CSS size and pixel ratio, once it settles. */
   onSizeChange: (width: number, height: number, dpr: number) => void
+  /** Where an agent's input just landed, normalized to the display on show. */
+  ping?: { stamp: string; x: number; y: number } | null
   /** Drawn over the visible part of the screen. */
   children?: ReactNode
   className?: string
@@ -44,7 +54,7 @@ interface ScreenViewportProps {
 
 const KEYBOARD_HINT = "Keyboard goes to the screen · Shift+Esc to release"
 
-export function ScreenViewport({ frame, control, scale, input, onSizeChange, children, className }: ScreenViewportProps) {
+export function ScreenViewport({ frame, control, paused = false, scale, input, onSizeChange, ping, children, className }: ScreenViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const pendingMove = useRef<{ clientX: number; clientY: number } | null>(null)
@@ -68,6 +78,11 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
   )
   usePaintedFrame(canvasRef, frame, canvasSize, rect)
 
+  /** Gestures go nowhere while paused; releases always go. */
+  function gesture(events: ScreenInputEvent[]): void {
+    if (!paused) input(events)
+  }
+
   const normalizedAt = useCallback((clientX: number, clientY: number, clamp: boolean) => {
     const canvas = canvasRef.current
     if (!canvas) return null
@@ -87,7 +102,7 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
     }
     const pending = pendingMove.current
     pendingMove.current = null
-    if (pending) input(moveTo(pending.clientX, pending.clientY, dragging.current))
+    if (pending) gesture(moveTo(pending.clientX, pending.clientY, dragging.current))
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>): void {
@@ -104,12 +119,12 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
     event.preventDefault()
     const button = screenButton(event.button)
     const move = moveTo(event.clientX, event.clientY, false)
-    if (!button || move.length === 0) return
+    if (paused || !button || move.length === 0) return
     pendingMove.current = null
     event.currentTarget.setPointerCapture(event.pointerId)
     dragging.current = true
     heldButtons.current.add(button)
-    input([...move, { type: "button", button, action: "down" }])
+    gesture([...move, { type: "button", button, action: "down" }])
   }
 
   function handlePointerUp(event: ReactPointerEvent<HTMLCanvasElement>): void {
@@ -120,7 +135,17 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
     }
     const button = screenButton(event.button)
     if (!button || !heldButtons.current.delete(button)) return
-    input([...moveTo(event.clientX, event.clientY, true), { type: "button", button, action: "up" }])
+    const move = paused ? [] : moveTo(event.clientX, event.clientY, true)
+    input([...move, { type: "button", button, action: "up" }])
+  }
+
+  /** A cancelled gesture says nothing about its buttons, so every one held is let go. */
+  function handlePointerCancel(): void {
+    pendingMove.current = null
+    dragging.current = false
+    const buttons = [...heldButtons.current]
+    heldButtons.current.clear()
+    if (buttons.length > 0) input(buttons.map((button): ScreenInputEvent => ({ type: "button", button, action: "up" })))
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLCanvasElement>): void {
@@ -130,8 +155,13 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
       event.currentTarget.blur()
       return
     }
+    if (isLocalPasteShortcut(event, isMacPlatform())) {
+      // The modifier already went down over there; typing under it would be a shortcut.
+      releaseHeld()
+      return
+    }
     event.preventDefault()
-    if (!event.code) return
+    if (!event.code || paused) return
     heldKeys.current.add(event.code)
     input([{ type: "key", code: event.code, action: "down" }])
   }
@@ -153,7 +183,7 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
     heldKeys.current.clear()
     heldButtons.current.clear()
     dragging.current = false
-    input(events)
+    if (events.length > 0) input(events)
   }, [input])
 
   useEffect(() => {
@@ -176,17 +206,23 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
       event.preventDefault()
       const { dx, dy, remainder } = wheelNotches(wheel.current, event)
       wheel.current = remainder
-      if (dx === 0 && dy === 0) return
+      if (dx === 0 && dy === 0 || paused) return
       const point = normalizedAt(event.clientX, event.clientY, false)
       if (!point) return
       input([{ type: "move", x: point.x, y: point.y }, { type: "scroll", dx, dy }])
     }
     canvas.addEventListener("wheel", onWheel, { passive: false })
     return () => canvas.removeEventListener("wheel", onWheel)
-  }, [control, input, normalizedAt])
+  }, [control, paused, input, normalizedAt])
+
+  useEffect(() => {
+    if (!paused) return
+    pendingMove.current = null
+    releaseHeld()
+  }, [paused, releaseHeld])
 
   const pasteText = useCallback((text: string) => input([{ type: "text", text }]), [input])
-  useFocusedPaste(focused && control, pasteText)
+  useFocusedPaste(focused && control && !paused, pasteText)
 
   const canvasStyle = scale === "actual" ? { width: rect.width, height: rect.height } : undefined
 
@@ -213,7 +249,10 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onLostPointerCapture={() => {
+              if (dragging.current) handlePointerCancel()
+            }}
             onContextMenu={(event) => event.preventDefault()}
             onKeyDown={handleKeyDown}
             onKeyUp={handleKeyUp}
@@ -226,6 +265,9 @@ export function ScreenViewport({ frame, control, scale, input, onSizeChange, chi
             style={canvasStyle}
             className={cn("block cursor-default touch-none select-none", scale === "fit" && "size-full")}
           />
+        )}
+        {ping && rect.width > 0 && (
+          <ScreenPing key={ping.stamp} left={rect.x + ping.x * rect.width} top={rect.y + ping.y * rect.height} />
         )}
       </div>
       {children}

@@ -32,6 +32,7 @@ vi.mock("@/hooks/useScreenSocket", () => ({
     socketDevices.push(deviceId)
     return {
       status: deviceId === null ? "idle" : "connected",
+      connection: 1,
       failures: 0,
       hello: null,
       displays: [],
@@ -82,6 +83,7 @@ function frameOf(): ScreenFrame {
   return {
     bitmap: { close: () => {} } as unknown as ImageBitmap,
     header: { type: "frame", seq: 1, display: "fake-0", width: 1280, height: 800, sourceWidth: 1280, sourceHeight: 800 },
+    connection: 1,
   }
 }
 
@@ -311,6 +313,21 @@ describe("ScreenPanel", () => {
       expect(screen.getByText("click 640,400")).toBeInTheDocument()
     })
 
+    it("pings where the agent's input landed, only on the display on show", () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue({ left: 0, top: 0, width: 640, height: 400, right: 640, bottom: 400, x: 0, y: 0, toJSON: () => ({}) })
+      const at = new Date().toISOString()
+      events = { mode: "control", presence: [], agentActivity: { sessionId: "s1", summary: "click", at, display: "fake-0", point: { x: 0.5, y: 0.5 } } }
+      const { unmount } = renderPanel()
+      expect(screen.getByTestId("screen-ping")).toBeInTheDocument()
+      unmount()
+
+      events = { mode: "control", presence: [], agentActivity: { sessionId: "s1", summary: "click", at, display: "fake-1", point: { x: 0.5, y: 0.5 } } }
+      renderPanel()
+      expect(screen.queryByTestId("screen-ping")).toBeNull()
+      expect(screen.getByText("click")).toBeInTheDocument()
+    })
+
     it("leaves an old agent action uncaptioned", () => {
       events = { mode: "control", presence: [], agentActivity: { sessionId: "s1", summary: "type hello", at: "2020-01-01T00:00:00Z" } }
       renderPanel()
@@ -331,6 +348,35 @@ describe("ScreenPanel", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("The screen is locked")
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
       expect(screen.queryByRole("alert")).toBeNull()
+    })
+
+    it.each([
+      ["an earlier connection", { connection: 2, display: "fake-0" }],
+      ["another display", { connection: 1, display: "fake-1" }],
+    ])("aims no input at a picture from %s", (_label, change) => {
+      localStorage.setItem("screen-panel-display", JSON.stringify(change.display))
+      socket = { ...socket, connection: change.connection }
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      fireEvent.keyDown(screen.getByRole("application", { name: "Remote screen" }), { key: "a", code: "KeyA" })
+      expect(input).not.toHaveBeenCalled()
+    })
+
+    it("sends input at a picture of the chosen display from this connection", () => {
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+      fireEvent.keyDown(screen.getByRole("application", { name: "Remote screen" }), { key: "a", code: "KeyA" })
+      expect(input).toHaveBeenCalledWith([{ type: "key", code: "KeyA", action: "down" }])
+    })
+
+    it("brings the banner and its Stop into full screen", () => {
+      events = { mode: "control", presence: [{ kind: "person", label: "Ana", since: new Date().toISOString(), control: true }], agentActivity: null }
+      const { container } = renderPanel()
+      expect(screen.queryByText("Your screen is being controlled by Ana")).toBeNull()
+      Object.defineProperty(document, "fullscreenElement", { value: container.firstChild, configurable: true })
+      act(() => { document.dispatchEvent(new Event("fullscreenchange")) })
+      expect(screen.getByText("Your screen is being controlled by Ana")).toBeInTheDocument()
+      Object.defineProperty(document, "fullscreenElement", { value: null, configurable: true })
     })
 
     it("closes from its toolbar", () => {

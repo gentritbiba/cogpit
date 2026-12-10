@@ -120,6 +120,27 @@ describe("useScreenSocket", () => {
     ])
   })
 
+  it("never acknowledges or shows a frame from a connection that has since dropped", async () => {
+    vi.useFakeTimers()
+    let resolve: (bitmap: ImageBitmap) => void = () => {}
+    vi.stubGlobal("createImageBitmap", vi.fn(() => new Promise<ImageBitmap>((done) => { resolve = done })))
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => MockWebSocket.latest().open())
+    const first = MockWebSocket.latest()
+    act(() => first.emit(frameBuffer(9)))
+    act(() => first.drop())
+    act(() => { vi.advanceTimersByTime(500) })
+    act(() => MockWebSocket.latest().open())
+    expect(result.current.connection).toBe(2)
+
+    await act(async () => resolve({ close: vi.fn() } as unknown as ImageBitmap))
+
+    expect(MockWebSocket.latest()).not.toBe(first)
+    expect(MockWebSocket.latest().sent).toEqual([])
+    expect(result.current.frame?.connection).toBe(1)
+    vi.useRealTimers()
+  })
+
   it("counts lost connections and frees the frame on the way out", async () => {
     vi.useFakeTimers()
     const { result, unmount } = renderHook(() => useScreenSocket("local"))

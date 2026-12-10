@@ -17,6 +17,7 @@ function frameOf(sourceWidth = 1600, sourceHeight = 1200): ScreenFrame {
   return {
     bitmap: { close: vi.fn() } as unknown as ImageBitmap,
     header: { type: "frame", seq: 1, display: "d1", width: 800, height: 600, sourceWidth, sourceHeight },
+    connection: 1,
   }
 }
 
@@ -28,6 +29,7 @@ function setup(props: Partial<Parameters<typeof ScreenViewport>[0]> = {}) {
     <ScreenViewport
       frame={props.frame === undefined ? frameOf() : props.frame}
       control={props.control ?? true}
+      paused={props.paused}
       scale={props.scale ?? "fit"}
       input={props.input ?? input}
       onSizeChange={props.onSizeChange ?? vi.fn()}
@@ -161,6 +163,45 @@ describe("ScreenViewport", () => {
     ])
   })
 
+  it("lets go of a held button when the gesture is cancelled or capture is lost", () => {
+    const { input } = setup()
+    fireEvent.pointerDown(canvas(), { clientX: 450, clientY: 320, button: 2, pointerId: 1 })
+    input.mockClear()
+    fireEvent.pointerCancel(canvas(), { pointerId: 1, button: -1 })
+    expect(sent(input)).toEqual([{ type: "button", button: "right", action: "up" }])
+
+    fireEvent.pointerDown(canvas(), { clientX: 450, clientY: 320, button: 0, pointerId: 2 })
+    input.mockClear()
+    fireEvent(canvas(), new Event("lostpointercapture", { bubbles: true }))
+    expect(sent(input)).toEqual([{ type: "button", button: "left", action: "up" }])
+  })
+
+  it("leaves this machine's paste shortcut to the browser and lets go of its modifier over there", () => {
+    const { input } = setup()
+    fireEvent.keyDown(canvas(), { key: "Control", code: "ControlLeft", ctrlKey: true })
+    input.mockClear()
+    const paste = fireEvent.keyDown(canvas(), { key: "v", code: "KeyV", ctrlKey: true })
+    expect(paste).toBe(true)
+    expect(sent(input)).toEqual([{ type: "key", code: "ControlLeft", action: "up" }])
+    fireEvent.keyUp(canvas(), { key: "Control", code: "ControlLeft" })
+    expect(sent(input)).toHaveLength(1)
+  })
+
+  it("holds input back while paused and lets go of what was held", () => {
+    const { input, rerender } = setup()
+    fireEvent.keyDown(canvas(), { key: "Shift", code: "ShiftLeft" })
+    input.mockClear()
+    rerender(<ScreenViewport frame={frameOf()} control paused scale="fit" input={input} onSizeChange={vi.fn()} />)
+    expect(sent(input)).toEqual([{ type: "key", code: "ShiftLeft", action: "up" }])
+    input.mockClear()
+
+    fireEvent.pointerDown(canvas(), { clientX: 450, clientY: 320, button: 0, pointerId: 1 })
+    fireEvent.pointerMove(canvas(), { clientX: 250, clientY: 170 })
+    fireEvent.keyDown(canvas(), { key: "a", code: "KeyA" })
+    fireEvent.wheel(canvas(), { clientX: 450, clientY: 320, deltaY: 300, deltaMode: 0 })
+    expect(input).not.toHaveBeenCalled()
+  })
+
   it("adds wheel travel up into whole notches", () => {
     const { input } = setup()
     fireEvent.wheel(canvas(), { clientX: 450, clientY: 320, deltaY: 60, deltaMode: 0 })
@@ -200,5 +241,46 @@ describe("ScreenViewport", () => {
     fireEvent.pointerMove(canvas(), { clientX: 250, clientY: 170 })
     expect(sent(input)).toEqual([{ type: "move", x: 0.25, y: 0.25 }])
     Object.defineProperty(window, "devicePixelRatio", { value: original, configurable: true })
+  })
+})
+
+describe("ScreenViewport agent ping", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ left: 0, top: 0, width: 800, height: 800, right: 800, bottom: 800, x: 0, y: 0, toJSON: () => ({}) })
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function renderWith(ping: { stamp: string; x: number; y: number } | null) {
+    return render(
+      <ScreenViewport frame={frameOf()} control={false} scale="fit" input={vi.fn()} onSizeChange={vi.fn()} ping={ping} />,
+    )
+  }
+
+  it("rings the spot on the letterboxed picture, then fades, and rings again for the next input", () => {
+    const { rerender } = renderWith({ stamp: "s1:1", x: 0.5, y: 0.25 })
+    // 1600×1200 in 800×800: scale 0.5, 100px bands above and below.
+    const ping = screen.getByTestId("screen-ping")
+    expect(ping.style.left).toBe("400px")
+    expect(ping.style.top).toBe("250px")
+
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(screen.queryByTestId("screen-ping")).toBeNull()
+
+    rerender(<ScreenViewport frame={frameOf()} control={false} scale="fit" input={vi.fn()} onSizeChange={vi.fn()} ping={{ stamp: "s1:2", x: 0, y: 1 }} />)
+    expect(screen.getByTestId("screen-ping").style.top).toBe("700px")
+  })
+
+  it("shows nothing without a place", () => {
+    renderWith(null)
+    expect(screen.queryByTestId("screen-ping")).toBeNull()
   })
 })

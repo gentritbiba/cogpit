@@ -2,7 +2,9 @@
  * Turns streamed JPEGs into bitmaps in arrival order. Decodes run in parallel
  * and can resolve out of order, so a frame older than the one already shown
  * is freed instead of shown, and so is anything that resolves after `close()`.
- * A frame handed to `show` belongs to whoever paints it.
+ * A shown frame belongs to whoever paints it until a newer one replaces it;
+ * the sink then frees it a little later, by when its paint has long run, which
+ * covers a frame React replaced before ever committing it.
  */
 
 export interface FrameSink<Frame extends { bitmap: ImageBitmap }> {
@@ -11,12 +13,15 @@ export interface FrameSink<Frame extends { bitmap: ImageBitmap }> {
   close: () => void
 }
 
+const RETIRE_AFTER_MS = 1_000
+
 export function createFrameSink<Frame extends { bitmap: ImageBitmap }>(
   show: (frame: Frame) => void,
 ): FrameSink<Frame> {
   let alive = true
   let issued = 0
   let applied = 0
+  let current: Frame | null = null
 
   return {
     push(jpeg, build, settled) {
@@ -28,7 +33,10 @@ export function createFrameSink<Frame extends { bitmap: ImageBitmap }>(
             bitmap.close()
           } else {
             applied = sequence
-            show(build(bitmap))
+            const previous = current
+            current = build(bitmap)
+            show(current)
+            if (previous) setTimeout(() => releaseFrame(previous), RETIRE_AFTER_MS)
           }
           settled?.()
         },

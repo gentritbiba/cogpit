@@ -75,6 +75,26 @@ export function isReleaseShortcut(event: { key: string; shiftKey: boolean; ctrlK
   return event.key === "Escape" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
 }
 
+interface ModifierKeys {
+  code: string
+  shiftKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  metaKey: boolean
+}
+
+/**
+ * This machine's own paste shortcut (Cmd+V on a Mac, Ctrl+V elsewhere). It is
+ * left to the browser, whose paste event then types the text on the screen.
+ */
+export function isLocalPasteShortcut(event: ModifierKeys, mac: boolean): boolean {
+  return event.code === "KeyV" && !event.altKey && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
+}
+
+export function isMacPlatform(platform = typeof navigator === "undefined" ? "" : navigator.platform): boolean {
+  return /Mac|iPhone|iPad/.test(platform)
+}
+
 /** Key combinations this machine's browser or OS keeps for itself, sent from a menu instead. */
 export interface SpecialKeys {
   label: string

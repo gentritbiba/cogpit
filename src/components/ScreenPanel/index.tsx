@@ -12,6 +12,7 @@ import { copyToClipboard } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import { AgentCaption, type AgentCaptionContent } from "@/components/BrowserPanel/AgentCaption"
 import { ProblemStrip } from "@/components/BrowserPanel/ProblemStrip"
+import { ScreenShareBanner } from "@/components/ScreenShareBanner"
 import type { ScreenAgentActivity, ScreenDisplay, ScreenMode, ScreenPermissionKind } from "../../../shared/screen/types"
 import {
   permissionMissing,
@@ -50,9 +51,18 @@ function pickDisplay(displays: ScreenDisplay[], wanted: string | null): ScreenDi
     ?? null
 }
 
+function freshActivity(activity: ScreenAgentActivity | null): ScreenAgentActivity | null {
+  return activity && Date.now() - Date.parse(activity.at) <= CAPTION_FRESH_MS ? activity : null
+}
+
 function agentCaption(activity: ScreenAgentActivity | null): AgentCaptionContent | null {
-  if (!activity || Date.now() - Date.parse(activity.at) > CAPTION_FRESH_MS) return null
-  return { stamp: `${activity.sessionId}:${activity.at}`, text: activity.summary }
+  return activity && { stamp: `${activity.sessionId}:${activity.at}`, text: activity.summary }
+}
+
+/** Only an input with a place, on the display on show. */
+function agentPing(activity: ScreenAgentActivity | null, displayId: string | undefined) {
+  if (!activity?.point || (activity.display !== undefined && activity.display !== displayId)) return null
+  return { stamp: `${activity.sessionId}:${activity.at}`, x: activity.point.x, y: activity.point.y }
 }
 
 export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
@@ -132,11 +142,16 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     refresh()
   }, [reconnect, refresh])
 
-  const caption = useMemo(() => agentCaption(host?.agentActivity ?? null), [host?.agentActivity])
+  const activity = useMemo(() => freshActivity(host?.agentActivity ?? null), [host?.agentActivity])
+  const caption = useMemo(() => agentCaption(activity), [activity])
+  const ping = useMemo(() => agentPing(activity, displayId), [activity, displayId])
   const failure = socket.error?.message ?? null
   const problem = failure !== null && failure !== dismissed ? failure : null
   const lost = streaming && socket.status === "disconnected" && socket.failures >= GIVE_UP_AFTER
   const reconnecting = streaming && !lost && socket.frame !== null && socket.status !== "connected"
+  // Input is aimed at the picture, so it waits for one from this connection of the display chosen.
+  const aimed = connected && socket.frame !== null && socket.frame.connection === socket.connection
+    && socket.frame.header.display === displayId
 
   function body() {
     switch (state.kind) {
@@ -165,9 +180,11 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         className="flex-1"
         frame={socket.frame}
         control={control}
+        paused={!aimed}
         scale={scale}
         input={input}
         onSizeChange={handleSize}
+        ping={ping}
       >
         {!socket.frame && <div className="absolute inset-0 flex"><ScreenLoading label="Connecting to the screen…" /></div>}
         {reconnecting && (
@@ -211,6 +228,8 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         />
       )}
       {live && problem && <ProblemStrip message={problem} onDismiss={() => setDismissed(failure)} />}
+      {/* Full screen covers the window's own banner, and with it Stop. */}
+      {fullscreen && <ScreenShareBanner />}
       <div className="relative flex min-h-0 flex-1 flex-col">{body()}</div>
     </div>
   )

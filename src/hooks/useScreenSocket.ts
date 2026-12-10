@@ -26,6 +26,8 @@ export type ScreenSocketStatus = "idle" | "connecting" | "connected" | "disconne
 export interface ScreenFrame {
   bitmap: ImageBitmap
   header: ScreenFrameHeader
+  /** The connection it came in on; see `UseScreenSocket.connection`. */
+  connection: number
 }
 
 export interface ScreenSocketError {
@@ -35,6 +37,8 @@ export interface ScreenSocketError {
 
 export interface UseScreenSocket {
   status: ScreenSocketStatus
+  /** Counts connections opened; a frame from an earlier one shows a picture input must not be aimed at. */
+  connection: number
   /** Connections lost in a row since the last one opened. */
   failures: number
   hello: ScreenCoreStatus | null
@@ -62,6 +66,7 @@ function parseServerMessage(raw: string): ScreenServerMessage | null {
 export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const [status, setStatus] = useState<ScreenSocketStatus>("idle")
   const [failures, setFailures] = useState(0)
+  const [connection, setConnection] = useState(0)
   const [hello, setHello] = useState<ScreenCoreStatus | null>(null)
   const [displays, setDisplays] = useState<ScreenDisplay[]>(NO_DISPLAYS)
   const [hostState, setHostState] = useState<ScreenHostState | null>(null)
@@ -81,13 +86,14 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
       return
     }
 
+    let opened = 0
     let shown: ScreenFrame | null = null
     const sink = createFrameSink<ScreenFrame>((next) => {
       shown = next
       setFrame(next)
     })
 
-    function receiveFrame(buffer: ArrayBuffer): void {
+    function receiveFrame(buffer: ArrayBuffer, reply: (data: string) => boolean): void {
       let decoded: ReturnType<typeof decodeScreenFrame>
       try {
         decoded = decodeScreenFrame(new Uint8Array(buffer))
@@ -95,8 +101,9 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
         return
       }
       const { header } = decoded
-      sink.push(decoded.jpeg, (bitmap) => ({ bitmap, header }), () => {
-        socketRef.current?.send(JSON.stringify({ type: "ack", seq: header.seq } satisfies ScreenClientMessage))
+      const from = opened
+      sink.push(decoded.jpeg, (bitmap) => ({ bitmap, header, connection: from }), () => {
+        reply(JSON.stringify({ type: "ack", seq: header.seq } satisfies ScreenClientMessage))
       })
     }
 
@@ -123,6 +130,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
 
     const socket = openReconnectingSocket(screenSocketUrl(deviceId), {
       onStatus: (next, lost) => {
+        if (next === "connected") setConnection(++opened)
         setStatus(next)
         setFailures(lost)
       },
@@ -147,5 +155,5 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   }, [])
   const retry = useCallback(() => socketRef.current?.retry(), [])
 
-  return { status, failures, hello, displays, hostState, frame, error, send, input, retry }
+  return { status, connection, failures, hello, displays, hostState, frame, error, send, input, retry }
 }

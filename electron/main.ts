@@ -212,7 +212,8 @@ async function startApp(): Promise<void> {
   createWindow()
   // macOS: re-create window when dock icon clicked
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    // The screen sharing indicator is a window too, but not one to come back to.
+    if (!mainWindow) createWindow()
   })
 
   // GUI apps don't inherit the user's shell PATH, and the server worker needs

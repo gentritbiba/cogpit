@@ -10,7 +10,8 @@ export interface ReconnectingSocketHandlers {
   /** `failures` counts the connections lost or refused in a row since the last open. */
   onStatus: (status: ReconnectingSocketStatus, failures: number) => void
   onText: (raw: string) => void
-  onBinary: (data: ArrayBuffer) => void
+  /** `reply` answers on the connection the message came in on, and on no later one. */
+  onBinary: (data: ArrayBuffer, reply: (data: string) => boolean) => void
 }
 
 export interface ReconnectingSocket {
@@ -48,10 +49,16 @@ export function openReconnectingSocket(url: string, handlers: ReconnectingSocket
       handlers.onStatus("connected", 0)
     }
 
+    const reply = (data: string): boolean => {
+      if (!alive || ws !== socket || socket.readyState !== WebSocket.OPEN) return false
+      socket.send(data)
+      return true
+    }
+
     socket.onmessage = (event: MessageEvent) => {
       if (!alive) return
       if (typeof event.data === "string") handlers.onText(event.data)
-      else if (event.data instanceof ArrayBuffer) handlers.onBinary(event.data)
+      else if (event.data instanceof ArrayBuffer) handlers.onBinary(event.data, reply)
     }
 
     socket.onclose = () => {

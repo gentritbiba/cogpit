@@ -30,7 +30,7 @@ describe("openReconnectingSocket", () => {
     const buffer = new ArrayBuffer(2)
     latest().onmessage?.({ data: buffer } as MessageEvent)
     expect(h.onText).toHaveBeenCalledWith("{}")
-    expect(h.onBinary).toHaveBeenCalledWith(buffer)
+    expect(h.onBinary).toHaveBeenCalledWith(buffer, expect.any(Function))
     expect(h.onStatus.mock.calls).toEqual([["connecting", 0], ["connected", 0]])
   })
 
@@ -49,6 +49,22 @@ describe("openReconnectingSocket", () => {
     expect(h.onStatus).toHaveBeenLastCalledWith("connecting", 2)
     latest().open()
     expect(h.onStatus).toHaveBeenLastCalledWith("connected", 0)
+  })
+
+  it("answers a message only on the connection it came in on", () => {
+    const h = handlers()
+    openReconnectingSocket("ws://host/x", h)
+    latest().open()
+    const first = latest()
+    first.onmessage?.({ data: new ArrayBuffer(1) } as MessageEvent)
+    const reply = h.onBinary.mock.calls[0][1] as (data: string) => boolean
+    expect(reply("ack")).toBe(true)
+    first.drop()
+    vi.advanceTimersByTime(500)
+    latest().open()
+    expect(reply("late ack")).toBe(false)
+    expect(first.sent).toEqual(["ack"])
+    expect(latest().sent).toEqual([])
   })
 
   it("retries at once when asked", () => {
