@@ -37,14 +37,16 @@ pub fn open(context: &BackendContext) -> Opened {
     Ok(Arc::new(MacBackend {
         sck,
         permissions: Permissions::new(state_dir),
-        injector: Mutex::new(Injector::new()),
+        injector: Mutex::new(None),
     }))
 }
 
 struct MacBackend {
     sck: ScreenCaptureKit,
     permissions: Permissions,
-    injector: Mutex<Injector>,
+    /// Made on the first input: creating its HID event source makes TCC
+    /// check Input Monitoring and event posting, which status alone must not.
+    injector: Mutex<Option<Injector>>,
 }
 
 impl Backend for MacBackend {
@@ -92,7 +94,9 @@ impl Backend for MacBackend {
             .injector
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        injector.inject(&target, event)
+        injector
+            .get_or_insert_with(Injector::new)
+            .inject(&target, event)
     }
 
     fn request_permission(&self, kind: PermissionKind) -> Result<BackendStatus, ScreenError> {

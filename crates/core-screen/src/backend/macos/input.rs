@@ -23,6 +23,9 @@ const TEXT_CHUNK: usize = 20;
 
 pub(super) struct Injector {
     source: Option<CFRetained<CGEventSource>>,
+    /// Where the last injected move went. Presses go there: the system may
+    /// not have moved the cursor yet when the next event is posted.
+    position: Option<CGPoint>,
     buttons: BTreeSet<Button>,
     modifiers: BTreeSet<Key>,
     clicks: Clicks,
@@ -44,6 +47,7 @@ impl Injector {
         CGEventSource::set_local_events_suppression_interval(source.as_deref(), 0.0);
         Self {
             source,
+            position: None,
             buttons: BTreeSet::new(),
             modifiers: BTreeSet::new(),
             clicks: Clicks::default(),
@@ -54,6 +58,7 @@ impl Injector {
         match *event {
             InputEvent::Move { x, y } => {
                 let point = point_for(target, x, y);
+                self.position = Some(point);
                 let (kind, button) = match self.buttons.first() {
                     Some(&held) => {
                         let mouse = Mouse::of(held);
@@ -64,7 +69,7 @@ impl Injector {
                 self.mouse(kind, point, button, None)
             }
             InputEvent::Button { button, action } => {
-                let point = cursor_location();
+                let point = self.position.unwrap_or_else(cursor_location);
                 let mouse = Mouse::of(button);
                 let (kind, count) = match action {
                     Action::Down => {
