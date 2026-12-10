@@ -359,8 +359,11 @@ impl OutputCapture {
             && !self.client.captured.load(Ordering::SeqCst)
             && let Some(instance) = &self.client.hyprland
         {
-            self.asked_permission = true;
-            if hyprland::enforces_permissions(instance, left) == Some(true) {
+            // Without an answer (the IPC is busy with another question or
+            // slow), ask again on the next call.
+            let enforced = hyprland::enforces_permissions(instance, left);
+            self.asked_permission = enforced.is_some();
+            if enforced == Some(true) {
                 return Err(ScreenError::Permission(hyprland::waiting_reason()));
             }
         }

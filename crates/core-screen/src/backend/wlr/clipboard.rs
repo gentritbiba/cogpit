@@ -168,8 +168,17 @@ impl DataControl {
         // no transfer, so busy paste writers never turn it empty. The
         // roundtrip lets a `cancelled` already sent arrive first.
         client.roundtrip(READ_TIMEOUT)?;
-        if let Some((_, text)) = &client.shared.lock().clipboard.source {
-            return Ok(Some(text.to_string()));
+        {
+            let state = client.shared.lock();
+            if let Some(lost) = &state.lost {
+                return Err(lost_error(lost));
+            }
+            if state.clipboard.finished {
+                return Err(finished());
+            }
+            if let Some((_, text)) = &state.clipboard.source {
+                return Ok(Some(text.to_string()));
+            }
         }
         for _ in 0..READ_ATTEMPTS {
             let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC).map_err(|error| {
