@@ -16,6 +16,10 @@ pub enum ScreenError {
     Permission(String),
     /// No display with this id.
     DisplayNotFound(String),
+    /// The person at that computer ended the capture with the system's own
+    /// control (the macOS menu-bar indicator, a desktop's stop sharing). Never
+    /// retried: it withdraws consent.
+    Stopped(String),
     /// The secure desktop (UAC, lock screen) or a lock screen is showing.
     Locked(String),
     /// This backend cannot do that at all.
@@ -29,6 +33,7 @@ impl ScreenError {
             Self::Unavailable(_) | Self::Other(_) => "SCREEN_UNAVAILABLE",
             Self::Permission(_) => "SCREEN_PERMISSION",
             Self::DisplayNotFound(_) => "SCREEN_DISPLAY_NOT_FOUND",
+            Self::Stopped(_) => "SCREEN_STOPPED",
             Self::Locked(_) => "SCREEN_LOCKED",
             Self::Unsupported => "SCREEN_UNSUPPORTED",
         }
@@ -39,7 +44,7 @@ impl ScreenError {
             Self::Unavailable(_) | Self::Other(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Permission(_) => StatusCode::FORBIDDEN,
             Self::DisplayNotFound(_) => StatusCode::NOT_FOUND,
-            Self::Locked(_) => StatusCode::CONFLICT,
+            Self::Stopped(_) | Self::Locked(_) => StatusCode::CONFLICT,
             Self::Unsupported => StatusCode::NOT_IMPLEMENTED,
         }
     }
@@ -50,6 +55,7 @@ impl fmt::Display for ScreenError {
         match self {
             Self::Unavailable(reason)
             | Self::Permission(reason)
+            | Self::Stopped(reason)
             | Self::Locked(reason)
             | Self::Other(reason) => f.write_str(reason),
             Self::DisplayNotFound(id) => write!(f, "There is no display \"{id}\""),
@@ -123,6 +129,7 @@ mod tests {
                 "SCREEN_DISPLAY_NOT_FOUND",
                 404,
             ),
+            (ScreenError::Stopped("x".into()), "SCREEN_STOPPED", 409),
             (ScreenError::Locked("x".into()), "SCREEN_LOCKED", 409),
             (ScreenError::Unsupported, "SCREEN_UNSUPPORTED", 501),
         ];

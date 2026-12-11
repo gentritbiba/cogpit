@@ -424,7 +424,7 @@ describe("app-server upgrade lifecycle", () => {
     openServers.delete(httpServer)
   })
 
-  it("rejects a forwarded PTY upgrade without a session token", async () => {
+  it.each(["/__pty", "/__screen"])("rejects a forwarded %s upgrade without a session token", async (path) => {
     const { httpServer, dispose } = await createStandaloneAppServer(staticDir, userDataDir)
     const baseUrl = new URL(await listen(httpServer))
 
@@ -433,11 +433,11 @@ describe("app-server upgrade lifecycle", () => {
       let received = ""
       const timeout = setTimeout(() => {
         socket.destroy()
-        reject(new Error("Rejected PTY upgrade socket remained open"))
+        reject(new Error(`Rejected ${path} upgrade socket remained open`))
       }, 1_000)
       socket.setEncoding("utf8")
       socket.on("connect", () => socket.write(
-        "GET /__pty HTTP/1.1\r\n"
+        `GET ${path} HTTP/1.1\r\n`
         + `Host: localhost:${baseUrl.port}\r\n`
         + "X-Forwarded-For: 203.0.113.8\r\n"
         + "Connection: Upgrade\r\n"

@@ -276,3 +276,29 @@ The Cogpit-owned conversation, command, question and task store is described in
 session MCP tools use the same dispatcher and SessionHost authorization. Native
 transcripts stay in the agent stores; account instances qualify their identities
 and execute their runtimes in separate workers.
+
+## Screen control
+
+A person or an agent can see a computer's screen and drive its mouse and keyboard
+(design in `docs/screen.md`). The layers, top to bottom:
+
+- **Renderer**: the Screen panel speaks `/__screen` (a device pane `/hub/<id>/__screen`)
+  and `/api/screen/*`; the banner on the shared machine reads the local
+  `GET /api/screen/events`.
+- **Agents**: `cogpit-session screen …` (`server/sessionCli/screen.ts`) calls
+  `server/screen/` directly, or with `--device` the device's own `/api/screen/*`
+  through `server/hub/deviceRequest.ts`, naming the session in `SCREEN_ACTOR_HEADER`.
+- **TS server** (`server/screen/`, `server/routes/screen.ts`): the sharing mode
+  (`off | view | control`) in its own owner-only `<dataDir>/screen.json`, changed only by a
+  direct request (never through a hub, which marks what it forwards with
+  `HUB_FORWARDED_HEADER`); access (`mayActHostWide`); mode enforcement, which the core does
+  not know; presence and agent activity, pushed as `ScreenHostState` on the SSE stream, on
+  every `/__screen` socket and to the Electron main process (`ScreenStateMessage`, answered
+  with `ScreenStopMessage`). A core answer or stream error `SCREEN_STOPPED` (the person
+  ended the capture from the OS) is handled like Stop. The stream is `relayToCore`; the
+  HTTP routes read the core's answers whole, except `permissions`, which is forwarded.
+- **cogpit-core** (`crates/core-screen`, `/v1/screen`): capture, scaling, JPEG, input and
+  backends per platform; coordinates are normalized to a display.
+
+`shared/screen/types.ts` is the contract between all of them. `/api/hello` advertises
+`screenApi: 1`.

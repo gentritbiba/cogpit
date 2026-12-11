@@ -46,6 +46,10 @@ export interface ScreenAgentActivity {
   sessionId: string
   summary: string
   at: string
+  /** Where the input landed, for the panel's pointer ping: set for move, click, drag (its end) and scroll. */
+  display?: string
+  /** Normalized to `display`. */
+  point?: ScreenPoint
 }
 
 /** What the core reports about the machine's screen (`GET /v1/screen/status`, the stream's hello). */
@@ -112,7 +116,11 @@ export type ScreenServerMessage =
   | { type: "error"; code: ScreenErrorCode; message: string }
   | { type: "state"; state: ScreenHostState }
 
-/** One event on `GET /api/screen/events` (server-sent events), sent on connect and on every change. */
+/**
+ * One event on `GET /api/screen/events`: an unnamed server-sent event (`data:` only,
+ * so `EventSource` delivers it as `message`), sent on connect and on every change.
+ * Heartbeats are SSE comments.
+ */
 export interface ScreenStateEvent {
   type: "state"
   state: ScreenHostState
@@ -162,5 +170,12 @@ export type ScreenErrorCode =
   | "SCREEN_PERMISSION"
   | "SCREEN_DISPLAY_NOT_FOUND"
   | "SCREEN_LOCKED"
+  /**
+   * The person at that computer stopped the capture with the system's own control
+   * (the macOS menu-bar indicator, a desktop's "stop sharing"). The server treats it
+   * like Stop: sharing turns off and every viewer is disconnected.
+   */
+  | "SCREEN_STOPPED"
   | "SCREEN_UNSUPPORTED"
+  | "FORBIDDEN"
   | "INVALID_REQUEST"

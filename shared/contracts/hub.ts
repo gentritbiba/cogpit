@@ -24,3 +24,10 @@ export interface DeviceRefusal {
  * changed since, answering `DEVICE_CHANGED`.
  */
 export const EXPECTED_DEVICE_REVISION_HEADER = "x-cogpit-device-revision"
+
+/**
+ * Set by a hub on every request and upgrade it sends to a device, so the device
+ * can keep what only a person at it or signed in to it directly may change
+ * (screen sharing) from being changed through a hub.
+ */
+export const HUB_FORWARDED_HEADER = "x-cogpit-hub-forwarded"

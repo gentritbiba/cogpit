@@ -1,0 +1,304 @@
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
+
+import { HUB_FORWARDED_HEADER } from "../../shared/contracts/hub"
+import {
+  SCREEN_ACTOR_HEADER,
+  type ScreenCoreStatus,
+  type ScreenDisplay,
+  type ScreenErrorCode,
+  type ScreenInputEvent,
+  type ScreenMode,
+  type ScreenPoint,
+  type ScreenStatus,
+} from "../../shared/screen/types"
+import { hasSameOrigin } from "../security"
+import { screenCoreRequest, type CoreAnswer } from "./core"
+import { retryUnsavedRevocation, screenMode, sharingGeneration } from "./settings"
+import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
+
+/** A refusal or failure with the status and code the routes answer and the CLI explains. */
+export class ScreenRefusal extends Error {
+  constructor(readonly status: number, readonly code: ScreenErrorCode | string, message: string) {
+    super(message)
+    this.name = "ScreenRefusal"
+  }
+}
+
+export const SCREEN_DISABLED_MESSAGE = "Screen sharing is off on this computer. A person at it can turn it on in Settings → Screen sharing."
+export const SCREEN_VIEW_ONLY_MESSAGE = "Screen sharing on this computer is view only. A person at it can allow control in Settings → Screen sharing."
+
+/** Refuse unless the mode allows `needed`: `view` covers screenshots and the stream, `control` input and the clipboard. */
+export function requireScreenMode(needed: Exclude<ScreenMode, "off">): void {
+  const mode = screenMode()
+  if (mode === "off") throw new ScreenRefusal(403, "SCREEN_DISABLED", SCREEN_DISABLED_MESSAGE)
+  if (needed === "control" && mode !== "control") throw new ScreenRefusal(403, "SCREEN_VIEW_ONLY", SCREEN_VIEW_ONLY_MESSAGE)
+}
+
+/**
+ * Whether the request comes from a person at this computer or signed in to it
+ * directly: a same-origin browser request, which a hub never forwards (it
+ * strips the Origin, and marks what it sends), with no machine client's bearer
+ * token, which is what a hub signs in with.
+ */
+export function isDirectScreenRequest(req: IncomingMessage): boolean {
+  if (req.headers[HUB_FORWARDED_HEADER] !== undefined) return false
+  if (req.headers.authorization?.startsWith("Bearer ")) return false
+  return hasSameOrigin(req)
+}
+
+const MAX_ACTOR_FIELD = 200
+
+/** The label-only actor a hub names; never used to decide access. */
+export function screenActorFrom(req: IncomingMessage): ScreenActor {
+  const raw = req.headers[SCREEN_ACTOR_HEADER]
+  if (typeof raw !== "string" || raw.length > 1024) return {}
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const field = (value: unknown) => (typeof value === "string" && value && value.length <= MAX_ACTOR_FIELD ? value : undefined)
+    const sessionId = field(parsed?.sessionId)
+    const device = field(parsed?.device)
+    return { ...(sessionId ? { sessionId } : {}), ...(device ? { device } : {}) }
+  } catch {
+    return {}
+  }
+}
+
+// ── Core answers ────────────────────────────────────────────────────────────
+
+let lastDisplays: ScreenDisplay[] = []
+
+function coreError(answer: CoreAnswer): ScreenRefusal {
+  let parsed: { error?: unknown; code?: unknown } = {}
+  try {
+    parsed = JSON.parse(answer.body.toString("utf-8")) as typeof parsed
+  } catch {
+    // Not JSON; answered below by status.
+  }
+  if (answer.status === 404 && typeof parsed.code !== "string") {
+    return new ScreenRefusal(501, "SCREEN_UNSUPPORTED", "This Cogpit's core has no screen support; update Cogpit")
+  }
+  return new ScreenRefusal(
+    answer.status,
+    typeof parsed.code === "string" ? parsed.code : "SCREEN_UNAVAILABLE",
+    typeof parsed.error === "string" ? parsed.error : `Cogpit core answered ${answer.status}`,
+  )
+}
+
+/** A call to the core, in the sharing session `admitted` (the one current when the call began). */
+async function core(method: string, path: string, body?: unknown, admitted = sharingGeneration()): Promise<CoreAnswer> {
+  let answer: CoreAnswer
+  try {
+    answer = await screenCoreRequest(method, path, body)
+  } catch (error) {
+    throw new ScreenRefusal(503, "SCREEN_UNAVAILABLE", `Cogpit core is not running: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (answer.status >= 400) {
+    const refusal = coreError(answer)
+    if (refusal.code === "SCREEN_STOPPED") {
+      await screenStoppedBySystem(admitted).catch((error: unknown) => console.error("[screen] Could not save that sharing is off:", error))
+    }
+    throw refusal
+  }
+  return answer
+}
+
+function unavailableStatus(reason: string): ScreenCoreStatus {
+  return {
+    platform: process.platform,
+    backend: null,
+    available: false,
+    reason,
+    displays: [],
+    permissions: { capture: "unsupported", input: "unsupported" },
+    clipboard: false,
+  }
+}
+
+/** Remember what a core status says, for telemetry and for where agent input lands. */
+export function noteCoreStatus(status: ScreenCoreStatus): void {
+  noteScreenBackend(status.backend)
+  if (Array.isArray(status.displays)) lastDisplays = status.displays
+}
+
+export async function screenCoreStatus(): Promise<ScreenCoreStatus> {
+  try {
+    const status = JSON.parse((await core("GET", "/status")).body.toString("utf-8")) as ScreenCoreStatus
+    noteCoreStatus(status)
+    return status
+  } catch (error) {
+    if (error instanceof ScreenRefusal) return unavailableStatus(error.message)
+    return unavailableStatus("Cogpit core sent a status it could not read")
+  }
+}
+
+/** `GET /api/screen/status`: the core's view plus the mode, presence and agent activity. */
+export async function screenStatus(): Promise<ScreenStatus> {
+  return { ...(await screenCoreStatus()), ...screenHostState() }
+}
+
+// ── Input ───────────────────────────────────────────────────────────────────
+
+const MAX_EVENTS = 200
+const MAX_TEXT = 10_000
+const EVENT_TYPES = new Set(["move", "button", "scroll", "key", "text", "click", "drag", "press"])
+
+export interface ScreenInputRequest {
+  display?: string
+  events: ScreenInputEvent[]
+}
+
+/** The shape checks the server owns; the core validates every field again. */
+export function parseScreenInput(body: unknown): ScreenInputRequest {
+  const value = body as { display?: unknown; events?: unknown } | null
+  const events = value?.events
+  if (!Array.isArray(events) || events.length === 0 || events.length > MAX_EVENTS) {
+    throw new ScreenRefusal(400, "INVALID_REQUEST", `events must be a list of 1 to ${MAX_EVENTS} input events`)
+  }
+  for (const event of events) {
+    const type = (event as { type?: unknown } | null)?.type
+    if (typeof type !== "string" || !EVENT_TYPES.has(type)) throw new ScreenRefusal(400, "INVALID_REQUEST", "Unknown input event type")
+    const text = (event as { text?: unknown }).text
+    if (type === "text" && (typeof text !== "string" || text.length > MAX_TEXT)) {
+      throw new ScreenRefusal(400, "INVALID_REQUEST", `text must be a string of at most ${MAX_TEXT} characters`)
+    }
+  }
+  if (value?.display !== undefined && typeof value.display !== "string") throw new ScreenRefusal(400, "INVALID_REQUEST", "display must be a string")
+  return { ...(typeof value?.display === "string" ? { display: value.display } : {}), events: events as ScreenInputEvent[] }
+}
+
+function describe(event: ScreenInputEvent): { summary: string; point?: ScreenPoint } {
+  switch (event.type) {
+    case "move":
+      return { summary: "Moved the pointer", point: { x: event.x, y: event.y } }
+    case "click": {
+      const button = event.button && event.button !== "left" ? ` with the ${event.button} button` : ""
+      return { summary: `${event.count === 2 ? "Double-clicked" : "Clicked"}${button}`, point: { x: event.x, y: event.y } }
+    }
+    case "drag":
+      return { summary: "Dragged", point: { x: event.to.x, y: event.to.y } }
+    case "scroll":
+      return { summary: "Scrolled" }
+    case "button":
+      return { summary: `${event.action === "down" ? "Pressed" : "Released"} the ${event.button} button` }
+    case "key":
+      return { summary: `${event.action === "down" ? "Pressed" : "Released"} ${event.code}` }
+    case "press":
+      return { summary: `Pressed ${event.keys.join("+")}` }
+    case "text":
+      return { summary: `Typed ${[...event.text].length} characters` }
+  }
+}
+
+/**
+ * What an agent's input did, for the panel's caption: the last event that says
+ * something, and where the last pointer event landed. A scroll lands where the
+ * pointer moved before it.
+ */
+export function summarizeInput(input: ScreenInputRequest): AgentInput {
+  let summary: string | undefined
+  let point: ScreenPoint | undefined
+  for (const event of input.events) {
+    const described = describe(event)
+    if (event.type === "move") summary ??= described.summary
+    else summary = described.summary
+    if (described.point) point = described.point
+  }
+  const display = input.display ?? lastDisplays.find((candidate) => candidate.primary)?.id
+  return { summary: summary ?? "Sent input", ...(point ? { point, ...(display ? { display } : {}) } : {}) }
+}
+
+/** Send input to the screen; an agent's counts as its presence and activity. */
+export async function sendScreenInput(input: ScreenInputRequest, actor: ScreenActor = {}): Promise<void> {
+  requireScreenMode("control")
+  const admitted = sharingGeneration()
+  await core("POST", "/input", input, admitted)
+  if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, admitted, summarizeInput(input))
+}
+
+export interface ScreenShot {
+  image: Buffer
+  contentType: string
+  display: string
+  width: number
+  height: number
+  sourceWidth: number
+  sourceHeight: number
+}
+
+export interface ScreenShotOptions {
+  display?: string
+  maxWidth?: number
+  maxHeight?: number
+  format?: "jpeg" | "png"
+  quality?: number
+}
+
+/** A screenshot answer, from the core or a device's `/api/screen/screenshot`, read from its headers. */
+export function screenShotFrom(answer: { headers: IncomingHttpHeaders; body: Buffer }): ScreenShot {
+  const number = (name: string) => {
+    const value = Number(answer.headers[name])
+    return Number.isFinite(value) ? value : 0
+  }
+  return {
+    image: answer.body,
+    contentType: String(answer.headers["content-type"] ?? "image/jpeg"),
+    display: String(answer.headers["x-screen-display"] ?? ""),
+    width: number("x-screen-width"),
+    height: number("x-screen-height"),
+    sourceWidth: number("x-screen-source-width"),
+    sourceHeight: number("x-screen-source-height"),
+  }
+}
+
+/** The query `options` make for a screenshot. */
+export function screenShotQuery(options: ScreenShotOptions): string {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(options)) if (value !== undefined) query.set(key, String(value))
+  return query.size ? `?${query}` : ""
+}
+
+/**
+ * A screenshot from the core for `search` (a query string as sent, which the
+ * core validates), the agent's counting as its presence.
+ */
+export async function takeScreenshot(search: string, actor: ScreenActor = {}): Promise<ScreenShot> {
+  requireScreenMode("view")
+  const admitted = sharingGeneration()
+  const answer = await core("GET", `/screenshot${search}`, undefined, admitted)
+  if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, admitted)
+  return screenShotFrom(answer)
+}
+
+/** The screen's clipboard text; null when it holds none. */
+export async function readScreenClipboard(): Promise<string | null> {
+  requireScreenMode("control")
+  const answer = await core("GET", "/clipboard")
+  const text = (JSON.parse(answer.body.toString("utf-8")) as { text?: unknown }).text
+  return typeof text === "string" ? text : null
+}
+
+export async function writeScreenClipboard(text: string): Promise<void> {
+  requireScreenMode("control")
+  await core("PUT", "/clipboard", { text })
+}
+
+/** Stop: every screen socket closes and sharing turns off until a person turns it on again. */
+export async function stopScreenSharing(): Promise<void> {
+  await setScreenMode("off")
+}
+
+/**
+ * The core says the person at this computer ended the capture with the
+ * system's own control (`SCREEN_STOPPED`): that withdraws consent, as Stop
+ * does, for the sharing session it happened in (`admitted`). A report from an
+ * earlier session, or a second report, changes nothing.
+ */
+export async function screenStoppedBySystem(admitted: number): Promise<void> {
+  if (screenMode() === "off") return retryUnsavedRevocation() ?? undefined
+  if (admitted !== sharingGeneration()) return
+  await stopScreenSharing()
+}
+
+export function __resetScreenServiceForTest(): void {
+  lastDisplays = []
+}

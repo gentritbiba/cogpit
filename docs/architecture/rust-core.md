@@ -77,6 +77,13 @@ asar (`extraResources`), and `build/requireCore.mjs` fails a package that
 lacks it. The macOS updater and `electron:update` refuse a new bundle without
 an executable core (`validateUpdate` in `scripts/lib/localUpdate.ts`).
 
+The repository's `NOTICE` travels with every binary package of the core,
+because the JPEG encoder in `core-screen` carries the Independent JPEG
+Group's attribution term: `resources/NOTICE` in the desktop app (afterPack
+refuses a package without it), `dist/NOTICE` in npm `cogpit` (its package
+contract test checks it), and `/usr/share/licenses/<package>/NOTICE` in both
+AUR packages.
+
 ## The sidecar
 
 `crates/cogpit-core` is the binary; `crates/core-protocol` is the contract both
@@ -234,13 +241,26 @@ to it after deciding access and the sharing mode, which core never sees.
   session (a system service), `backend/session.rs` looks for the user's in
   their runtime directory and `/tmp/.X11-unix`. Selection runs on first use and
   again while nothing is available. `fake` (two synthetic displays that record
-  input) is chosen only by the boot config.
+  input) is chosen only by the boot config; tests read what it recorded at
+  `/fake/events` and end its captures as a person would with `/fake/stop`
+  (`?display=` for one display).
+- **X11** (`backend/x11/`, `x11rb` over the X socket): RandR 1.5 monitors,
+  frames through MIT-SHM `GetImage` (plain `GetImage` without it) woken by
+  DAMAGE, the pointer drawn in from XFixes, input through XTest, text the
+  active layout lacks typed by giving an unused keycode its keysym until the
+  backend closes, and the `CLIPBOARD` selection. A server that leaves a
+  request unanswered for 10 seconds counts as lost rather than blocking. `crates/core-screen/scripts/x11-container-test.sh`
+  runs its tests (`tests/x11.rs`, ignored by default) against Xvfb in a
+  container, once with and once without MIT-SHM and DAMAGE.
 - **Captures** (`src/pipeline/capture.rs`): one thread per display, shared by
   every stream and screenshot watching it, stopped once the last leaves.
   Viewers see only the latest frame; each encodes it at its own size
   (`fast_image_resize`, then `jpeg-encoder`) and sends it only while fewer than
   two frames await its ack, at most `fps` a second. An idle screen sends
-  nothing.
+  nothing. When the person ends a capture from the system's own control
+  (`ScreenError::Stopped`), every capture ends at once and none reopens for
+  the viewers it had: their screenshots answer and their streams close with
+  `SCREEN_STOPPED` (409), and the TS server turns sharing off.
 - **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
   `text`) and composites (`click`, `drag`, `press`) the crate expands, with
   coordinates normalized to the display. Keys are W3C `code` names, mapped per
