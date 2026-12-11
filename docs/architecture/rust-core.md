@@ -260,6 +260,28 @@ to it after deciding access and the sharing mode, which core never sees.
   protocols (GNOME, KDE) makes it step aside for `portal`. On Hyprland it
   reads `ecosystem:enforce_permissions` over its IPC socket to explain a
   refused capture.
+- **portal** (`backend/portal/`, `ashpd` and `zbus` over the session bus) for
+  GNOME and KDE: a RemoteDesktop session with ScreenCast streams for input,
+  and the Screenshot portal for frames, a few a second, cropped to the shared
+  monitor. Display positions come from the ScreenCast streams; `xdg-output`
+  over the compositor's Wayland socket matches each stream to one output to
+  find its crop, and capture is refused when that match cannot be confirmed.
+  The first approval needs a person at the machine. Its restore token in
+  `<dataDir>/screen/` brings the session back on its own after a restart only
+  while the permission store still holds it and the shared monitors are still
+  there; an explicit permission request passes the token to the portal, which
+  may show its dialog. After the desktop's own stop, input answers
+  `SCREEN_STOPPED`, and so does the clipboard where the desktop offers one
+  (`SCREEN_UNSUPPORTED` otherwise); nothing is restored until sharing starts
+  again with a permission request or a capture opening: the one backend that
+  keeps that state, by the lead's decision.
+- **macOS** (`backend/macos/`, the `objc2` crates): one ScreenCaptureKit stream
+  per display, with ScreenCaptureKit opened with `dlopen` so the core still
+  starts on macOS 12.0–12.2, where screen control is unavailable (it needs
+  12.3), plus `CGEvent` input from a HID event source, the pasteboard, and
+  Screen Recording and Accessibility checks. Stopping sharing from the menu
+  bar answers `SCREEN_STOPPED`; with Accessibility granted, input on a locked
+  screen answers `SCREEN_LOCKED`.
 - **Windows** (`backend/windows/`, `windows-sys` only): DXGI desktop
   duplication with the pointer drawn in, GDI `BitBlt` when duplication is
   unavailable, `SendInput` by scan code over the virtual desktop,
