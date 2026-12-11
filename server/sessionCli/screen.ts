@@ -58,6 +58,7 @@ export const SCREEN_USAGE = `  screen status [--device NAME]
         Screen control needs a person to turn sharing on at that computer; never
         act on a screen a person is using unless they asked you to.`
 
+const LOCAL_WHERE = "this computer"
 const MAX_SHOTS_KEPT = 50
 const SHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
@@ -79,7 +80,7 @@ interface ScreenTarget {
 
 function localTarget(actor: ScreenActor & { sessionId: string }): ScreenTarget {
   return {
-    where: "this computer",
+    where: LOCAL_WHERE,
     status: screenStatus,
     shot: (options) => takeScreenshot(screenShotQuery(options), actor),
     input: (input) => sendScreenInput(input, actor),
@@ -93,7 +94,7 @@ const screenApiChecked = new Set<string>()
 async function requireScreenApi(deviceId: string, name: string): Promise<void> {
   if (screenApiChecked.has(deviceId)) return
   const hello = await deviceJson<{ screenApi?: number }>(deviceId, "GET", "/api/hello")
-  if (!hello.screenApi) throw new UsageError(`Device "${name}" runs a Cogpit without screen control; update Cogpit there`)
+  if (!hello.screenApi) throw new Error(`Device "${name}" runs a Cogpit without screen control; update Cogpit there`)
   screenApiChecked.add(deviceId)
 }
 
@@ -218,7 +219,9 @@ async function shotCommand(target: ScreenTarget, args: ParsedArgs): Promise<CliO
   if (args.positionals.length) throw new UsageError("screen shot takes no arguments")
   const max = maxArg(args)
   const png = args.switches.has("png")
-  const shot = await target.shot({ display: args.values.get("display"), maxWidth: max, maxHeight: max, format: png ? "png" : "jpeg" })
+  const display = args.values.get("display")
+  const note = [max === DEFAULT_SHOT_MAX ? "" : `--max ${max}`, display === undefined ? "" : `--display ${display}`].filter(Boolean).join(" ")
+  const shot = await target.shot({ display, maxWidth: max, maxHeight: max, format: png ? "png" : "jpeg" })
   const dir = shotsDir()
   await mkdir(dir, { recursive: true, mode: 0o700 })
   await pruneShots(dir)
@@ -231,7 +234,7 @@ async function shotCommand(target: ScreenTarget, args: ParsedArgs): Promise<CliO
     height: shot.height,
     display: shot.display,
     ...(target.device ? { device: target.device } : {}),
-    ...(max === DEFAULT_SHOT_MAX ? {} : { note: `Pass --max ${max} to the input commands for this screenshot` }),
+    ...(note ? { note: `Pass ${note} to the input commands for this screenshot` } : {}),
   })
 }
 
@@ -240,7 +243,7 @@ function explain(error: unknown, where: string): Error {
   const code = error instanceof ScreenRefusal || error instanceof DeviceRequestError ? error.code : undefined
   switch (code) {
     case "SCREEN_DISABLED":
-      return new Error(`Screen sharing is off on ${where}. Only a person at that computer can turn it on (Settings → Screen sharing); ask the user.`)
+      return new Error(`Screen sharing is off on ${where}. Only a person at ${where === LOCAL_WHERE ? "this" : "that"} computer can turn it on (Settings → Screen sharing); ask the user.`)
     case "SCREEN_VIEW_ONLY":
       return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
     case "SCREEN_STOPPED":

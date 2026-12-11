@@ -40,6 +40,7 @@ import { __resetScreenStateForTest, screenHostState, setScreenMode } from "../..
 import type { CliInvocation } from "../../sessionCli/commands"
 import { runSessionCli } from "../../sessionCli/commands"
 import { fittedSize, normalize, screenCommand, shotsDir } from "../../sessionCli/screen"
+import { UsageError } from "../../sessionCli/args"
 import { chordCodes, keyCode } from "../../sessionCli/screenKeys"
 
 const core = new FakeScreenCore()
@@ -154,7 +155,7 @@ describe("cogpit-session screen on this computer", () => {
 
   it("keeps a png, another display and a smaller size when asked, and says to reuse --max", async () => {
     const shot = await output(["shot", "--display", "d2", "--max", "1000", "--png"])
-    expect(shot).toMatchObject({ width: 1000, height: 563, display: "d2", note: "Pass --max 1000 to the input commands for this screenshot" })
+    expect(shot).toMatchObject({ width: 1000, height: 563, display: "d2", note: "Pass --max 1000 --display d2 to the input commands for this screenshot" })
     expect(String(shot.path).endsWith(".png")).toBe(true)
   })
 
@@ -222,7 +223,7 @@ describe("cogpit-session screen on this computer", () => {
     await expect(run(["click", "1", "1"])).rejects.toThrow("This computer shares its screen view only")
     await expect(run(["click", "99999", "1", "--display", "nope"])).rejects.toThrow("This computer shares its screen view only")
     await setScreenMode("off")
-    await expect(run(["shot"])).rejects.toThrow("Screen sharing is off on this computer. Only a person at that computer can turn it on")
+    await expect(run(["shot"])).rejects.toThrow("Screen sharing is off on this computer. Only a person at this computer can turn it on")
     await setScreenMode("view")
     core.stopped = true
     await expect(run(["shot"])).rejects.toThrow("The person at this computer stopped screen sharing from the system, so it is now off")
@@ -255,6 +256,8 @@ describe("cogpit-session screen --device", () => {
   it("refuses a device whose Cogpit has no screen control", async () => {
     deviceAnswers(0)
     await expect(run(["status", "--device", "old"])).rejects.toThrow('Device "old" runs a Cogpit without screen control; update Cogpit there')
+    // Not a usage mistake, so no "see help" after it.
+    await expect(run(["status", "--device", "old"])).rejects.not.toBeInstanceOf(UsageError)
     expect(hoisted.callDevice).not.toHaveBeenCalled()
   })
 
