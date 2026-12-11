@@ -22,7 +22,8 @@ use super::layout::{Layout, Monitor, StreamFacts};
 use super::outputs::Unsteady;
 use super::token::Saved;
 use super::{
-    CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED, SCREENS_UNKNOWN,
+    CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED,
+    SCREENS_UNKNOWN, STOPPING,
 };
 use crate::input::{Action, Button, InputEvent};
 
@@ -55,6 +56,8 @@ enum Ended {
     Desktop,
     /// Closed by us after a while without input.
     Idle,
+    /// The core is stopping: closed by us, or never opened.
+    Stopping,
     /// The connection to the portal is gone.
     Lost,
 }
@@ -70,22 +73,33 @@ impl Portal {
         *phase = Phase::Starting {
             asking: requested && !self.tokens.exists(),
         };
+        self.sessions.send_modify(|running| *running += 1);
         let portal = Arc::clone(self);
         self.handle.spawn(async move {
             let mut requested = requested;
-            while portal.run_session(requested).await == Ended::AskAgain {
+            while portal.run_session(requested).await == Ended::AskAgain && !portal.stopping() {
                 requested = true;
                 let asking = !portal.tokens.exists();
                 portal.update(|state| state.phase = Phase::Starting { asking });
             }
+            portal.sessions.send_modify(|running| *running -= 1);
         });
     }
 
     async fn run_session(self: &Arc<Self>, requested: bool) -> Ended {
-        if !requested && let Err(note) = self.may_restore().await {
-            return self.give_up(note, requested);
+        if !requested {
+            let restore = tokio::select! {
+                restore = self.may_restore() => restore,
+                () = self.stopped() => return Ended::Stopping,
+            };
+            if let Err(note) = restore {
+                return self.give_up(note, requested);
+            }
         }
         let clipboard = self.clipboard_signals().await;
+        if self.stopping() {
+            return Ended::Stopping;
+        }
         let session = match quick(self.remote.create_session(Default::default())).await {
             Ok(session) => Arc::new(session),
             Err(error) => return self.give_up(self.note(error), requested),
@@ -126,6 +140,7 @@ impl Portal {
                 None => Ended::Lost,
             },
             () = self.idle(&active) => Ended::Idle,
+            () = self.stopped() => Ended::Stopping,
             () = self.serve_clipboard(&active, clipboard) => unreachable!("serving never ends"),
         };
         tracing::info!(?ended, "portal session ended");
@@ -146,7 +161,7 @@ impl Portal {
                 _ => {}
             }
         });
-        if matches!(ended, Ended::Idle) {
+        if matches!(ended, Ended::Idle | Ended::Stopping) {
             self.close(&active.session).await;
         }
         ended
@@ -292,6 +307,10 @@ impl Portal {
         // desktop started it.
         let start = self.start_within(session, closed, limit);
         let (started, outputs) = self.steady(start).await;
+        // Outputs cut short by the stop must not replace the saved approval.
+        if self.stopping() {
+            return Err(Note::Failed(STOPPING.into()));
+        }
         let Some(started) = started else {
             self.tokens.store(None);
             return Err(Note::Failed(RESTORE_FAILED.into()));
@@ -388,6 +407,9 @@ impl Portal {
         closed: &mut (impl Stream + Unpin),
         limit: Option<Duration>,
     ) -> Option<ashpd::Result<SelectedDevices>> {
+        if self.stopping() {
+            return Some(Err(ashpd::Error::NoResponse));
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let handle = format!("cogpit{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let connection = self.remote.connection();
@@ -438,6 +460,7 @@ impl Portal {
                     }
                 }
                 _ = closed.next() => Ok(None),
+                () = self.stopped() => Ok(None),
             }
         };
         let answered = match limit {
@@ -453,7 +476,10 @@ impl Portal {
         match answered {
             Ok(Some(selected)) => Some(Ok(selected)),
             Ok(None) => {
-                tracing::info!("the desktop closed the portal session while starting it");
+                tracing::info!(
+                    stopping = self.stopping(),
+                    "the portal session closed while starting"
+                );
                 self.withdraw(&request).await;
                 Some(Err(ashpd::Error::NoResponse))
             }

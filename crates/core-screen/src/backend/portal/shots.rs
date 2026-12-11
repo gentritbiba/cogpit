@@ -14,7 +14,7 @@ use ashpd::desktop::screenshot::ScreenshotOptions;
 
 use super::layout::{Layout, Rect};
 use super::outputs::Output;
-use super::{Portal, STOPPED};
+use super::{Portal, STOPPED, STOPPING};
 use crate::backend::Capture;
 use crate::error::ScreenError;
 use crate::pipeline::ChangeFilter;
@@ -113,6 +113,22 @@ impl Shots {
         }
     }
 
+    /// Waits until the loop has stopped, or `deadline`.
+    pub fn settle(&self, deadline: Instant) {
+        let mut state = self.lock();
+        while state.running {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+
     fn seq(&self) -> u64 {
         self.lock().seq
     }
@@ -176,6 +192,7 @@ impl Portal {
                 let mut state = self.shots.lock();
                 if grant.is_none() || state.wanted.is_none_or(|at| at.elapsed() >= IDLE) {
                     state.running = false;
+                    self.shots.changed.notify_all();
                     return;
                 }
                 state.asked = Some(Instant::now());
@@ -210,11 +227,18 @@ impl Portal {
                 }
             }
             self.shots.changed.notify_all();
-            tokio::time::sleep(pause).await;
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                () = self.stopped() => {}
+            }
         }
     }
 
     async fn take_screenshot(&self) -> Result<Frame, ScreenError> {
+        // A screenshot asked for now could outlive the core and leave its file.
+        if self.stopping() {
+            return Err(ScreenError::Unavailable(STOPPING.into()));
+        }
         let options = ScreenshotOptions::default()
             .set_interactive(false)
             .set_modal(false);
@@ -569,6 +593,26 @@ mod tests {
         shots.withdraw(1);
         assert!(matches!(poll.join().unwrap(), Err(ScreenError::Stopped(_))));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_stopping_core_waits_for_the_screenshot_loop_only_until_its_deadline() {
+        let shots = Arc::new(Shots::default());
+        shots.lock().running = true;
+        let started = Instant::now();
+        shots.settle(started + Duration::from_millis(100));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+
+        let ending = Arc::clone(&shots);
+        let loop_ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            ending.lock().running = false;
+            ending.changed.notify_all();
+        });
+        let started = Instant::now();
+        shots.settle(started + Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        loop_ends.join().unwrap();
     }
 
     #[test]

@@ -19,6 +19,7 @@ use crate::types::{DisplayInfo, PermissionKind, PermissionState};
 /// Selection probes the desktop again at most this often while it is unavailable.
 const REPROBE_AFTER: Duration = Duration::from_secs(1);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+const STOPPING: &str = "Cogpit is stopping";
 
 #[derive(Debug, Clone, Default)]
 pub struct ScreenConfig {
@@ -40,6 +41,20 @@ enum Selection {
     },
 }
 
+/// The selected backend, or which one was tried and why it is unavailable.
+type Answer = Result<Arc<dyn Backend>, (Option<&'static str>, String)>;
+
+impl Selection {
+    fn answer(&self) -> Answer {
+        match self {
+            Self::Ready { backend, .. } => Ok(backend.clone()),
+            Self::Unavailable {
+                backend, reason, ..
+            } => Err((*backend, reason.clone())),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ScreenState {
     inner: Arc<Inner>,
@@ -48,6 +63,11 @@ pub struct ScreenState {
 struct Inner {
     config: ScreenConfig,
     selection: Mutex<Option<Selection>>,
+    /// Held while probing, so probes run one at a time without holding
+    /// `selection`, which shutdown takes the backend out of at once.
+    probing: Mutex<()>,
+    /// Set by [`ScreenState::shutdown`]: nothing probes the desktop after.
+    stopped: AtomicBool,
     pub(crate) captures: Captures,
     input: Mutex<()>,
 }
@@ -84,15 +104,25 @@ impl ScreenState {
             inner: Arc::new(Inner {
                 config,
                 selection: Mutex::new(None),
+                probing: Mutex::new(()),
+                stopped: AtomicBool::new(false),
                 captures: Captures::default(),
                 input: Mutex::new(()),
             }),
         }
     }
 
-    /// Stops every capture. Blocks for at most about a second.
+    /// Stops every capture, then lets the backend end what it keeps open on
+    /// the desktop. Nothing probes after, and a probe under way never holds
+    /// it up. Blocks for about a second for the captures, then for the
+    /// backend's own bounded shutdown.
     pub fn shutdown(&self) {
+        self.inner.stopped.store(true, Ordering::SeqCst);
         self.inner.captures.close(SHUTDOWN_GRACE);
+        let selection = lock(&self.inner.selection).take();
+        if let Some(Selection::Ready { backend, .. }) = selection {
+            backend.shutdown();
+        }
     }
 
     /// The fake backend, when the config chose it. Never probes the desktop.
@@ -119,23 +149,42 @@ impl ScreenState {
         }
     }
 
-    fn select(&self) -> Result<Arc<dyn Backend>, (Option<&'static str>, String)> {
+    fn select(&self) -> Answer {
+        if let Some(current) = self.current() {
+            return current;
+        }
+        let _probing = lock(&self.inner.probing);
+        // Another caller may have probed while this one waited.
+        if let Some(current) = self.current() {
+            return current;
+        }
+        self.publish(self.probe())
+    }
+
+    /// The selection, unless there is none or it is time to probe again.
+    fn current(&self) -> Option<Answer> {
+        let selection = lock(&self.inner.selection);
+        if self.inner.stopped.load(Ordering::SeqCst) {
+            return Some(Err((None, STOPPING.into())));
+        }
+        match selection.as_ref()? {
+            Selection::Unavailable { probed, .. } if probed.elapsed() >= REPROBE_AFTER => None,
+            selected => Some(selected.answer()),
+        }
+    }
+
+    /// Keeps what a probe found, unless the core began stopping meanwhile:
+    /// then a backend it opened is shut down at once.
+    fn publish(&self, probed: Selection) -> Answer {
         let mut selection = lock(&self.inner.selection);
-        let reprobe = match selection.as_ref() {
-            None => true,
-            Some(Selection::Unavailable { probed, .. }) => probed.elapsed() >= REPROBE_AFTER,
-            Some(Selection::Ready { .. }) => false,
-        };
-        if reprobe {
-            *selection = Some(self.probe());
+        if self.inner.stopped.load(Ordering::SeqCst) {
+            drop(selection);
+            if let Selection::Ready { backend, .. } = probed {
+                backend.shutdown();
+            }
+            return Err((None, STOPPING.into()));
         }
-        match selection.as_ref() {
-            Some(Selection::Ready { backend, .. }) => Ok(backend.clone()),
-            Some(Selection::Unavailable {
-                backend, reason, ..
-            }) => Err((*backend, reason.clone())),
-            None => unreachable!("selection was just made"),
-        }
+        selection.insert(probed).answer()
     }
 
     fn probe(&self) -> Selection {
@@ -294,20 +343,36 @@ impl ScreenState {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
     use crate::backend::Capture;
     use crate::types::{BackendStatus, CaptureOptions};
 
-    /// Like the portal: it learns its grant while listing displays.
-    struct Restores(AtomicBool);
+    /// Like the portal: it learns its grant while listing displays, and has
+    /// something to end when the core stops.
+    #[derive(Default)]
+    struct Stub {
+        restored: AtomicBool,
+        shutdowns: AtomicUsize,
+    }
 
-    impl Backend for Restores {
+    fn with(config: ScreenConfig, backend: &Arc<Stub>) -> ScreenState {
+        let state = ScreenState::new(config);
+        *lock(&state.inner.selection) = Some(Selection::Ready {
+            backend: backend.clone(),
+            fake: None,
+        });
+        state
+    }
+
+    impl Backend for Stub {
         fn name(&self) -> &'static str {
-            "restores"
+            "stub"
         }
 
         fn status(&self) -> BackendStatus {
-            if self.0.load(Ordering::SeqCst) {
+            if self.restored.load(Ordering::SeqCst) {
                 return BackendStatus::ready(false);
             }
             BackendStatus {
@@ -319,7 +384,7 @@ mod tests {
         }
 
         fn displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
-            self.0.store(true, Ordering::SeqCst);
+            self.restored.store(true, Ordering::SeqCst);
             Ok(vec![DisplayInfo {
                 id: "one".into(),
                 name: "One".into(),
@@ -347,18 +412,69 @@ mod tests {
         ) -> Result<(), ScreenError> {
             Err(ScreenError::Unsupported)
         }
+
+        fn shutdown(&self) {
+            self.shutdowns.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
     fn the_status_says_what_listing_the_displays_changed() {
-        let state = ScreenState::new(ScreenConfig::default());
-        *lock(&state.inner.selection) = Some(Selection::Ready {
-            backend: Arc::new(Restores(AtomicBool::new(false))),
-            fake: None,
-        });
+        let state = with(ScreenConfig::default(), &Arc::default());
         let status = state.status();
         assert_eq!(status.displays.len(), 1);
         assert_eq!(status.permissions.capture, PermissionState::Granted);
         assert_eq!(status.reason, None);
+    }
+
+    #[test]
+    fn stopping_shuts_the_backend_down_once_and_probes_nothing_after() {
+        let backend = Arc::default();
+        // A probe would open a fresh fake, never the desktop.
+        let config = ScreenConfig {
+            backend: Some("fake".into()),
+            ..ScreenConfig::default()
+        };
+        let state = with(config, &backend);
+        state.shutdown();
+        state.shutdown();
+        assert_eq!(backend.shutdowns.load(Ordering::SeqCst), 1);
+        let status = state.status();
+        assert!(!status.available);
+        assert_eq!(status.reason.as_deref(), Some(STOPPING));
+        assert!(state.fake().is_none());
+    }
+
+    #[test]
+    fn a_probe_that_ends_after_the_core_began_stopping_is_shut_down_not_kept() {
+        let state = ScreenState::new(ScreenConfig::default());
+        state.shutdown();
+        let late = Arc::new(Stub::default());
+        let answer = state.publish(Selection::Ready {
+            backend: late.clone(),
+            fake: None,
+        });
+        assert!(matches!(answer, Err((None, reason)) if reason == STOPPING));
+        assert_eq!(late.shutdowns.load(Ordering::SeqCst), 1);
+        assert!(lock(&state.inner.selection).is_none());
+    }
+
+    #[test]
+    fn stopping_does_not_wait_for_a_probe_under_way() {
+        let backend = Arc::default();
+        let state = with(ScreenConfig::default(), &backend);
+        let probing = state.clone();
+        let (held, wait) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _probing = lock(&probing.inner.probing);
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        wait.recv().unwrap();
+        let started = Instant::now();
+        state.shutdown();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(backend.shutdowns.load(Ordering::SeqCst), 1);
+        probe.join().unwrap();
     }
 }

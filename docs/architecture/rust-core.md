@@ -274,7 +274,9 @@ to it after deciding access and the sharing mode, which core never sees.
   `SCREEN_STOPPED`, and so does the clipboard where the desktop offers one
   (`SCREEN_UNSUPPORTED` otherwise); nothing is restored until sharing starts
   again with a permission request or a capture opening: the one backend that
-  keeps that state, by the lead's decision.
+  keeps that state, by the lead's decision. A core that stops normally closes
+  the session first, and takes down a dialog its start still shows; a killed
+  core cannot.
 - **macOS** (`backend/macos/`, the `objc2` crates): one ScreenCaptureKit stream
   per display, with ScreenCaptureKit opened with `dlopen` so the core still
   starts on macOS 12.0–12.2, where screen control is unavailable (it needs
@@ -298,6 +300,9 @@ to it after deciding access and the sharing mode, which core never sees.
   (`ScreenError::Stopped`), every capture ends at once and none reopens for
   the viewers it had: their screenshots answer and their streams close with
   `SCREEN_STOPPED` (409), and the TS server turns sharing off.
+- **Stopping**: when the core's stdin closes, the crate closes every capture,
+  then calls the backend's `shutdown` hook once, and probes nothing after.
+  Only the portal has something to close there.
 - **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
   `text`) and composites (`click`, `drag`, `press`) the crate expands, with
   coordinates normalized to the display. Keys are W3C `code` names, mapped per
