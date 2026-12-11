@@ -44,7 +44,7 @@ export function devicePrefix(id = getActiveDeviceId()): string {
 /**
  * Prefix a same-origin URL with a device's proxy prefix, the active device's
  * unless `deviceId` names another. Only "/api/*" and the socket transports
- * ("/__pty", "/__browser") are routed to a remote device. Hub-scoped URLs
+ * ("/__pty", "/__browser", "/__screen") are routed to a remote device. Hub-scoped URLs
  * ("/api/hub/*" device management, "/api/auth/*" hub authentication) are never
  * prefixed — they always target the hub itself.
  */
@@ -52,7 +52,7 @@ export function withBase(url: string, deviceId = getActiveDeviceId()): string {
   const prefix = devicePrefix(deviceId)
   if (!prefix) return url
   if (url.startsWith("/api/hub/") || url.startsWith("/api/auth/")) return url
-  if (url.startsWith("/api") || url.startsWith("/__pty") || url.startsWith("/__browser")) {
+  if (url.startsWith("/api") || url.startsWith("/__pty") || url.startsWith("/__browser") || url.startsWith("/__screen")) {
     return `${prefix}${url}`
   }
   return url

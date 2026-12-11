@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { createNavigationPolicy, externalBrowserUrl } from "../navigationPolicy"
+import { createNavigationPolicy, externalBrowserUrl, windowOpenTarget } from "../navigationPolicy"
+import { MAC_PRIVACY_PANES } from "../../shared/screen/systemSettings"
 
 const origin = "http://127.0.0.1:19384"
 const shell = `${origin}/api/plugins/shell/v1`
@@ -12,6 +13,13 @@ function setup() {
 }
 describe("desktop plugin navigation boundary", () => {
   it.each(["file:///etc/passwd", "javascript:alert(1)", "data:text/html,test", "cogpit://session", "mailto:test@example.test", "https://user:pass@example.test/"])("does not launch %s", (url) => expect(externalBrowserUrl(url)).toBeNull())
+  it("lets window.open reach the macOS privacy panes and no other system URL", () => {
+    expect(windowOpenTarget(MAC_PRIVACY_PANES.capture)).toBe(MAC_PRIVACY_PANES.capture)
+    expect(windowOpenTarget(MAC_PRIVACY_PANES.input)).toBe(MAC_PRIVACY_PANES.input)
+    expect(windowOpenTarget("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")).toBeNull()
+    expect(windowOpenTarget("https://example.test/")).toBe("https://example.test/")
+    expect(windowOpenTarget("file:///etc/passwd")).toBeNull()
+  })
   it("compares the exact app origin and permits normal browser links", () => {
     const { policy } = setup()
     expect(policy({ url: `${origin}/sessions`, isMainFrame: true, frame: main, initiator: main })).toEqual({ allow: true })

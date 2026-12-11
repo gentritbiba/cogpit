@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react"
-import { CalendarClock, FileCode2, FolderTree, GitBranch, Globe, Library, ListChecks, Network, PanelRight } from "lucide-react"
+import { CalendarClock, FileCode2, FolderTree, GitBranch, Globe, Library, ListChecks, Network, PanelRight, ScreenShare } from "lucide-react"
 import { FileChangesPanel } from "@/components/FileChangesPanel"
 import { StatsPanel } from "@/components/StatsPanel"
 import { needsYouCount } from "@/components/board/boardView"
@@ -33,6 +33,9 @@ const StatusPanel = lazy(() =>
 )
 const BrowserPanel = lazy(() =>
   import("@/components/BrowserPanel").then((module) => ({ default: module.BrowserPanel })),
+)
+const ScreenPanel = lazy(() =>
+  import("@/components/ScreenPanel").then((module) => ({ default: module.ScreenPanel })),
 )
 const LibraryPanel = lazy(() =>
   import("@/components/library/LibraryPanel").then((module) => ({ default: module.LibraryPanel })),
@@ -99,6 +102,10 @@ function BrowserWorkspacePanel(props: WorkspacePanelProps) {
       <BrowserPanel {...props} onAnnotate={props.context.composePrompt ? (item, image) => services.addComposerContext(item, [image]) : undefined} />
     </Suspense>
   )
+}
+
+function ScreenWorkspacePanel(props: WorkspacePanelProps) {
+  return <Suspense fallback={<PanelFallback />}><ScreenPanel {...props} /></Suspense>
 }
 
 function browserActivityAt(open: SessionView | null): number {
@@ -270,6 +277,19 @@ export const builtInWorkspacePlugin = definePlugin({
       maxSize: "75%",
       keepAlive: true,
       when: (context) => context.canUseBrowser,
+    },
+    {
+      id: "screen",
+      title: "Screen",
+      icon: ScreenShare,
+      component: ScreenWorkspacePanel,
+      order: 16,
+      defaultSize: "50%",
+      minSize: "360px",
+      maxSize: "80%",
+      keepAlive: true,
+      // The screen is its administrator's; the panel itself says so to anyone else who opens it.
+      when: (context) => context.canAccessHostFiles,
     },
     {
       id: "library",
