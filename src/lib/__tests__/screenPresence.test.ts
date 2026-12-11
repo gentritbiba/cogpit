@@ -12,6 +12,10 @@ describe("screen presence wording", () => {
     expect(presenceName(who("Ana", false))).toBe("Ana")
   })
 
+  it("names a device once when it is the viewer's name", () => {
+    expect(presenceName(who("qa-hub-A", false, { device: "qa-hub-A" }))).toBe("qa-hub-A")
+  })
+
   it("says who watches", () => {
     expect(presenceSentence([who("Ana", false)])).toBe("Your screen is being watched by Ana")
     expect(presenceSentence([who("Ana", false), who("Ben", false), who("Cy", false)]))

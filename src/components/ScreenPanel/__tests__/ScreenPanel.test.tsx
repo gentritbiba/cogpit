@@ -252,10 +252,16 @@ describe("ScreenPanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Only at that machine")
     })
 
-    it("sends anyone elsewhere to the machine itself to turn sharing on", () => {
+    it("sends anyone elsewhere to the machine itself, by name, to turn sharing on", () => {
       ready({ mode: "off" })
-      renderPanel("dev_x")
-      expect(screen.getByText("Screen sharing is off on that machine")).toBeInTheDocument()
+      render(
+        <MachinesProvider value={[{ id: "dev_x", name: "Studio Mac" }]}>
+          <DevicePaneProvider value="dev_x">
+            <ScreenPanel context={CONTEXT} active closePanel={closePanel} />
+          </DevicePaneProvider>
+        </MachinesProvider>,
+      )
+      expect(screen.getByText("Screen sharing is off on Studio Mac")).toBeInTheDocument()
       expect(screen.queryByRole("button", { name: "View only" })).toBeNull()
     })
 
@@ -371,6 +377,59 @@ describe("ScreenPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send keys" }))
       fireEvent.click(await screen.findByRole("menuitem", { name: "Ctrl+Alt+Delete" }))
       expect(input).toHaveBeenCalledWith([{ type: "press", keys: ["ControlLeft", "AltLeft", "Delete"] }])
+    })
+
+    it("closes its socket while the page sits in the back/forward cache, and reconnects after", () => {
+      renderPanel()
+      expect(socketDevices.at(-1)).toBe("local")
+      act(() => { window.dispatchEvent(new Event("pagehide")) })
+      expect(socketDevices.at(-1)).toBeNull()
+      act(() => { window.dispatchEvent(new Event("pageshow")) })
+      expect(socketDevices.at(-1)).toBe("local")
+    })
+
+    describe("in full screen", () => {
+      function enterFullScreen(root: Element): void {
+        Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => root })
+        act(() => { document.dispatchEvent(new Event("fullscreenchange")) })
+      }
+
+      afterEach(() => {
+        Reflect.deleteProperty(document, "fullscreenElement")
+        Reflect.deleteProperty(navigator, "keyboard")
+      })
+
+      it("opens its menus inside the panel, which is all the browser shows", async () => {
+        const { container } = renderPanel()
+        const root = container.firstElementChild!
+        enterFullScreen(root)
+        fireEvent.click(screen.getByRole("button", { name: "Control" }))
+        fireEvent.click(screen.getByRole("button", { name: "Send keys" }))
+        expect(root.contains(await screen.findByRole("menu"))).toBe(true)
+      })
+
+      it("shows its own messages inside the panel", async () => {
+        api.readRemoteClipboard.mockResolvedValue({ ok: true, value: { text: null } })
+        const { container } = renderPanel()
+        const root = container.firstElementChild!
+        enterFullScreen(root)
+        fireEvent.click(screen.getByRole("button", { name: "Control" }))
+        fireEvent.click(screen.getByRole("button", { name: "Copy the screen's clipboard" }))
+        const message = await screen.findByText("The screen's clipboard holds no text")
+        expect(root.contains(message)).toBe(true)
+      })
+
+      it("keeps Escape for the screen while it has control, where the browser can lock the keyboard", () => {
+        const keyboard = { lock: vi.fn(async () => {}), unlock: vi.fn() }
+        Object.defineProperty(navigator, "keyboard", { configurable: true, value: keyboard })
+        const { container } = renderPanel()
+        enterFullScreen(container.firstElementChild!)
+        expect(keyboard.lock).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole("button", { name: "Control" }))
+        expect(keyboard.lock).toHaveBeenCalledWith(["Escape"])
+        fireEvent.click(screen.getByRole("button", { name: "View only" }))
+        expect(keyboard.unlock).toHaveBeenCalled()
+      })
     })
 
     it("copies the screen's clipboard here", async () => {

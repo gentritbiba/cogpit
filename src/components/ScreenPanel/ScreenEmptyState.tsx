@@ -71,10 +71,13 @@ const TURN_ON: Array<{ mode: Exclude<ScreenMode, "off">; label: string; icon: Re
  * remote machine gets directions instead of buttons. `stoppedOn` names the
  * computer whose person ended it from the system's own control.
  */
-export function ScreenSharingOff({ local, onTurnOn, stoppedOn, onCheckAgain }: {
+export function ScreenSharingOff({ local, machine, onTurnOn, stopped = false, onCheckAgain }: {
   local: boolean
+  /** The machine whose screen it is, as the person knows it: its name, or "this computer". */
+  machine: string
   onTurnOn: (mode: Exclude<ScreenMode, "off">) => Promise<string | null>
-  stoppedOn?: string
+  /** The person at that machine ended it. */
+  stopped?: boolean
   /** Look again, for a stop that may since have been undone over there. */
   onCheckAgain?: () => void
 }) {
@@ -87,7 +90,7 @@ export function ScreenSharingOff({ local, onTurnOn, stoppedOn, onCheckAgain }: {
     setBusy(false)
   }
 
-  const title = stoppedOn ? `Sharing was stopped on ${stoppedOn}` : local ? "Screen sharing is off" : "Screen sharing is off on that machine"
+  const title = stopped ? `Sharing was stopped on ${machine}` : local ? "Screen sharing is off" : `Screen sharing is off on ${machine}`
   if (!local) {
     return (
       <State
@@ -95,7 +98,7 @@ export function ScreenSharingOff({ local, onTurnOn, stoppedOn, onCheckAgain }: {
         title={title}
         actions={onCheckAgain && <Button variant="outline" size="sm" onClick={onCheckAgain}><RefreshCw data-icon="inline-start" />Check again</Button>}
       >
-        {stoppedOn ? "The person at that computer ended it. " : ""}
+        {stopped ? "The person at that computer ended it. " : ""}
         It can only be turned on there: open Cogpit on that machine, then Settings → Screen sharing.
       </State>
     )
@@ -116,7 +119,7 @@ export function ScreenSharingOff({ local, onTurnOn, stoppedOn, onCheckAgain }: {
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </>}
     >
-      {stoppedOn ? "It was ended from the system's own control, so sharing is off. " : ""}
+      {stopped ? "It was ended from the system's own control, so sharing is off. " : ""}
       Let this panel, and agents you start, see this machine&rsquo;s screen — or also use its mouse and keyboard.
       You can turn it off here or in Settings at any time.
     </State>

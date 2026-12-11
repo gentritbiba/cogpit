@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { usePageShown } from "@/hooks/usePageShown"
 import { isScreenHostState, screenEventsUrl } from "@/lib/screenApi"
 import type { ScreenHostState } from "../../shared/screen/types"
 
@@ -22,10 +23,11 @@ function parseState(raw: unknown): ScreenHostState | null {
  */
 export function useScreenEvents(deviceId: string, enabled = true): ScreenHostState | null {
   const [state, setState] = useState<ScreenHostState | null>(null)
+  const pageShown = usePageShown()
 
   useEffect(() => {
     setState(null)
-    if (!enabled || typeof EventSource === "undefined") return
+    if (!enabled || !pageShown || typeof EventSource === "undefined") return
     let source: EventSource | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -50,7 +52,7 @@ export function useScreenEvents(deviceId: string, enabled = true): ScreenHostSta
       if (timer) clearTimeout(timer)
       source?.close()
     }
-  }, [deviceId, enabled])
+  }, [deviceId, enabled, pageShown])
 
   return state
 }

@@ -37,7 +37,8 @@ export interface ScreenToolbarProps {
   keysReady: boolean
   /** Present when the remote clipboard can be read. */
   onCopyClipboard?: () => void
-  fullscreen: boolean
+  /** The panel's root while it fills the display; menus open inside it, or the browser would not show them. */
+  fullscreenRoot: HTMLElement | null
   onFullscreen: () => void
   onClose: () => void
 }
@@ -46,7 +47,7 @@ function displayLabel(display: ScreenDisplay): string {
   return `${display.name || display.id} · ${display.width}×${display.height}${display.primary ? " · main" : ""}`
 }
 
-function DisplayPicker({ displays, display, onDisplay }: Pick<ScreenToolbarProps, "displays" | "display" | "onDisplay">) {
+function DisplayPicker({ displays, display, onDisplay, container }: Pick<ScreenToolbarProps, "displays" | "display" | "onDisplay"> & { container: HTMLElement | undefined }) {
   const selected = displays.find((candidate) => candidate.id === display) ?? null
   if (displays.length < 2) {
     return <span className="min-w-0 truncate text-xs text-muted-foreground">{selected ? displayLabel(selected) : "Screen"}</span>
@@ -58,7 +59,7 @@ function DisplayPicker({ displays, display, onDisplay }: Pick<ScreenToolbarProps
           <span className="truncate">{selected ? displayLabel(selected) : "Display"}</span>
         </SelectValue>
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent container={container} className="w-auto">
         <SelectGroup>
           {displays.map((candidate) => (
             <SelectItem key={candidate.id} value={candidate.id}>{displayLabel(candidate)}</SelectItem>
@@ -69,13 +70,13 @@ function DisplayPicker({ displays, display, onDisplay }: Pick<ScreenToolbarProps
   )
 }
 
-function SpecialKeysMenu({ onSendKeys, keysReady }: Pick<ScreenToolbarProps, "onSendKeys" | "keysReady">) {
+function SpecialKeysMenu({ onSendKeys, keysReady, container }: Pick<ScreenToolbarProps, "onSendKeys" | "keysReady"> & { container: HTMLElement | undefined }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Send keys" title="Send keys" disabled={!keysReady} />}>
         <Keyboard data-icon="inline-start" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-60">
+      <DropdownMenuContent align="end" className="w-60" container={container}>
         <DropdownMenuGroup>
           <DropdownMenuLabel>Keys your computer keeps for itself</DropdownMenuLabel>
           {SPECIAL_KEYS.map((combo) => (
@@ -100,14 +101,15 @@ export const ScreenToolbar = memo(function ScreenToolbar({
   onSendKeys,
   keysReady,
   onCopyClipboard,
-  fullscreen,
+  fullscreenRoot,
   onFullscreen,
   onClose,
 }: ScreenToolbarProps) {
+  const fullscreen = fullscreenRoot !== null
   return (
     <div className="@container/screen-bar flex h-10 shrink-0 items-center gap-1.5 border-b px-2">
       <Monitor aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      {live ? <DisplayPicker displays={displays} display={display} onDisplay={onDisplay} /> : <span className="text-xs font-medium">Screen</span>}
+      {live ? <DisplayPicker displays={displays} display={display} onDisplay={onDisplay} container={fullscreenRoot ?? undefined} /> : <span className="text-xs font-medium">Screen</span>}
       <span className="flex-1" />
 
       {live && (
@@ -150,7 +152,7 @@ export const ScreenToolbar = memo(function ScreenToolbar({
             </ToggleGroup>
           )}
 
-          {control && <SpecialKeysMenu onSendKeys={onSendKeys} keysReady={keysReady} />}
+          {control && <SpecialKeysMenu onSendKeys={onSendKeys} keysReady={keysReady} container={fullscreenRoot ?? undefined} />}
 
           {onCopyClipboard && (
             <Button variant="ghost" size="icon-sm" aria-label="Copy the screen's clipboard" title="Copy the screen’s clipboard" onClick={onCopyClipboard}>

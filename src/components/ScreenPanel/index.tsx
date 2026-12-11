@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { toast } from "sonner"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { toast, type ExternalToast } from "sonner"
 import { useDeviceId, useDeviceScopedKey, useMachines } from "@/contexts/DevicePaneContext"
 import { useLocalStorage } from "@/hooks/useLocalStorage"
+import { usePageShown } from "@/hooks/usePageShown"
 import { useScreenEvents } from "@/hooks/useScreenEvents"
 import { useScreenSocket } from "@/hooks/useScreenSocket"
 import { useScreenStatus } from "@/hooks/useScreenStatus"
 import { isRemoteClient } from "@/lib/auth"
 import { LOCAL_DEVICE_ID } from "@/lib/device"
 import { readRemoteClipboard, requestScreenPermission, setScreenMode } from "@/lib/screenApi"
+import { shownDeviceTheme, subscribeDeviceThemes } from "@/lib/deviceThemes"
+import { themeMode } from "@/lib/themes"
 import { copyToClipboard } from "@/lib/utils"
+import { Toaster } from "@/components/ui/sonner"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import { AgentCaption, type AgentCaptionContent } from "@/components/BrowserPanel/AgentCaption"
 import { ProblemStrip } from "@/components/BrowserPanel/ProblemStrip"
@@ -61,6 +65,25 @@ function agentCaption(activity: ScreenAgentActivity | null): AgentCaptionContent
   return activity && { stamp: `${activity.sessionId}:${activity.at}`, text: activity.summary }
 }
 
+/** The Keyboard Lock API (Chromium, Electron), missing from TypeScript's DOM types. */
+interface KeyboardLock {
+  lock(codes?: string[]): Promise<void>
+  unlock(): void
+}
+
+const FULL_SCREEN_TOASTER = "screen-full-screen"
+
+/** A panel that fills the display hides the app's toasts, so its own go to a toaster inside it. */
+function toastPlace(root: HTMLElement | null): ExternalToast | undefined {
+  return root !== null && document.fullscreenElement === root ? { toasterId: FULL_SCREEN_TOASTER } : undefined
+}
+
+function FullScreenToaster() {
+  const deviceId = useDeviceId()
+  const theme = useSyncExternalStore(subscribeDeviceThemes, () => shownDeviceTheme(deviceId))
+  return <Toaster id={FULL_SCREEN_TOASTER} theme={themeMode(theme)} position="bottom-right" closeButton visibleToasts={3} />
+}
+
 /** Only an input with a place, on the display on show. */
 function agentPing(activity: ScreenAgentActivity | null, displayId: string | undefined) {
   if (!activity?.point || (activity.display !== undefined && activity.display !== displayId)) return null
@@ -82,12 +105,15 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const [wantsControl, setWantsControl] = useState(false)
   const [panelSize, setPanelSize] = useState(PANEL_UNMEASURED)
   const [dismissed, setDismissed] = useState<string | null>(null)
-  const [fullscreen, setFullscreen] = useState(false)
+  /** The panel's root while it fills the display. */
+  const [fullscreenRoot, setFullscreenRoot] = useState<HTMLElement | null>(null)
+  const fullscreen = fullscreenRoot !== null
+  const pageShown = usePageShown()
   const rootRef = useRef<HTMLDivElement>(null)
 
   const mode: ScreenMode = events?.mode ?? status?.mode ?? "off"
   const captureMissing = permissionMissing(status?.permissions.capture)
-  const streaming = active && status !== null && status.available && mode !== "off" && !captureMissing
+  const streaming = active && pageShown && status !== null && status.available && mode !== "off" && !captureMissing
   const socket = useScreenSocket(streaming ? deviceId : null)
 
   // Ended by the person at that computer: said until sharing is on again there, and never reconnected meanwhile.
@@ -95,6 +121,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   if (socket.status === "stopped" && !stopped) setStopped(true)
   if (stopped && socket.status !== "stopped" && mode !== "off") setStopped(false)
   const machineName = useMachines().find((machine) => machine.id === deviceId)?.name
+  const machine = sameMachine ? "this computer" : machineName ?? "that computer"
 
   const host = events ?? socket.hostState ?? status
   const core = socket.hello ?? status
@@ -125,10 +152,21 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   }, [connected, hello, displayId, maxWidth, maxHeight, send])
 
   useEffect(() => {
-    const onChange = () => setFullscreen(document.fullscreenElement === rootRef.current && rootRef.current !== null)
+    const onChange = () => {
+      const root = rootRef.current
+      setFullscreenRoot(root !== null && document.fullscreenElement === root ? root : null)
+    }
     document.addEventListener("fullscreenchange", onChange)
     return () => document.removeEventListener("fullscreenchange", onChange)
   }, [])
+
+  // Full screen gives Escape to the browser; where it offers a keyboard lock, Escape stays with the screen (hold it to leave).
+  useEffect(() => {
+    const keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard
+    if (!fullscreen || !control || !keyboard) return
+    keyboard.lock(["Escape"]).catch(() => {})
+    return () => keyboard.unlock()
+  }, [fullscreen, control])
 
   const handleSize = useCallback((width: number, height: number, dpr: number) => setPanelSize({ width, height, dpr }), [])
   const toggleFullscreen = useCallback(() => {
@@ -140,9 +178,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   }, [aimed, input])
   const copyClipboard = useCallback(() => {
     void readRemoteClipboard(deviceId).then(async (result) => {
-      if (!result.ok) toast.error(`Could not read the screen's clipboard: ${result.error}`)
-      else if (result.value.text === null) toast.info("The screen's clipboard holds no text")
-      else if (await copyToClipboard(result.value.text)) toast.success("Copied the screen's clipboard")
+      if (!result.ok) toast.error(`Could not read the screen's clipboard: ${result.error}`, toastPlace(rootRef.current))
+      else if (result.value.text === null) toast.info("The screen's clipboard holds no text", toastPlace(rootRef.current))
+      else if (await copyToClipboard(result.value.text)) toast.success("Copied the screen's clipboard", toastPlace(rootRef.current))
     })
   }, [deviceId])
   const turnOn = useCallback(async (next: Exclude<ScreenMode, "off">) => {
@@ -153,7 +191,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   }, [deviceId, refresh])
   const requestPermission = useCallback(async (kind: ScreenPermissionKind) => {
     const result = await requestScreenPermission(deviceId, kind)
-    if (!result.ok) toast.error(result.error)
+    if (!result.ok) toast.error(result.error, toastPlace(rootRef.current))
     refresh()
   }, [deviceId, refresh])
   const retry = useCallback(() => {
@@ -182,9 +220,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     const reported = socket.hello ?? ready
     if (!reported.available) return <ScreenUnavailable reason={reported.reason} onRetry={retry} />
     if (stopped) {
-      return <ScreenSharingOff local={sameMachine} onTurnOn={turnOn} stoppedOn={local ? "this computer" : machineName ?? "that computer"} onCheckAgain={retry} />
+      return <ScreenSharingOff local={sameMachine} machine={machine} onTurnOn={turnOn} stopped onCheckAgain={retry} />
     }
-    if (mode === "off") return <ScreenSharingOff local={sameMachine} onTurnOn={turnOn} />
+    if (mode === "off") return <ScreenSharingOff local={sameMachine} machine={machine} onTurnOn={turnOn} />
     if (captureMissing) {
       return (
         <ScreenPermissionMissing
@@ -237,7 +275,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         onSendKeys={sendKeys}
         keysReady={aimed}
         onCopyClipboard={control && core?.clipboard ? copyClipboard : undefined}
-        fullscreen={fullscreen}
+        fullscreenRoot={fullscreenRoot}
         onFullscreen={toggleFullscreen}
         onClose={closePanel}
       />
@@ -256,6 +294,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
       {live && problem && <ProblemStrip message={problem} onDismiss={() => setDismissed(failure)} />}
       {/* Full screen covers the window's own banner, and with it Stop. */}
       {fullscreen && <ScreenShareBanner />}
+      {fullscreen && <FullScreenToaster />}
       <div className="relative flex min-h-0 flex-1 flex-col">{body()}</div>
     </div>
   )

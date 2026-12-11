@@ -1,8 +1,8 @@
 import type { ScreenPresence } from "./types"
 
-/** "Ana (Laptop)": who it is, and where from when that is another machine. */
+/** "Ana (Laptop)": who it is, and where from when that is another machine and says more than the name. */
 export function presenceName(presence: ScreenPresence): string {
-  return presence.device ? `${presence.label} (${presence.device})` : presence.label
+  return presence.device && presence.device !== presence.label ? `${presence.label} (${presence.device})` : presence.label
 }
 
 function listNames(entries: ScreenPresence[]): string {

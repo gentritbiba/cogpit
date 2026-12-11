@@ -1,6 +1,5 @@
 import { useState } from "react"
 import { ScreenShare } from "lucide-react"
-import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { useScreenEvents } from "@/hooks/useScreenEvents"
 import { LOCAL_DEVICE_ID } from "@/lib/device"
@@ -16,14 +15,16 @@ import { presenceSentence } from "../../shared/screen/presence"
 export function ScreenShareBanner() {
   const state = useScreenEvents(LOCAL_DEVICE_ID)
   const [stopping, setStopping] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const presence = state?.presence ?? []
   if (presence.length === 0) return null
 
   async function stop(): Promise<void> {
     setStopping(true)
+    setError(null)
     const result = await stopScreenSharing(LOCAL_DEVICE_ID)
     setStopping(false)
-    if (!result.ok) toast.error(`Could not stop screen sharing: ${result.error}`)
+    if (!result.ok) setError(result.error)
   }
 
   const controlled = presence.some((entry) => entry.control)
@@ -38,7 +39,11 @@ export function ScreenShareBanner() {
         )}
       >
         <ScreenShare aria-hidden className={cn("size-3.5 shrink-0", controlled ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")} />
-        <span className="min-w-0 flex-1 line-clamp-3">{presenceSentence(presence)}</span>
+        {/* The error stays here rather than in a toast, which a full-screen Screen panel would hide. */}
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-3">{presenceSentence(presence)}</span>
+          {error && <span role="alert" className="mt-0.5 block text-destructive">Could not stop screen sharing: {error}</span>}
+        </span>
         <Button variant="destructive" size="xs" disabled={stopping} onClick={() => void stop()}>
           Stop
         </Button>

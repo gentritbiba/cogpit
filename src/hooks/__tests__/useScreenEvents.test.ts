@@ -78,6 +78,17 @@ describe("useScreenEvents", () => {
     expect(latest().closed).toBe(true)
   })
 
+  it("closes while the page sits in the back/forward cache and opens again when it comes back", () => {
+    renderHook(() => useScreenEvents("local"))
+    const first = latest()
+    act(() => { window.dispatchEvent(new Event("pagehide")) })
+    expect(first.closed).toBe(true)
+    expect(MockEventSource.instances).toHaveLength(1)
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    expect(MockEventSource.instances).toHaveLength(2)
+    expect(latest().closed).toBe(false)
+  })
+
   it("forgets the state when the stream is refused and asks again much later", () => {
     vi.useFakeTimers()
     const { result } = renderHook(() => useScreenEvents("local"))

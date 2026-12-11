@@ -54,6 +54,15 @@ describe("ScreenShareBanner", () => {
     await waitFor(() => expect(stop).toHaveBeenCalledWith("local"))
   })
 
+  it("says beside Stop when stopping fails, where a full-screen panel cannot hide it", async () => {
+    watched.state = { mode: "view", presence: [{ kind: "person", label: "Ana", since: SINCE, control: false }], agentActivity: null }
+    stop.mockResolvedValue({ ok: false, status: 503, error: "The server did not answer" })
+    render(<ScreenShareBanner />)
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not stop screen sharing: The server did not answer")
+    expect(screen.getByRole("status")).toContainElement(screen.getByRole("alert"))
+  })
+
   it("says who watches", () => {
     watched.state = { mode: "view", presence: [{ kind: "person", label: "Ana", since: SINCE, control: false }], agentActivity: null }
     render(<ScreenShareBanner />)

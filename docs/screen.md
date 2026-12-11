@@ -38,7 +38,11 @@ of the machine the window is on: this computer, or the device you switched to.
 - **Fit or 1:1.** Fit scales the screen into the panel. 1:1 shows one screen
   pixel per pixel of yours and scrolls. Cogpit asks the other computer for
   frames no larger than the panel can show, so a small panel costs less.
-- **Full screen** fills your display with the panel.
+- **Full screen** fills your display with the panel. While the screen has
+  control there, Cogpit asks the browser to keep Escape for the other
+  computer. Chromium-based browsers and the desktop app normally agree: then
+  hold Escape to leave full screen. Elsewhere, Escape leaves full screen
+  instead of reaching the screen.
 - **View and Control.** The panel opens in View, which only shows the screen.
   Control appears when the computer allows control. In Control:
   - pointer moves, clicks (left, middle, right, back, forward), drags and the
