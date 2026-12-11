@@ -22,6 +22,7 @@ import type { NextFn } from "../http"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER, type MintFailureCode } from "../../shared/contracts/hub"
 import { SCREEN_ACTOR_HEADER } from "../../shared/screen/types"
 import { getDeviceName } from "../routes/hello"
+import { screenActorHeader } from "../screen/actorHeader"
 import { editionModule } from "../edition"
 import { getHubPluginRelay, isPluginRelayHeader, isPluginRelayPath } from "./pluginRelay"
 
@@ -590,7 +591,7 @@ async function openDeviceUpgrade(
     headers["host"] = device.tls && device.port === 443 ? device.host : `${device.host}:${device.port}`
     headers[HUB_FORWARDED_HEADER] = "1"
     // A browser cannot name itself on an upgrade; the device labels its viewer with this hub.
-    if (transport === "/__screen") headers[SCREEN_ACTOR_HEADER] = JSON.stringify({ device: getDeviceName() })
+    if (transport === "/__screen") headers[SCREEN_ACTOR_HEADER] = screenActorHeader({ device: getDeviceName() })
     return headers
   }
 

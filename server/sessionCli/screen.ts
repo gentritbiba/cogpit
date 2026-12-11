@@ -13,7 +13,6 @@ import {
 import { callDevice, DeviceRequestError, deviceJson } from "../hub/deviceRequest"
 import { getDeviceName } from "../routes/hello"
 import {
-  MAX_ACTOR_HEADER,
   readScreenClipboard,
   SCREEN_DISABLED_MESSAGE,
   SCREEN_VIEW_ONLY_MESSAGE,
@@ -28,7 +27,7 @@ import {
   type ScreenShot,
   type ScreenShotOptions,
 } from "../screen/service"
-import type { ScreenActor } from "../screen/state"
+import { screenActorHeader, type ScreenActor } from "../screen/actorHeader"
 import { hostNamed } from "../sessionHosts"
 import { sessionTitleById } from "../sessionPaths"
 import { json, parseArgs, UsageError, type CliInvocation, type CliOutput, type ParsedArgs } from "./args"
@@ -90,8 +89,6 @@ function localTarget(actor: ScreenActor & { sessionId: string }): ScreenTarget {
 }
 
 const screenApiChecked = new Set<string>()
-/** Enough of a session's title to label it; the device shows less. */
-const MAX_ACTOR_NAME = 80
 
 async function requireScreenApi(deviceId: string, name: string): Promise<void> {
   if (screenApiChecked.has(deviceId)) return
@@ -100,24 +97,8 @@ async function requireScreenApi(deviceId: string, name: string): Promise<void> {
   screenApiChecked.add(deviceId)
 }
 
-/** JSON a header can carry: anything outside ASCII escaped, as a session title may hold it. */
-function asciiJson(value: unknown): string {
-  return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
-}
-
-/** The actor header within what a device reads: the title shortened, or left out, to fit. */
-export function actorHeaderValue(actor: ScreenActor & { sessionId: string }, device: string): string {
-  const base = { sessionId: actor.sessionId, device }
-  let name = [...(actor.name ?? "")]
-  for (;;) {
-    const value = asciiJson(name.length > 0 ? { ...base, name: name.join("") } : base)
-    if (value.length <= MAX_ACTOR_HEADER || name.length === 0) return value
-    name = name.slice(0, -1)
-  }
-}
-
 function deviceTarget(id: string, name: string, actor: ScreenActor & { sessionId: string }): ScreenTarget {
-  const headers = { [SCREEN_ACTOR_HEADER]: actorHeaderValue(actor, getDeviceName()) }
+  const headers = { [SCREEN_ACTOR_HEADER]: screenActorHeader({ ...actor, device: getDeviceName() }) }
   const call = async (method: string, path: string, body?: unknown) => {
     await requireScreenApi(id, name)
     return callDevice(id, {
@@ -276,7 +257,7 @@ export async function screenCommand(inv: CliInvocation, rest: string[]): Promise
   const args = parseArgs(more, [...POINTER_FLAGS, "dx", "dy"], ["right", "middle", "double", "png"])
   if (!inv.admin) throw new Error("Only an admin can use a computer's screen")
   const name = inv.callerSessionId ? await sessionTitleById(inv.callerSessionId).catch(() => null) : null
-  const actor = { sessionId: inv.callerSessionId ?? "cli", ...(name ? { name: [...name].slice(0, MAX_ACTOR_NAME).join("") } : {}) }
+  const actor = { sessionId: inv.callerSessionId ?? "cli", ...(name ? { name } : {}) }
   const deviceName = args.values.get("device")
   const host = deviceName === undefined ? null : hostNamed(deviceName)
   const target = host?.remote ? deviceTarget(host.id, host.name, actor) : localTarget(actor)

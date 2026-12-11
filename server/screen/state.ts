@@ -10,18 +10,11 @@ import type {
 } from "../../shared/screen/types"
 import { parentMessagePort } from "../lib/desktopNotify"
 import { recordTelemetry } from "../telemetry"
+import { cleanActorLabel, type ScreenActor } from "./actorHeader"
 import { changeScreenMode, screenMode, sharingGeneration } from "./settings"
 
 /** How long an agent counts as present after its last screenshot or input. */
 export const AGENT_PRESENCE_MS = 30_000
-
-export interface ScreenActor {
-  sessionId?: string
-  /** The session's title where the caller knows it, for the label only. */
-  name?: string
-  /** The device the actor came from, when it came through the hub. */
-  device?: string
-}
 
 interface AgentPresence {
   sessionId: string
@@ -51,24 +44,6 @@ let now = () => Date.now()
 
 function agentKey(sessionId: string, device: string | undefined): string {
   return device ? `${device}\u0000${sessionId}` : sessionId
-}
-
-const MAX_AGENT_NAME = 80
-
-/**
- * A session title from any caller, another machine's included, made fit to
- * show: one line, no control or text-direction characters, at most 80
- * characters. Anything else, or nothing left, is no name.
- */
-export function cleanAgentName(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined
-  const chars = [...value
-    .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
-    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()]
-  if (chars.length === 0) return undefined
-  return chars.length > MAX_AGENT_NAME ? `${chars.slice(0, MAX_AGENT_NAME - 1).join("").trimEnd()}…` : chars.join("")
 }
 
 function agentLabel(agent: AgentPresence): string {
@@ -184,7 +159,7 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
     agents.set(key, agent)
     recordScreenStart("agent", Boolean(actor.device))
   }
-  const name = cleanAgentName(actor.name)
+  const name = cleanActorLabel(actor.name)
   if (name) agent.name = name
   if (input) {
     agent.inputAt = at

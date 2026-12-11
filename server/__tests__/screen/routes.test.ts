@@ -260,7 +260,7 @@ describe("agent presence and activity", () => {
     await shot("agent-a", "Fix  the\nlogin bug", "laptop")
     expect(label("agent-a")).toBe("Fix the login bug on laptop")
     // A name from another machine: no control or text-direction characters, at most 80 characters.
-    await shot("agent-b", "Fix\u0007 the\u202e bug\u0000\u2066", undefined)
+    await shot("agent-b", "Fix\u0007 the\u202e bug\u0000\u2066\u061c", undefined)
     expect(label("agent-b")).toBe("Fix the bug")
     await shot("agent-c", long)
     expect(label("agent-c")).toBe(`${[...long].slice(0, 79).join("").trimEnd()}…`)

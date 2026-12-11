@@ -2,7 +2,6 @@ import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
 
 import { HUB_FORWARDED_HEADER } from "../../shared/contracts/hub"
 import {
-  SCREEN_ACTOR_HEADER,
   type ScreenCoreStatus,
   type ScreenDisplay,
   type ScreenErrorCode,
@@ -14,7 +13,8 @@ import {
 import { hasSameOrigin } from "../security"
 import { screenCoreRequest, type CoreAnswer } from "./core"
 import { retryUnsavedRevocation, screenMode, sharingGeneration, unsavedScreenSetting } from "./settings"
-import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
+import type { ScreenActor } from "./actorHeader"
+import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput } from "./state"
 
 /** A refusal or failure with the status and code the routes answer and the CLI explains. */
 export class ScreenRefusal extends Error {
@@ -44,27 +44,6 @@ export function isDirectScreenRequest(req: IncomingMessage): boolean {
   if (req.headers[HUB_FORWARDED_HEADER] !== undefined) return false
   if (req.headers.authorization?.startsWith("Bearer ")) return false
   return hasSameOrigin(req)
-}
-
-const MAX_ACTOR_FIELD = 200
-/** The longest actor header read; a longer one names nobody. */
-export const MAX_ACTOR_HEADER = 1024
-
-/** The label-only actor a hub names; never used to decide access. */
-export function screenActorFrom(req: IncomingMessage): ScreenActor {
-  const raw = req.headers[SCREEN_ACTOR_HEADER]
-  if (typeof raw !== "string" || raw.length > MAX_ACTOR_HEADER) return {}
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    const field = (value: unknown) => (typeof value === "string" && value && value.length <= MAX_ACTOR_FIELD ? value : undefined)
-    const sessionId = field(parsed?.sessionId)
-    const device = field(parsed?.device)
-    // Checked where it is shown: cleanAgentName.
-    const name = typeof parsed?.name === "string" ? parsed.name : undefined
-    return { ...(sessionId ? { sessionId } : {}), ...(device ? { device } : {}), ...(name ? { name } : {}) }
-  } catch {
-    return {}
-  }
 }
 
 // ── Core answers ────────────────────────────────────────────────────────────
