@@ -12,7 +12,9 @@ const hoisted = vi.hoisted(() => ({
   endpoint: null as CoreEndpoint | null,
   callDevice: vi.fn(),
   deviceJson: vi.fn(),
+  title: vi.fn(async (_id: string): Promise<string | null> => null),
 }))
+vi.mock("../../sessionPaths", () => ({ sessionTitleById: hoisted.title }))
 vi.mock("../../core/supervisor", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../core/supervisor")>()),
   whenCoreReady: async () => hoisted.endpoint!,
@@ -71,6 +73,8 @@ beforeEach(async () => {
   core.reset()
   hoisted.callDevice.mockReset()
   hoisted.deviceJson.mockReset()
+  hoisted.title.mockReset()
+  hoisted.title.mockResolvedValue(null)
   await setScreenMode("control")
 })
 afterEach(() => rm(dir, { recursive: true, force: true }))
@@ -135,6 +139,15 @@ describe("cogpit-session screen on this computer", () => {
     if (process.platform !== "win32") expect((await stat(String(shot.path))).mode & 0o777).toBe(0o600)
     expect(Object.fromEntries(core.requests.at(-1)!.query)).toEqual({ maxWidth: "1568", maxHeight: "1568", format: "jpeg" })
     expect(screenHostState().presence).toEqual([expect.objectContaining({ kind: "agent", sessionId: "s-agent", control: false })])
+  })
+
+  it("labels the agent with its session's title, or its short id without one", async () => {
+    await output(["shot"])
+    expect(screenHostState().presence[0]).toMatchObject({ label: "Agent s-agent" })
+    hoisted.title.mockResolvedValue("Fix the login bug")
+    await output(["shot"])
+    expect(hoisted.title).toHaveBeenLastCalledWith("s-agent")
+    expect(screenHostState().presence[0]).toMatchObject({ label: "Fix the login bug" })
   })
 
   it("keeps a png, another display and a smaller size when asked, and says to reuse --max", async () => {
@@ -259,6 +272,16 @@ describe("cogpit-session screen --device", () => {
     expect(JSON.parse(call.body.toString())).toEqual({ display: "d1", events: [{ type: "click", x: 0.5, y: 0.5, button: "left", count: 1 }] })
     // Presence is the device's to record.
     expect(screenHostState().presence).toEqual([])
+  })
+
+  it("sends the session's title to a device as ASCII, cut to 80 characters", async () => {
+    deviceAnswers()
+    const title = `Fix 🚀 the naïve — ${"x".repeat(100)}`
+    hoisted.title.mockResolvedValue(title)
+    await run(["shot", "--device", "laptop"])
+    const header = (hoisted.callDevice.mock.calls.at(-1)![1] as { headers: Record<string, string> }).headers[SCREEN_ACTOR_HEADER]!
+    expect(header).toMatch(/^[\x20-\x7e]+$/)
+    expect(JSON.parse(header)).toEqual({ sessionId: "s-agent", device: getDeviceName(), name: [...title].slice(0, 80).join("") })
   })
 
   it("names the device when it refuses", async () => {

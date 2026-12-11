@@ -17,12 +17,15 @@ export const AGENT_PRESENCE_MS = 30_000
 
 export interface ScreenActor {
   sessionId?: string
+  /** The session's title where the caller knows it, for the label only. */
+  name?: string
   /** The device the actor came from, when it came through the hub. */
   device?: string
 }
 
 interface AgentPresence {
   sessionId: string
+  name?: string
   device?: string
   since: string
   shotAt: number
@@ -50,8 +53,13 @@ function agentKey(sessionId: string, device: string | undefined): string {
   return device ? `${device}\u0000${sessionId}` : sessionId
 }
 
+const MAX_LABEL_NAME = 60
+
 function agentLabel(agent: AgentPresence): string {
-  const name = `Agent ${agent.sessionId.slice(0, 8)}`
+  const title = [...(agent.name?.replace(/\s+/g, " ").trim() ?? "")]
+  const name = title.length === 0
+    ? `Agent ${agent.sessionId.slice(0, 8)}`
+    : title.length > MAX_LABEL_NAME ? `${title.slice(0, MAX_LABEL_NAME - 1).join("").trimEnd()}…` : title.join("")
   return agent.device ? `${name} on ${agent.device}` : name
 }
 
@@ -163,6 +171,7 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
     agents.set(key, agent)
     recordScreenStart("agent", Boolean(actor.device))
   }
+  if (actor.name) agent.name = actor.name
   if (input) {
     agent.inputAt = at
     activity = {

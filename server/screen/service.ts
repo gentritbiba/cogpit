@@ -57,7 +57,8 @@ export function screenActorFrom(req: IncomingMessage): ScreenActor {
     const field = (value: unknown) => (typeof value === "string" && value && value.length <= MAX_ACTOR_FIELD ? value : undefined)
     const sessionId = field(parsed?.sessionId)
     const device = field(parsed?.device)
-    return { ...(sessionId ? { sessionId } : {}), ...(device ? { device } : {}) }
+    const name = field(parsed?.name)
+    return { ...(sessionId ? { sessionId } : {}), ...(device ? { device } : {}), ...(name ? { name } : {}) }
   } catch {
     return {}
   }

@@ -99,7 +99,7 @@ function postInput(body: unknown, headers: Record<string, string> = {}) {
   return api("/input", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
 }
 
-const agentHeader = (sessionId: string, device?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}) }) })
+const agentHeader = (sessionId: string, device?: string, name?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}), ...(name !== undefined ? { name } : {}) }) })
 
 describe("/api/screen settings", () => {
   it("is off until a person at this computer turns it on, and keeps the mode in an owner-only file", async () => {
@@ -246,6 +246,21 @@ describe("agent presence and activity", () => {
     expect(screenHostState().presence).toEqual([])
     noteAgent({ sessionId: "current" }, sharingGeneration(), { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "current" })])
+  })
+
+  it("labels an agent by its session's title where the caller sent one, else by its short id", async () => {
+    await setScreenMode("view")
+    const long = `Port the ${"very ".repeat(20)}long title`
+    await api("/screenshot", { headers: agentHeader("agent-a", "laptop", "Fix  the\nlogin bug") })
+    await api("/screenshot", { headers: agentHeader("agent-b", undefined, long) })
+    await api("/screenshot", { headers: agentHeader("agent-c-0123456789", undefined, "   ") })
+    const labels = Object.fromEntries(screenHostState().presence.map((each) => [each.sessionId, each.label]))
+    expect(labels["agent-a"]).toBe("Fix the login bug on laptop")
+    expect(labels["agent-b"]).toBe(`${long.slice(0, 59).trimEnd()}…`)
+    expect(labels["agent-c-0123456789"]).toBe("Agent agent-c-")
+    // A later call with a new title relabels it.
+    await api("/screenshot", { headers: agentHeader("agent-a", "laptop", "Renamed") })
+    expect(screenHostState().presence.find((each) => each.sessionId === "agent-a")?.label).toBe("Renamed on laptop")
   })
 
   it("records nothing for a call that names no agent", async () => {

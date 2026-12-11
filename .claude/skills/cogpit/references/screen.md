@@ -11,8 +11,8 @@ desktop apps a browser cannot reach. For web pages, use the
   `off`, `view` (screenshots only) or `control`. You cannot change it; when a
   command says sharing is off or view only, ask the user.
 - Never act on a screen a person is using unless they asked you to. People at
-  the computer see a banner with your session while you watch or act, and can
-  press Stop, which turns sharing off.
+  the computer see a banner naming your session by its title while you watch or
+  act, and can press Stop, which turns sharing off.
 - Only an admin of that computer may use its screen.
 
 ## Look, then act
