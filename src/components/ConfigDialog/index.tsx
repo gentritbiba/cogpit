@@ -34,6 +34,7 @@ import { ExecutableSection } from "./ExecutableSection"
 import { AccountSection } from "./AccountSection"
 import { SearchSection } from "./SearchSection"
 import { SlackSection } from "./SlackSection"
+import { ScreenSharingSection } from "./ScreenSharingSection"
 import { AgentsSection } from "./AgentsSection"
 import {
   DEFAULT_EXECUTABLE_CHOICE,
@@ -380,6 +381,9 @@ export function ConfigDialog({ open, currentPath, onClose, onSaved }: ConfigDial
           <SearchSection disabled={!canWriteConfig} />
 
           <SlackSection disabled={!canWriteConfig} />
+
+          {/* Screen sharing changes only on the machine itself, and only by its administrator. */}
+          {!remoteDevice && canWriteConfig && <ScreenSharingSection />}
 
           {/* Network Access — hidden for remote devices: changing it through the
               proxy would revoke the very sessions this hub depends on. Hidden

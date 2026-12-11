@@ -13,11 +13,14 @@ directories:
 
 asar: true
 # cogpit-core (docs/architecture/rust-core.md) runs as its own process, so it
-# ships outside the asar. extraResources only warns about a missing source;
-# afterPack refuses to package an app without it.
+# ships outside the asar, with the NOTICE its third-party code requires.
+# extraResources only warns about a missing source; afterPack refuses to
+# package an app without either.
 extraResources:
   - from: core-dist/${platform}-${arch}
     to: bin
+  - from: NOTICE
+    to: NOTICE
 afterPack: ./build/requireCore.mjs
 # "maximum" made the Linux packaging step take ~7 min per target in CI
 # (compression-bound); "normal" is 2-4x faster for a few percent larger

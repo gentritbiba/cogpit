@@ -2,62 +2,10 @@
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{HeaderMap, Method, Request, StatusCode};
-use core_screen::{ScreenState, router};
-use http_body_util::BodyExt;
+use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-use common::{jpeg_size, state};
-
-struct Answer {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Answer {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn header(&self, name: &str) -> &str {
-        self.headers[name].to_str().unwrap()
-    }
-}
-
-async fn call(state: &ScreenState, method: Method, uri: &str, body: Option<&str>) -> Answer {
-    let request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("content-type", "application/json")
-        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_owned())))
-        .unwrap();
-    let response = router(state.clone()).oneshot(request).await.unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
-    Answer {
-        status,
-        headers,
-        body,
-    }
-}
-
-async fn get(state: &ScreenState, uri: &str) -> Answer {
-    call(state, Method::GET, uri, None).await
-}
-
-async fn post(state: &ScreenState, uri: &str, body: Value) -> Answer {
-    call(state, Method::POST, uri, Some(&body.to_string())).await
-}
+use common::{Answer, call, get, jpeg_size, post, state};
 
 fn assert_error(answer: &Answer, status: u16, code: &str) {
     assert_eq!(
@@ -118,6 +66,24 @@ async fn an_unknown_backend_is_unavailable_everywhere() {
         &get(&state, "/fake/events").await,
         501,
         "SCREEN_UNSUPPORTED",
+    );
+    assert_error(
+        &post(&state, "/fake/stop", json!({})).await,
+        501,
+        "SCREEN_UNSUPPORTED",
+    );
+}
+
+#[tokio::test]
+async fn the_fake_stops_the_captures_of_displays_it_has() {
+    let (state, _data) = state("fake");
+    let one = post(&state, "/fake/stop?display=fake-2", json!({})).await;
+    assert_eq!(one.status, 204);
+    assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
+    assert_error(
+        &post(&state, "/fake/stop?display=nope", json!({})).await,
+        404,
+        "SCREEN_DISPLAY_NOT_FOUND",
     );
 }
 

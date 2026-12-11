@@ -170,6 +170,8 @@ fn expand_one(event: RequestEvent, steps: &mut Vec<Step>) -> Result<(), String> 
             if text.chars().count() > MAX_TEXT_CHARS {
                 return Err(format!("text is longer than {MAX_TEXT_CHARS} characters"));
             }
+            // Every line break reaches backends as `\n`, which they type as Enter.
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
             inject(InputEvent::Text { text });
         }
         RequestEvent::Click {
@@ -373,6 +375,17 @@ mod tests {
                     text: "héllo ✓".into()
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn text_line_breaks_all_become_newlines() {
+        let steps = parse(json!([{ "type": "text", "text": "a\r\nb\rc\nd" }])).unwrap();
+        assert_eq!(
+            injected(&steps),
+            vec![InputEvent::Text {
+                text: "a\nb\nc\nd".into()
+            }]
         );
     }
 

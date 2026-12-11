@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use common::{jpeg_size, state};
+use common::{jpeg_size, post, state};
 
 const WAIT: Duration = Duration::from_secs(20);
 /// Long enough for a frame that should not come to have come.
@@ -356,10 +356,39 @@ async fn an_unavailable_screen_says_why_and_closes() {
     assert_eq!(hello["status"]["available"], false);
     let error = viewer.text().await;
     assert_eq!(error["code"], "SCREEN_UNAVAILABLE");
-    assert!(matches!(
-        viewer.receive(WAIT).await,
-        Some(Incoming::Closed) | None
-    ));
+    assert!(matches!(viewer.receive(WAIT).await, Some(Incoming::Closed)));
+}
+
+#[tokio::test]
+async fn a_capture_the_person_stopped_says_so_and_closes() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    viewer.text().await;
+    let (header, _) = viewer.frame().await;
+    viewer.ack(&header).await;
+    assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
+    let error = viewer.text().await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "SCREEN_STOPPED");
+    assert!(matches!(viewer.receive(WAIT).await, Some(Incoming::Closed)));
+}
+
+#[tokio::test]
+async fn the_person_stopping_one_display_ends_every_viewers_stream() {
+    let (state, _data) = state("fake");
+    let addr = serve(state.clone()).await;
+    let mut first = Viewer::connect(addr, "?display=fake-1").await;
+    let mut second = Viewer::connect(addr, "?display=fake-2").await;
+    for viewer in [&mut first, &mut second] {
+        viewer.text().await;
+        let (header, _) = viewer.frame().await;
+        viewer.ack(&header).await;
+    }
+    let stopped = post(&state, "/fake/stop?display=fake-1", json!({})).await;
+    assert_eq!(stopped.status, 204);
+    for viewer in [&mut first, &mut second] {
+        assert_eq!(viewer.text().await["code"], "SCREEN_STOPPED");
+        assert!(matches!(viewer.receive(WAIT).await, Some(Incoming::Closed)));
+    }
 }
 
 #[tokio::test]

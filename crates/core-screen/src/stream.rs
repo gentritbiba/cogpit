@@ -274,6 +274,12 @@ impl View {
         (snapshot.error.is_none() && (self.resend || unsent)).then(|| frame.clone())
     }
 
+    fn closed(&self) -> bool {
+        self.subscription
+            .as_ref()
+            .is_some_and(|subscription| subscription.snapshot.borrow().closed)
+    }
+
     async fn changed(&mut self) -> bool {
         match &mut self.subscription {
             Some(subscription) => subscription.snapshot.changed().await.is_ok(),
@@ -317,6 +323,19 @@ enum Change {
 
 async fn send(socket: &mut WebSocket, message: Message) -> bool {
     socket.send(message).await.is_ok()
+}
+
+/// Tells the viewer about `change`; false once the socket is done.
+async fn tell(socket: &mut WebSocket, change: Change) -> bool {
+    match change {
+        Change::Nothing => true,
+        Change::Error(message) => send(socket, message).await,
+        Change::Ended(message) => {
+            let _ = send(socket, message).await;
+            let _ = socket.send(Message::Close(None)).await;
+            false
+        }
+    }
 }
 
 async fn send_json(socket: &mut WebSocket, value: serde_json::Value) -> bool {
@@ -430,7 +449,11 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
                         {
                             break;
                         }
-                        configure(&state, &backend, &displays, &mut settings, &mut pacer, &mut view, &request)
+                        let configured = configure(&state, &backend, &displays, &mut settings, &mut pacer, &mut view, &request);
+                        if !tell(&mut socket, view.take_change(true)).await {
+                            break;
+                        }
+                        configured
                     }
                     ClientMessage::Input { events } => queue_input(&input, &view, events),
                 };
@@ -440,18 +463,8 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
                     break;
                 }
             }
-            alive = view.changed() => match view.take_change(alive) {
-                Change::Nothing => {}
-                Change::Error(message) => {
-                    if !send(&mut socket, message).await {
-                        break;
-                    }
-                }
-                Change::Ended(message) => {
-                    let _ = send(&mut socket, message).await;
-                    let _ = socket.send(Message::Close(None)).await;
-                    break;
-                }
+            alive = view.changed() => if !tell(&mut socket, view.take_change(alive)).await {
+                break;
             },
             () = sleep_until(due), if due.is_some() => {
                 let Some(message) = next_frame(&mut view, &mut pacer, &settings).await else { continue };
@@ -587,7 +600,16 @@ fn configure(
             .is_some_and(|id| id != subscription.display())
     });
     if switching {
-        *view = View::watching(Some(watch(state, backend, displays, &next)?));
+        // A capture that ended (the person stopped it) stays in `view` for
+        // the caller to report, also when it ends while the new one starts.
+        if view.closed() {
+            return Ok(());
+        }
+        let switched = View::watching(Some(watch(state, backend, displays, &next)?));
+        if view.closed() {
+            return Ok(());
+        }
+        *view = switched;
     } else if let Some(subscription) = &view.subscription {
         subscription.raise_fps(next.fps);
     }
@@ -600,6 +622,7 @@ fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::ScreenConfig;
 
     #[test]
     fn the_pacer_waits_for_acks_and_spaces_frames() {
@@ -677,5 +700,50 @@ mod tests {
             json!({ "type": "frame", "seq": 3, "display": "d", "width": 2, "height": 1, "sourceWidth": 4, "sourceHeight": 2 })
         );
         assert_eq!(&message[4 + length..], &[0xff, 0xd8]);
+    }
+
+    #[tokio::test]
+    async fn switching_away_from_a_capture_that_ended_keeps_it_to_report() {
+        let wait = Duration::from_secs(10);
+        let data = tempfile::tempdir().unwrap();
+        let state = ScreenState::new(ScreenConfig {
+            data_dir: data.path().to_path_buf(),
+            backend: Some("fake".into()),
+        });
+        let backend = state.backend().unwrap();
+        let displays = backend.displays().unwrap();
+        let mut settings = Settings::new(&StreamQuery::default()).unwrap();
+        let mut pacer = Pacer::new(settings.fps);
+        let subscription = watch(&state, &backend, &displays, &settings).unwrap();
+        let mut view = View::watching(Some(subscription));
+        let watched = view.subscription.as_mut().unwrap();
+        watched.fresh_frame(wait).await.unwrap();
+
+        state.fake().unwrap().stop_captures(Some("fake-1")).unwrap();
+        tokio::time::timeout(wait, watched.snapshot.wait_for(|snapshot| snapshot.closed))
+            .await
+            .unwrap()
+            .unwrap();
+        let request = StreamQuery {
+            display: Some("fake-2".into()),
+            ..StreamQuery::default()
+        };
+        configure(
+            &state,
+            &backend,
+            &displays,
+            &mut settings,
+            &mut pacer,
+            &mut view,
+            &request,
+        )
+        .unwrap();
+
+        assert_eq!(view.subscription.as_ref().unwrap().display(), "fake-1");
+        assert!(matches!(
+            view.take_change(true),
+            Change::Ended(Message::Text(text)) if text.contains("SCREEN_STOPPED")
+        ));
+        state.captures().close(wait);
     }
 }
