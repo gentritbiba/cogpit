@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { ScreenHostState } from "../../../../shared/screen/types"
 
 const api = vi.hoisted(() => ({ fetchScreenStatus: vi.fn(), setScreenMode: vi.fn() }))
 vi.mock("@/lib/screenApi", () => api)
+const live = vi.hoisted(() => ({ state: null as ScreenHostState | null }))
+vi.mock("@/hooks/useScreenEvents", () => ({ useScreenEvents: () => live.state }))
 
 const { ScreenSharingSection } = await import("../ScreenSharingSection")
 
@@ -16,7 +19,10 @@ async function openSection() {
 }
 
 describe("ScreenSharingSection", () => {
-  afterEach(() => vi.clearAllMocks())
+  afterEach(() => {
+    vi.clearAllMocks()
+    live.state = null
+  })
 
   it("stays out of the dialog on a server without Screen", async () => {
     api.fetchScreenStatus.mockResolvedValue({ ok: false, status: 404, code: null, error: "Not found" })
@@ -36,6 +42,38 @@ describe("ScreenSharingSection", () => {
 
     await waitFor(() => expect(api.setScreenMode).toHaveBeenCalledWith("local", "control"))
     expect(screen.getByRole("radio", { name: /View and control/ })).toBeChecked()
+  })
+
+  it("follows the mode as it changes while the dialog is open, as after Stop on the banner", async () => {
+    api.fetchScreenStatus.mockResolvedValue(statusWith("control"))
+    live.state = { mode: "control", presence: [], agentActivity: null }
+    const { rerender } = render(<ScreenSharingSection />)
+    fireEvent.click(await screen.findByRole("button", { name: /Screen sharing/ }))
+    expect(screen.getByRole("radio", { name: /View and control/ })).toBeChecked()
+
+    live.state = { mode: "off", presence: [], agentActivity: null }
+    act(() => rerender(<ScreenSharingSection />))
+    expect(screen.getByRole("radio", { name: /^Off/ })).toBeChecked()
+  })
+
+  it("keeps a Stop that arrives while the first read or a save is still out", async () => {
+    let answer: (value: unknown) => void = () => {}
+    api.fetchScreenStatus.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    live.state = { mode: "off", presence: [], agentActivity: null }
+    const { rerender } = render(<ScreenSharingSection />)
+    await act(async () => answer(statusWith("control")))
+    fireEvent.click(await screen.findByRole("button", { name: /Screen sharing/ }))
+    expect(screen.getByRole("radio", { name: /^Off/ })).toBeChecked()
+
+    let saved: (value: unknown) => void = () => {}
+    api.setScreenMode.mockReturnValue(new Promise((resolve) => { saved = resolve }))
+    fireEvent.click(screen.getByRole("radio", { name: /^View only/ }))
+    live.state = { mode: "view", presence: [], agentActivity: null }
+    act(() => rerender(<ScreenSharingSection />))
+    live.state = { mode: "off", presence: [], agentActivity: null }
+    act(() => rerender(<ScreenSharingSection />))
+    await act(async () => saved({ ok: true, value: {} }))
+    expect(screen.getByRole("radio", { name: /^Off/ })).toBeChecked()
   })
 
   it("goes back to the saved choice when saving fails", async () => {

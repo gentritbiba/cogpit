@@ -20,7 +20,9 @@ import {
   isLocalPasteShortcut,
   isMacPlatform,
   isReleaseShortcut,
+  MAX_PASTE_CHARS,
   normalizedPoint,
+  pasteEvents,
   screenButton,
   wheelNotches,
   type ScreenScale,
@@ -47,6 +49,8 @@ interface ScreenViewportProps {
   onSizeChange: (width: number, height: number, dpr: number) => void
   /** Where an agent's input just landed, normalized to the display on show. */
   ping?: { stamp: string; x: number; y: number } | null
+  /** Something the person should know, such as a paste too long to type. */
+  onNotice?: (message: string) => void
   /** Drawn over the visible part of the screen. */
   children?: ReactNode
   className?: string
@@ -54,7 +58,7 @@ interface ScreenViewportProps {
 
 const KEYBOARD_HINT = "Keyboard goes to the screen · Shift+Esc to release"
 
-export function ScreenViewport({ frame, control, paused = false, scale, input, onSizeChange, ping, children, className }: ScreenViewportProps) {
+export function ScreenViewport({ frame, control, paused = false, scale, input, onSizeChange, ping, onNotice, children, className }: ScreenViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const pendingMove = useRef<{ clientX: number; clientY: number } | null>(null)
@@ -226,7 +230,11 @@ export function ScreenViewport({ frame, control, paused = false, scale, input, o
     releaseHeld()
   }, [paused, releaseHeld])
 
-  const pasteText = useCallback((text: string) => input([{ type: "text", text }]), [input])
+  const pasteText = useCallback((text: string) => {
+    const events = pasteEvents(text)
+    if (events === null) onNotice?.(`That paste is too long to type: at most ${MAX_PASTE_CHARS.toLocaleString("en-US")} characters at a time.`)
+    else input(events)
+  }, [input, onNotice])
   useFocusedPaste(focused && control && !paused, pasteText)
 
   const canvasStyle = scale === "actual" ? { width: rect.width, height: rect.height } : undefined

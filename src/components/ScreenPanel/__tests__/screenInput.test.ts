@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  pasteEvents,
   actualSizeRect,
   isReleaseShortcut,
   normalizedPoint,
@@ -72,5 +73,11 @@ describe("screenInput", () => {
     const codes = SPECIAL_KEYS.flatMap((combo) => combo.keys)
     expect(codes.every((code) => /^[A-Z][A-Za-z0-9]+$/.test(code))).toBe(true)
     expect(SPECIAL_KEYS.find((combo) => combo.label === "Ctrl+Alt+Delete")?.keys).toEqual(["ControlLeft", "AltLeft", "Delete"])
+  })
+
+  it("never parts a Windows line ending between two text events", () => {
+    const text = "a".repeat(9_999) + "\r\nb\rc"
+    const events = pasteEvents(text)!
+    expect(events.map((event) => event.type === "text" && event.text)).toEqual(["a".repeat(9_999) + "\n", "b\nc"])
   })
 })

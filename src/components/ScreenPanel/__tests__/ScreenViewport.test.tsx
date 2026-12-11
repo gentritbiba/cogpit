@@ -33,6 +33,7 @@ function setup(props: Partial<Parameters<typeof ScreenViewport>[0]> = {}) {
       scale={props.scale ?? "fit"}
       input={props.input ?? input}
       onSizeChange={props.onSizeChange ?? vi.fn()}
+      onNotice={props.onNotice}
     />,
   )
   return { input, ...view }
@@ -227,6 +228,24 @@ describe("ScreenViewport", () => {
     document.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
     expect(sent(input)).toEqual([{ type: "text", text: "héllo ✓" }])
+  })
+
+  it("splits a long paste into text events by character, and refuses one too long to type", () => {
+    const notice = vi.fn()
+    const { input } = setup({ onNotice: notice })
+    act(() => canvas().focus())
+    const paste = (text: string) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true })
+      Object.defineProperty(event, "clipboardData", { value: { getData: () => text } })
+      document.dispatchEvent(event)
+    }
+    paste("😀".repeat(10_001))
+    expect(sent(input)).toEqual([{ type: "text", text: "😀".repeat(10_000) }, { type: "text", text: "😀" }])
+
+    input.mockClear()
+    paste("a".repeat(100_001))
+    expect(input).not.toHaveBeenCalled()
+    expect(notice).toHaveBeenCalledWith("That paste is too long to type: at most 100,000 characters at a time.")
   })
 
   it("only paints in view mode", () => {
