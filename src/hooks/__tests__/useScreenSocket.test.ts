@@ -144,6 +144,20 @@ describe("useScreenSocket", () => {
     expect(result.current.error).toBeNull()
   })
 
+  it("keeps an error that came after a frame still decoding", async () => {
+    let resolve: (bitmap: ImageBitmap) => void = () => {}
+    vi.stubGlobal("createImageBitmap", vi.fn(() => new Promise<ImageBitmap>((done) => { resolve = done })))
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => {
+      MockWebSocket.latest().open()
+      MockWebSocket.latest().emit(frameBuffer(1))
+      emit({ type: "error", code: "SCREEN_DISPLAY_NOT_FOUND", message: "No such display" })
+    })
+    await act(async () => resolve({ close: vi.fn() } as unknown as ImageBitmap))
+    expect(result.current.frame?.header.seq).toBe(1)
+    expect(result.current.error?.code).toBe("SCREEN_DISPLAY_NOT_FOUND")
+  })
+
   it("sends input as one batch and skips an empty one", () => {
     const { result } = renderHook(() => useScreenSocket("local"))
     act(() => MockWebSocket.latest().open())

@@ -92,12 +92,13 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
     }
 
     let opened = 0
+    /** Messages in socket order, so a slow decode is placed before or after an error. */
+    let received = 0
+    let errorAt = 0
     let shown: ScreenFrame | null = null
     const publish = (next: ScreenFrame) => {
       shown = next
       setFrame(next)
-      // The core sends a frame after an error once it has recovered.
-      setError(null)
     }
     // One sink per connection: a decode still running when it drops never becomes the picture.
     let sink = createFrameSink<ScreenFrame>(publish)
@@ -111,12 +112,18 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
       }
       const { header } = decoded
       const from = opened
-      sink.push(decoded.jpeg, (bitmap) => ({ bitmap, header, connection: from }), () => {
+      const arrived = ++received
+      sink.push(decoded.jpeg, (bitmap) => {
+        // The core sends a frame after an error once it has recovered.
+        if (arrived > errorAt) setError(null)
+        return { bitmap, header, connection: from }
+      }, () => {
         reply(JSON.stringify({ type: "ack", seq: header.seq } satisfies ScreenClientMessage))
       })
     }
 
     function receiveText(raw: string): void {
+      received += 1
       const message = parseServerMessage(raw)
       if (!message) return
       switch (message.type) {
@@ -132,6 +139,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
           if (isScreenHostState(message.state)) setHostState(message.state)
           break
         case "error":
+          errorAt = received
           setError({ code: message.code, message: message.message })
           if (message.code === "SCREEN_STOPPED") {
             stoppedRef.current = true

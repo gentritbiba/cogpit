@@ -142,8 +142,9 @@ describe("ScreenViewport", () => {
     const { input } = setup()
     fireEvent.keyDown(canvas(), { key: "é", code: "" })
     fireEvent.keyUp(canvas(), { key: "é", code: "" })
+    fireEvent.keyDown(canvas(), { key: "😀", code: "" })
     fireEvent.keyDown(canvas(), { key: "Unidentified", code: "" })
-    expect(sent(input)).toEqual([{ type: "text", text: "é" }])
+    expect(sent(input)).toEqual([{ type: "text", text: "é" }, { type: "text", text: "😀" }])
   })
 
   it("sends plain Escape to the screen and lets Shift+Escape give the keyboard back", () => {
