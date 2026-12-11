@@ -1,5 +1,5 @@
 import { memo } from "react"
-import { ClipboardCopy, Eye, Keyboard, Maximize, Minimize, Monitor, MousePointer2, Scan, Square, X } from "lucide-react"
+import { ClipboardCopy, Ellipsis, Eye, Keyboard, Maximize, Minimize, Monitor, MousePointer2, Scan, Square, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -7,6 +7,9 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -41,6 +44,8 @@ export interface ScreenToolbarProps {
   fullscreenRoot: HTMLElement | null
   onFullscreen: () => void
   onClose: () => void
+  /** Too narrow for every button: size, clipboard and full screen go into a menu. */
+  narrow?: boolean
 }
 
 function displayLabel(display: ScreenDisplay): string {
@@ -54,7 +59,7 @@ function DisplayPicker({ displays, display, onDisplay, container }: Pick<ScreenT
   }
   return (
     <Select value={display ?? undefined} onValueChange={(value) => value && onDisplay(value)}>
-      <SelectTrigger size="sm" aria-label="Display" className="max-w-56 min-w-0">
+      <SelectTrigger size="sm" aria-label="Display" className="max-w-56 min-w-16">
         <SelectValue>
           <span className="truncate">{selected ? displayLabel(selected) : "Display"}</span>
         </SelectValue>
@@ -88,6 +93,36 @@ function SpecialKeysMenu({ onSendKeys, keysReady, container }: Pick<ScreenToolba
   )
 }
 
+function MoreMenu({ scale, onScale, onCopyClipboard, fullscreen, onFullscreen, container }: Pick<ScreenToolbarProps, "scale" | "onScale" | "onCopyClipboard" | "onFullscreen"> & {
+  fullscreen: boolean
+  container: HTMLElement | undefined
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="More" title="More" />}>
+        <Ellipsis data-icon="inline-start" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-60" container={container}>
+        <DropdownMenuRadioGroup
+          value={scale}
+          onValueChange={(next) => {
+            if (next === "fit" || next === "actual") onScale(next)
+          }}
+        >
+          <DropdownMenuRadioItem value="fit"><Scan />Fit to panel</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="actual"><Square />Actual size (1:1)</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        {onCopyClipboard && <DropdownMenuItem onClick={onCopyClipboard}><ClipboardCopy />Copy the screen’s clipboard</DropdownMenuItem>}
+        <DropdownMenuItem onClick={onFullscreen}>
+          {fullscreen ? <Minimize /> : <Maximize />}
+          {fullscreen ? "Exit full screen" : "Full screen"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 export const ScreenToolbar = memo(function ScreenToolbar({
   live,
   displays,
@@ -104,30 +139,33 @@ export const ScreenToolbar = memo(function ScreenToolbar({
   fullscreenRoot,
   onFullscreen,
   onClose,
+  narrow = false,
 }: ScreenToolbarProps) {
   const fullscreen = fullscreenRoot !== null
   return (
     <div className="@container/screen-bar flex h-10 shrink-0 items-center gap-1.5 border-b px-2">
-      <Monitor aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      {!narrow && <Monitor aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
       {live ? <DisplayPicker displays={displays} display={display} onDisplay={onDisplay} container={fullscreenRoot ?? undefined} /> : <span className="text-xs font-medium">Screen</span>}
       <span className="flex-1" />
 
       {live && (
         <>
-          <ToggleGroup
-            aria-label="Size"
-            value={[scale]}
-            onValueChange={(values) => {
-              const next = values[0]
-              if (next === "fit" || next === "actual") onScale(next)
-            }}
-            variant="outline"
-            size="sm"
-            spacing={0}
-          >
-            <ToggleGroupItem value="fit" aria-label="Fit to panel" title="Fit to panel"><Scan /></ToggleGroupItem>
-            <ToggleGroupItem value="actual" aria-label="Actual size" title="Actual size (1:1)"><Square /></ToggleGroupItem>
-          </ToggleGroup>
+          {!narrow && (
+            <ToggleGroup
+              aria-label="Size"
+              value={[scale]}
+              onValueChange={(values) => {
+                const next = values[0]
+                if (next === "fit" || next === "actual") onScale(next)
+              }}
+              variant="outline"
+              size="sm"
+              spacing={0}
+            >
+              <ToggleGroupItem value="fit" aria-label="Fit to panel" title="Fit to panel"><Scan /></ToggleGroupItem>
+              <ToggleGroupItem value="actual" aria-label="Actual size" title="Actual size (1:1)"><Square /></ToggleGroupItem>
+            </ToggleGroup>
+          )}
 
           {canControl && (
             <ToggleGroup
@@ -143,32 +181,45 @@ export const ScreenToolbar = memo(function ScreenToolbar({
             >
               <ToggleGroupItem value="view" aria-label="View only" title="View only">
                 <Eye />
-                <span className="hidden @md/screen-bar:inline">View</span>
+                <span className="hidden @lg/screen-bar:inline">View</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="control" aria-label="Control" title="Send your mouse and keyboard to the screen">
                 <MousePointer2 />
-                <span className="hidden @md/screen-bar:inline">Control</span>
+                <span className="hidden @lg/screen-bar:inline">Control</span>
               </ToggleGroupItem>
             </ToggleGroup>
           )}
 
           {control && <SpecialKeysMenu onSendKeys={onSendKeys} keysReady={keysReady} container={fullscreenRoot ?? undefined} />}
 
-          {onCopyClipboard && (
+          {narrow && (
+            <MoreMenu
+              scale={scale}
+              onScale={onScale}
+              onCopyClipboard={onCopyClipboard}
+              fullscreen={fullscreen}
+              onFullscreen={onFullscreen}
+              container={fullscreenRoot ?? undefined}
+            />
+          )}
+
+          {!narrow && onCopyClipboard && (
             <Button variant="ghost" size="icon-sm" aria-label="Copy the screen's clipboard" title="Copy the screen’s clipboard" onClick={onCopyClipboard}>
               <ClipboardCopy data-icon="inline-start" />
             </Button>
           )}
 
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={fullscreen ? "Exit full screen" : "Full screen"}
-            title={fullscreen ? "Exit full screen" : "Full screen"}
-            onClick={onFullscreen}
-          >
-            {fullscreen ? <Minimize data-icon="inline-start" /> : <Maximize data-icon="inline-start" />}
-          </Button>
+          {!narrow && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={fullscreen ? "Exit full screen" : "Full screen"}
+              title={fullscreen ? "Exit full screen" : "Full screen"}
+              onClick={onFullscreen}
+            >
+              {fullscreen ? <Minimize data-icon="inline-start" /> : <Maximize data-icon="inline-start" />}
+            </Button>
+          )}
         </>
       )}
 

@@ -49,6 +49,8 @@ const CAPTION_FRESH_MS = 10_000
 /** How long after a status read to read it again while a permission is missing or the screen is unavailable. */
 const RECHECK_MS = 3_000
 const PANEL_UNMEASURED = { width: 0, height: 0, dpr: 1 }
+/** Below this width (CSS px) the toolbar keeps size, clipboard and full screen in a menu. */
+const NARROW_PANEL = 448
 
 function pickDisplay(displays: ScreenDisplay[], wanted: string | null): ScreenDisplay | null {
   return displays.find((display) => display.id === wanted)
@@ -277,6 +279,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         onCopyClipboard={control && core?.clipboard ? copyClipboard : undefined}
         fullscreenRoot={fullscreenRoot}
         onFullscreen={toggleFullscreen}
+        narrow={panelSize.width > 0 && panelSize.width < NARROW_PANEL}
         onClose={closePanel}
       />
       {live && host && <ScreenPresenceRow presence={host.presence} />}

@@ -459,6 +459,43 @@ describe("ScreenPanel", () => {
       vi.useRealTimers()
     })
 
+    it("keeps size, clipboard and full screen in a menu when the panel is narrow", async () => {
+      vi.useFakeTimers()
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue({ left: 0, top: 0, width: 285, height: 400, right: 285, bottom: 400, x: 0, y: 0, toJSON: () => ({}) })
+      renderPanel()
+      act(() => vi.advanceTimersByTime(200))
+      vi.useRealTimers()
+      fireEvent.click(screen.getByRole("button", { name: "Control" }))
+
+      expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull()
+      expect(screen.queryByRole("radio", { name: "Fit to panel" })).toBeNull()
+      expect(screen.getByRole("button", { name: "Send keys" })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "More" }))
+      expect(await screen.findByRole("menuitem", { name: "Full screen" })).toBeInTheDocument()
+      expect(screen.getByRole("menuitem", { name: "Copy the screen’s clipboard" })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Actual size (1:1)" }))
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+      fireEvent.click(screen.getByRole("button", { name: "More" }))
+      expect(await screen.findByRole("menuitemradio", { name: "Actual size (1:1)" })).toHaveAttribute("aria-checked", "true")
+    })
+
+    it("shows the same viewer once, counted", () => {
+      const now = new Date().toISOString()
+      events = {
+        mode: "control",
+        presence: [
+          { kind: "person", label: "this computer", since: now, control: false },
+          { kind: "person", label: "this computer", since: now, control: false },
+        ],
+        agentActivity: null,
+      }
+      renderPanel()
+      const row = screen.getByRole("list", { name: "On this screen now" })
+      expect(row.querySelectorAll("li")).toHaveLength(1)
+      expect(row).toHaveTextContent("this computer (2 windows)watching")
+    })
+
     it("lists who is on the screen and captions the agent's last action", () => {
       const now = new Date().toISOString()
       events = {
