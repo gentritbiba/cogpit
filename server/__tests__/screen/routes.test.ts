@@ -116,8 +116,8 @@ function putClipboard(text: string, headers: Record<string, string> = {}) {
   return api("/clipboard", { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ text }) })
 }
 
-function postWake(body?: unknown, headers: Record<string, string> = {}) {
-  return api("/wake", { method: "POST", headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+function postWake(body: unknown = {}, headers: Record<string, string> = {}) {
+  return api("/wake", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
 }
 
 const agentHeader = (sessionId: string, device?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}) }) })
@@ -251,18 +251,23 @@ describe("POST /api/screen/wake", () => {
     expect((await api("/screenshot")).status).toBe(200)
   })
 
-  it("sends the primary display's wake with no display, and an empty body is one", async () => {
+  it("sends the primary display's wake with no display", async () => {
     await setScreenMode("control")
-    expect((await postWake()).status).toBe(204)
     expect((await postWake({})).status).toBe(204)
-    expect(core.requests.filter((request) => request.path === "/v1/screen/wake").map((request) => request.body)).toEqual([{}, {}])
+    expect(core.requests.filter((request) => request.path === "/v1/screen/wake").map((request) => request.body)).toEqual([{}])
   })
 
   it("checks the display's shape and passes on the core's answer for one it does not know", async () => {
     await setScreenMode("view")
-    const wrong = await postWake({ display: 2 })
-    expect(wrong.status).toBe(400)
-    expect(await wrong.json()).toMatchObject({ code: "INVALID_REQUEST" })
+    for (const body of [{ display: 2 }, [], 42, "d1", null]) {
+      const wrong = await postWake(body)
+      expect(wrong.status, JSON.stringify(body)).toBe(400)
+      expect(await wrong.json()).toMatchObject({ code: "INVALID_REQUEST" })
+    }
+    const empty = await api("/wake", { method: "POST" })
+    expect(empty.status).toBe(400)
+    expect(await empty.json()).toMatchObject({ code: "INVALID_REQUEST" })
+    expect(core.requests.filter((request) => request.path === "/v1/screen/wake")).toEqual([])
     const unknown = await postWake({ display: "d9" })
     expect(unknown.status).toBe(404)
     expect(await unknown.json()).toMatchObject({ code: "SCREEN_DISPLAY_NOT_FOUND" })

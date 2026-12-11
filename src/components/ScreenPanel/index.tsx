@@ -218,8 +218,10 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const ping = useMemo(() => (aimed ? agentPing(activity, shownDisplay) : null), [aimed, activity, shownDisplay])
   const failure = socket.error?.message ?? null
   const lost = streaming && socket.status === "disconnected" && socket.failures >= GIVE_UP_AFTER
-  const asleep = !lost && socket.error?.code === "SCREEN_DISPLAY_ASLEEP" ? socket.error.message : null
-  const problem = failure !== null && failure !== dismissed && asleep === null ? failure : null
+  // Only about the display on show, which is the one Wake display wakes.
+  const asleepDisplay = socket.error?.display ?? displays.find((candidate) => candidate.primary)?.id
+  const asleep = !lost && socket.error?.code === "SCREEN_DISPLAY_ASLEEP" && asleepDisplay === displayId ? socket.error.message : null
+  const problem = failure !== null && failure !== dismissed && socket.error?.code !== "SCREEN_DISPLAY_ASLEEP" ? failure : null
   const reconnecting = streaming && !lost && socket.frame !== null && socket.status !== "connected"
 
   function body() {

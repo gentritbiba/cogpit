@@ -34,6 +34,8 @@ export interface ScreenFrame {
 export interface ScreenSocketError {
   code: ScreenErrorCode
   message: string
+  /** The display this connection was last configured to show when it came; null for the core's default, the primary. */
+  display: string | null
 }
 
 export interface UseScreenSocket {
@@ -77,6 +79,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const [error, setError] = useState<ScreenSocketError | null>(null)
   const socketRef = useRef<ReconnectingSocket | null>(null)
   const stoppedRef = useRef(false)
+  const configuredRef = useRef<string | null>(null)
   /** Bumped by `reconnect`, and by `retry` after a stop, which opens a fresh socket. */
   const [attempt, setAttempt] = useState(0)
 
@@ -142,7 +145,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
           break
         case "error":
           errorAt = received
-          setError({ code: message.code, message: message.message })
+          setError({ code: message.code, message: message.message, display: configuredRef.current })
           if (message.code === "SCREEN_STOPPED") {
             stoppedRef.current = true
             sink.close()
@@ -155,7 +158,10 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
 
     const socket = openReconnectingSocket(screenSocketUrl(deviceId), {
       onStatus: (next, lost) => {
-        if (next === "connected") setConnection(++opened)
+        if (next === "connected") {
+          configuredRef.current = null
+          setConnection(++opened)
+        }
         if (next === "disconnected") {
           sink.close()
           sink = createFrameSink<ScreenFrame>(publish)
@@ -177,7 +183,9 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   }, [deviceId, attempt])
 
   const send = useCallback((message: ScreenClientMessage) => {
-    socketRef.current?.send(JSON.stringify(message))
+    if (socketRef.current?.send(JSON.stringify(message)) && message.type === "configure" && message.display !== undefined) {
+      configuredRef.current = message.display
+    }
   }, [])
   const input = useCallback((events: ScreenInputEvent[]) => {
     if (events.length > 0) socketRef.current?.send(JSON.stringify({ type: "input", events } satisfies ScreenClientMessage))

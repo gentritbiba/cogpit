@@ -251,6 +251,11 @@ async function shotCommand(target: ScreenTarget, args: ParsedArgs): Promise<CliO
   })
 }
 
+/** A plain word as it is, anything else single-quoted, so a command printed for an agent runs as shown. */
+function shellArg(value: string): string {
+  return /^[\w.:@/+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
+}
+
 /** Where the device or the core's own words say what went wrong, in terms of the target. */
 function explain(error: unknown, target: ScreenTarget, display: string | undefined): Error {
   const { where } = target
@@ -261,7 +266,7 @@ function explain(error: unknown, target: ScreenTarget, display: string | undefin
     case "SCREEN_VIEW_ONLY":
       return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
     case "SCREEN_DISPLAY_ASLEEP": {
-      const wake = ["cogpit-session screen wake", display === undefined ? "" : `--display ${display}`, target.device ? `--device "${target.device}"` : ""].filter(Boolean).join(" ")
+      const wake = ["cogpit-session screen wake", display === undefined ? "" : `--display ${shellArg(display)}`, target.device ? `--device ${shellArg(target.device)}` : ""].filter(Boolean).join(" ")
       return new Error(`${(error as Error).message.replace(/\.$/, "")}. Run \`${wake}\` to turn it on, then try again.`)
     }
     case "SCREEN_STOPPED":
