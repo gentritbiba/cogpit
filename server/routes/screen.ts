@@ -5,6 +5,7 @@ import { originalSearch } from "../core/forward"
 import { markDecided, mayActHostWide } from "../edition"
 import { HttpBodyError, MAX_REQUEST_BODY_BYTES, readJsonBody, sendJson, type NextFn, type UseFn } from "../http"
 import { ErrorCodes } from "../lib/routeError"
+import { screenActorFrom } from "../screen/actorHeader"
 import { streamScreenEvents } from "../screen/events"
 import {
   isDirectScreenRequest,
@@ -12,7 +13,6 @@ import {
   readScreenClipboard,
   requireScreenMode,
   ScreenRefusal,
-  screenActorFrom,
   screenStatus,
   sendScreenInput,
   stopScreenSharing,

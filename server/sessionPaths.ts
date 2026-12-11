@@ -3,7 +3,7 @@ import type { AgentKind } from "../shared/session/agent-descriptors"
 import { splitInstanceSessionId } from "../shared/session/instances"
 import { SESSION_LOOKUP_ORDER, allStores, storeFor, storeForDirName } from "./agents"
 import { isSinglePathSegment } from "./agents/containment"
-import { getSessionMeta } from "./sessionMetadata"
+import { getSessionMeta, sessionMetaTitle } from "./sessionMetadata"
 import { sessionFileFor } from "./sessionCatalog"
 
 /**
@@ -91,4 +91,11 @@ export function sessionStorageRoots(): Array<{ kind: AgentKind; root: string; in
     const root = store.sessionsRoot()
     return root ? [{ kind: store.kind, root, ...(store.instanceId ? { instanceId: store.instanceId } : {}) }] : []
   })
+}
+
+/** A session's title as its transcript gives it; null when there is no transcript or no title. */
+export async function sessionTitleById(sessionId: string): Promise<string | null> {
+  const filePath = await findJsonlPath(sessionId)
+  const meta = filePath ? await getSessionMeta(filePath).catch(() => null) : null
+  return meta ? sessionMetaTitle(meta) || null : null
 }

@@ -33,9 +33,10 @@ vi.mock("../../telemetry", async (importOriginal) => ({
 
 import { getDataRoot, setDataRoot } from "../../config"
 import { registerScreenRoutes } from "../../routes/screen"
+import { screenActorHeader } from "../../screen/actorHeader"
 import { __resetScreenServiceForTest, screenStoppedBySystem } from "../../screen/service"
 import { __resetScreenSettingsForTest, sharingGeneration } from "../../screen/settings"
-import { __expireScreenAgentsForTest, __resetScreenStateForTest, AGENT_PRESENCE_MS, noteAgent, screenHostState, setScreenMode } from "../../screen/state"
+import { __expireScreenAgentsForTest, __resetScreenStateForTest, addPerson, AGENT_PRESENCE_MS, markPersonControl, noteAgent, onScreenState, screenAdmission, screenHostState, setScreenMode } from "../../screen/state"
 import { authMiddleware, bodySizeLimit } from "../../security"
 import { attachSocketTransports, type SocketTransports } from "../../socketTransports"
 
@@ -237,15 +238,54 @@ describe("agent presence and activity", () => {
 
   it("does not bring an agent back for a call that finished after Stop, even once sharing is on again", async () => {
     await setScreenMode("control")
-    const admitted = sharingGeneration()
+    const admitted = screenAdmission()
     await setScreenMode("off")
     noteAgent({ sessionId: "late" }, admitted, { summary: "Clicked" })
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
     await setScreenMode("control")
     noteAgent({ sessionId: "late" }, admitted, { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([])
-    noteAgent({ sessionId: "current" }, sharingGeneration(), { summary: "Clicked" })
+    noteAgent({ sessionId: "current" }, screenAdmission(), { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "current" })])
+  })
+
+  it("labels an agent by its session's title where the caller sent one, else by its short id", async () => {
+    await setScreenMode("view")
+    const shot = (sessionId: string, name: unknown, device?: string) =>
+      api("/screenshot", { headers: { [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, name, ...(device ? { device } : {}) })
+        // As the CLI sends it: a header carries ASCII only.
+        .replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`) } })
+    const label = (sessionId: string) => screenHostState().presence.find((each) => each.sessionId === sessionId)?.label
+    const long = `Port the ${"very ".repeat(100)}long title`
+
+    await shot("agent-a", "Fix  the\nlogin bug", "laptop")
+    expect(label("agent-a")).toBe("Fix the login bug on laptop")
+    // A name from another machine: no control or text-direction characters, at most 80 characters.
+    await shot("agent-b", "Fix\u0007 the\u202e bug\u0000\u2066\u061c", undefined)
+    expect(label("agent-b")).toBe("Fix the bug")
+    await shot("agent-c", long)
+    expect(label("agent-c")).toBe(`${[...long].slice(0, 79).join("").trimEnd()}…`)
+    expect([...label("agent-c")!].length).toBeLessThanOrEqual(80)
+    // Missing, not a string, or nothing left once cleaned: no name.
+    for (const [sessionId, name] of [["agent-d-0123", undefined], ["agent-e-0123", 42], ["agent-f-0123", { evil: true }], ["agent-g-0123", " \u0007\u202e "]] as const) {
+      await shot(sessionId, name)
+      expect(label(sessionId)).toBe(`Agent ${sessionId.slice(0, 8)}`)
+    }
+    // A later good name relabels it; a later bad one leaves the label alone.
+    await shot("agent-a", "Renamed", "laptop")
+    expect(label("agent-a")).toBe("Renamed on laptop")
+    await shot("agent-a", "\u0000", "laptop")
+    expect(label("agent-a")).toBe("Renamed on laptop")
+  })
+
+  it("keeps one entry for an agent on another device whose title changes", async () => {
+    await setScreenMode("view")
+    for (const name of ["Fix the login bug", "🚀".repeat(80)]) {
+      await api("/screenshot", { headers: { [SCREEN_ACTOR_HEADER]: screenActorHeader({ sessionId: "agent-r", device: "💻".repeat(80), name }) } })
+    }
+    const agents = screenHostState().presence.filter((each) => each.kind === "agent")
+    expect(agents).toHaveLength(1)
+    expect(agents[0]!.label.startsWith("🚀")).toBe(true)
   })
 
   it("records nothing for a call that names no agent", async () => {
@@ -264,6 +304,73 @@ describe("agent presence and activity", () => {
     await postInput({ events: [{ type: "text", text: "secret" }] }, agentHeader("a"))
     expect(screenHostState().agentActivity).toEqual(expect.objectContaining({ summary: "Typed 6 characters" }))
     expect(screenHostState().agentActivity?.point).toBeUndefined()
+  })
+
+  it("counts nobody as controlling below control, until they send input again", async () => {
+    await setScreenMode("control")
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "x" }] }))
+    await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-v"))
+    await until(() => screenHostState().presence.filter((each) => each.control).length === 2, "both controlling")
+
+    await setScreenMode("view")
+    expect(screenHostState().presence.map((each) => each.control)).toEqual([false, false])
+    await setScreenMode("control")
+    expect(screenHostState().presence.map((each) => each.control)).toEqual([false, false])
+    // Still present: the agent's input counts as being there.
+    expect(screenHostState().presence.find((each) => each.kind === "agent")).toBeDefined()
+    viewer.ws.close()
+  })
+
+  it.each([
+    ["view", ["view"]],
+    ["view and back to control", ["view", "control"]],
+  ] as const)("counts input let in under control but finished after a drop to %s as presence only", async (_what, modes) => {
+    await setScreenMode("control")
+    core.holdInput = true
+    const sending = postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-late"))
+    await until(() => core.requests.some((request) => request.path === "/v1/screen/input"), "the input at the core")
+    try {
+      for (const mode of modes) await setScreenMode(mode)
+    } finally {
+      core.releaseInput()
+    }
+    expect((await sending).status).toBe(204)
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "agent-late", control: false })])
+    expect(screenHostState().agentActivity).toBeNull()
+  })
+
+  it("still answers an input the fake core held when it is reset", async () => {
+    await setScreenMode("control")
+    core.holdInput = true
+    const sending = postInput({ events: [{ type: "text", text: "x" }] })
+    await until(() => core.requests.some((request) => request.path === "/v1/screen/input"), "the input at the core")
+    core.reset()
+    expect((await sending).status).toBe(204)
+  })
+
+  it("tells every listener a change made while it was being told, after the round, with the state as it is then", async () => {
+    await setScreenMode("control")
+    const key = {}
+    addPerson(key, { label: "someone" })
+    const seen: boolean[] = []
+    const first = onScreenState(() => markPersonControl(key))
+    const second = onScreenState((state) => seen.push(state.presence[0]!.control))
+    const postMessage = vi.fn()
+    const processWithPort = process as NodeJS.Process & { parentPort?: unknown }
+    processWithPort.parentPort = { postMessage }
+    try {
+      await setScreenMode("view")
+      await setScreenMode("control")
+      // The person was marked from inside the round that announced control: the next round says so.
+      expect(seen.at(-1)).toBe(true)
+      expect(postMessage).toHaveBeenLastCalledWith({ type: "screen-state", state: expect.objectContaining({ presence: [expect.objectContaining({ control: true })] }) })
+    } finally {
+      first()
+      second()
+      delete processWithPort.parentPort
+    }
   })
 
   it("tells the Electron main process about every change", async () => {
@@ -505,6 +612,39 @@ describe("/__screen", () => {
     await setScreenMode("view")
     await api("/screenshot?maxWidth=1e3&maxWidth=5&display=d2")
     expect(core.requests.at(-1)?.search).toBe("?maxWidth=1e3&maxWidth=5&display=d2")
+  })
+
+  it.each([
+    ["a stop from the system", "SCREEN_STOPPED"],
+    ["Stop", "SCREEN_DISABLED"],
+  ] as const)("tells every viewer the same, and leaves nobody present, when a close runs its handlers at once, as under Bun (%s)", async (_what, code) => {
+    await setScreenMode("view")
+    const viewers = [await openViewer(), await openViewer(), await openViewer()]
+    await until(() => viewers.every(({ messages }) => messages.some((message) => message.type === "state")), "every viewer's state")
+    expect(screenHostState().presence).toHaveLength(3)
+    const told: ScreenHostState[] = []
+    const unsubscribe = onScreenState((state) => told.push(state))
+    const postMessage = vi.fn()
+    const processWithPort = process as NodeJS.Process & { parentPort?: unknown }
+    processWithPort.parentPort = { postMessage }
+    const close = WebSocket.prototype.close
+    const synchronous = vi.spyOn(WebSocket.prototype, "close").mockImplementation(function (this: WebSocket, ...args: Parameters<WebSocket["close"]>) {
+      this.emit("close", args[0] ?? 1005, Buffer.from(String(args[1] ?? "")))
+      return close.apply(this, args)
+    })
+    try {
+      if (code === "SCREEN_STOPPED") core.stopStreams(1)
+      else expect((await api("/stop", { method: "POST" })).status).toBe(200)
+      for (const viewer of viewers) await expectToldOff(viewer, code)
+      for (const { messages } of viewers) expect(messages.at(-1)).toEqual({ type: "state", state: { mode: "off", presence: [], agentActivity: null } })
+      expect(told.at(-1)).toEqual({ mode: "off", presence: [], agentActivity: null })
+      expect(told.filter((state) => state.mode === "off" && state.presence.length > 0)).toEqual([])
+      expect(postMessage).toHaveBeenLastCalledWith({ type: "screen-state", state: { mode: "off", presence: [], agentActivity: null } })
+    } finally {
+      synchronous.mockRestore()
+      unsubscribe()
+      delete processWithPort.parentPort
+    }
   })
 
   it("closes every viewer and forgets agents on Stop", async () => {

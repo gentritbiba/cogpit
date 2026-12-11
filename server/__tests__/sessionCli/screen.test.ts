@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
+import type { IncomingMessage } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -12,7 +13,9 @@ const hoisted = vi.hoisted(() => ({
   endpoint: null as CoreEndpoint | null,
   callDevice: vi.fn(),
   deviceJson: vi.fn(),
+  title: vi.fn(async (_id: string): Promise<string | null> => null),
 }))
+vi.mock("../../sessionPaths", () => ({ sessionTitleById: hoisted.title }))
 vi.mock("../../core/supervisor", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../core/supervisor")>()),
   whenCoreReady: async () => hoisted.endpoint!,
@@ -30,12 +33,14 @@ import { PERSONAL_EDITION } from "../../edition"
 import { DeviceRequestError } from "../../hub/deviceRequest"
 import { getDeviceName } from "../../routes/hello"
 import { getDataRoot, setDataRoot } from "../../config"
+import { cleanActorLabel, screenActorFrom } from "../../screen/actorHeader"
 import { __resetScreenServiceForTest } from "../../screen/service"
 import { __resetScreenSettingsForTest } from "../../screen/settings"
 import { __resetScreenStateForTest, screenHostState, setScreenMode } from "../../screen/state"
 import type { CliInvocation } from "../../sessionCli/commands"
 import { runSessionCli } from "../../sessionCli/commands"
 import { fittedSize, normalize, screenCommand, shotsDir } from "../../sessionCli/screen"
+import { UsageError } from "../../sessionCli/args"
 import { chordCodes, keyCode } from "../../sessionCli/screenKeys"
 
 const core = new FakeScreenCore()
@@ -50,12 +55,15 @@ beforeAll(async () => {
   hoisted.endpoint = core.endpoint
 })
 afterAll(async () => {
-  await core.stop()
-  setDataRoot(previousDataRoot)
-  HOME_VARIABLES.forEach((name, index) => {
-    if (previousHome[index] === undefined) delete process.env[name]
-    else process.env[name] = previousHome[index]
-  })
+  try {
+    await core.stop()
+  } finally {
+    setDataRoot(previousDataRoot)
+    HOME_VARIABLES.forEach((name, index) => {
+      if (previousHome[index] === undefined) delete process.env[name]
+      else process.env[name] = previousHome[index]
+    })
+  }
 })
 
 beforeEach(async () => {
@@ -68,6 +76,8 @@ beforeEach(async () => {
   core.reset()
   hoisted.callDevice.mockReset()
   hoisted.deviceJson.mockReset()
+  hoisted.title.mockReset()
+  hoisted.title.mockResolvedValue(null)
   await setScreenMode("control")
 })
 afterEach(() => rm(dir, { recursive: true, force: true }))
@@ -134,9 +144,18 @@ describe("cogpit-session screen on this computer", () => {
     expect(screenHostState().presence).toEqual([expect.objectContaining({ kind: "agent", sessionId: "s-agent", control: false })])
   })
 
+  it("labels the agent with its session's title, or its short id without one", async () => {
+    await output(["shot"])
+    expect(screenHostState().presence[0]).toMatchObject({ label: "Agent s-agent" })
+    hoisted.title.mockResolvedValue("Fix the login bug")
+    await output(["shot"])
+    expect(hoisted.title).toHaveBeenLastCalledWith("s-agent")
+    expect(screenHostState().presence[0]).toMatchObject({ label: "Fix the login bug" })
+  })
+
   it("keeps a png, another display and a smaller size when asked, and says to reuse --max", async () => {
     const shot = await output(["shot", "--display", "d2", "--max", "1000", "--png"])
-    expect(shot).toMatchObject({ width: 1000, height: 563, display: "d2", note: "Pass --max 1000 to the input commands for this screenshot" })
+    expect(shot).toMatchObject({ width: 1000, height: 563, display: "d2", note: "Pass --max 1000 --display d2 to the input commands for this screenshot" })
     expect(String(shot.path).endsWith(".png")).toBe(true)
   })
 
@@ -204,7 +223,7 @@ describe("cogpit-session screen on this computer", () => {
     await expect(run(["click", "1", "1"])).rejects.toThrow("This computer shares its screen view only")
     await expect(run(["click", "99999", "1", "--display", "nope"])).rejects.toThrow("This computer shares its screen view only")
     await setScreenMode("off")
-    await expect(run(["shot"])).rejects.toThrow("Screen sharing is off on this computer. Only a person at that computer can turn it on")
+    await expect(run(["shot"])).rejects.toThrow("Screen sharing is off on this computer. Only a person at this computer can turn it on")
     await setScreenMode("view")
     core.stopped = true
     await expect(run(["shot"])).rejects.toThrow("The person at this computer stopped screen sharing from the system, so it is now off")
@@ -237,6 +256,8 @@ describe("cogpit-session screen --device", () => {
   it("refuses a device whose Cogpit has no screen control", async () => {
     deviceAnswers(0)
     await expect(run(["status", "--device", "old"])).rejects.toThrow('Device "old" runs a Cogpit without screen control; update Cogpit there')
+    // Not a usage mistake, so no "see help" after it.
+    await expect(run(["status", "--device", "old"])).rejects.not.toBeInstanceOf(UsageError)
     expect(hoisted.callDevice).not.toHaveBeenCalled()
   })
 
@@ -256,6 +277,17 @@ describe("cogpit-session screen --device", () => {
     expect(JSON.parse(call.body.toString())).toEqual({ display: "d1", events: [{ type: "click", x: 0.5, y: 0.5, button: "left", count: 1 }] })
     // Presence is the device's to record.
     expect(screenHostState().presence).toEqual([])
+  })
+
+  it("sends the session's title to a device in a header it reads back", async () => {
+    deviceAnswers()
+    const title = `Fix 🚀 the naïve — ${"x".repeat(100)}`
+    hoisted.title.mockResolvedValue(title)
+    await run(["shot", "--device", "laptop"])
+    const header = (hoisted.callDevice.mock.calls.at(-1)![1] as { headers: Record<string, string> }).headers[SCREEN_ACTOR_HEADER]!
+    expect(header).toMatch(/^[\x20-\x7e]+$/)
+    expect(screenActorFrom({ headers: { [SCREEN_ACTOR_HEADER]: header } } as unknown as IncomingMessage))
+      .toEqual({ sessionId: "s-agent", device: getDeviceName(), name: cleanActorLabel(title) })
   })
 
   it("names the device when it refuses", async () => {

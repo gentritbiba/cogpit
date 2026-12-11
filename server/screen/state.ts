@@ -10,19 +10,15 @@ import type {
 } from "../../shared/screen/types"
 import { parentMessagePort } from "../lib/desktopNotify"
 import { recordTelemetry } from "../telemetry"
+import { cleanActorLabel, type ScreenActor } from "./actorHeader"
 import { changeScreenMode, screenMode, sharingGeneration } from "./settings"
 
 /** How long an agent counts as present after its last screenshot or input. */
 export const AGENT_PRESENCE_MS = 30_000
 
-export interface ScreenActor {
-  sessionId?: string
-  /** The device the actor came from, when it came through the hub. */
-  device?: string
-}
-
 interface AgentPresence {
   sessionId: string
+  name?: string
   device?: string
   since: string
   shotAt: number
@@ -51,7 +47,7 @@ function agentKey(sessionId: string, device: string | undefined): string {
 }
 
 function agentLabel(agent: AgentPresence): string {
-  const name = `Agent ${agent.sessionId.slice(0, 8)}`
+  const name = agent.name ?? `Agent ${agent.sessionId.slice(0, 8)}`
   return agent.device ? `${name} on ${agent.device}` : name
 }
 
@@ -77,18 +73,42 @@ export function onScreenState(listener: Listener): () => void {
   return () => listeners.delete(listener)
 }
 
+let notifying = false
+/** A change made while listeners were being told, to tell them once they are done. */
+let pending: { notice?: ScreenOffNotice } | null = null
+
+/**
+ * Tell every listener and the Electron main process. A listener can change
+ * the state while it is told (a socket that closes at once, as under Bun,
+ * removes its person); that change is told after the current round, with
+ * the state as it is then, so nobody is left with an older one.
+ */
 function notify(notice?: ScreenOffNotice): void {
-  const state = screenHostState()
-  for (const listener of listeners) {
-    try {
-      listener(state, notice)
-    } catch (error) {
-      console.error("[screen] state listener failed:", error)
-    }
+  if (notifying) {
+    pending = { notice: notice ?? pending?.notice }
+    return
   }
-  // The Electron main process shows the desktop indicator from this.
-  const message: ScreenStateMessage = { type: "screen-state", state }
-  parentMessagePort()?.postMessage(message)
+  notifying = true
+  try {
+    let round: { notice?: ScreenOffNotice } | null = { notice }
+    while (round) {
+      pending = null
+      const state = screenHostState()
+      for (const listener of listeners) {
+        try {
+          listener(state, round.notice)
+        } catch (error) {
+          console.error("[screen] state listener failed:", error)
+        }
+      }
+      // The Electron main process shows the desktop indicator from this.
+      const message: ScreenStateMessage = { type: "screen-state", state }
+      parentMessagePort()?.postMessage(message)
+      round = pending
+    }
+  } finally {
+    notifying = false
+  }
 }
 
 /** The backend the core last reported, for telemetry. */
@@ -150,11 +170,13 @@ export interface AgentInput {
 /**
  * An agent took a screenshot (`input` absent) or sent input: it counts as
  * present for {@link AGENT_PRESENCE_MS}, and its input becomes the activity
- * the panel captions. `admitted` is the sharing session the call started in:
- * one that finished after Stop, even once sharing is on again, is not counted.
+ * the panel captions. `admitted` is what the call started under: one that
+ * finished after Stop, even once sharing is on again, is not counted.
  */
-export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: number, input?: AgentInput): void {
-  if (screenMode() === "off" || admitted !== sharingGeneration()) return
+export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: ScreenAdmission, input?: AgentInput): void {
+  if (screenMode() === "off" || admitted.generation !== sharingGeneration()) return
+  // Input let in before the mode went below control, even if it is back up, counts only as being there.
+  const controlling = admitted.controlDrops === controlDrops && screenMode() === "control"
   const key = agentKey(actor.sessionId, actor.device)
   const at = now()
   let agent = agents.get(key)
@@ -163,7 +185,9 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
     agents.set(key, agent)
     recordScreenStart("agent", Boolean(actor.device))
   }
-  if (input) {
+  const name = cleanActorLabel(actor.name)
+  if (name) agent.name = name
+  if (input && controlling) {
     agent.inputAt = at
     activity = {
       sessionId: actor.sessionId,
@@ -184,10 +208,37 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
  * takes effect and is announced at once, and the promise settles with the
  * write; turning it on or up is announced once saved (`changeScreenMode`).
  */
+/** Counts the times the mode went below control. */
+let controlDrops = 0
+
+/** What a call was let in under: its sharing session, and the control it had. */
+export interface ScreenAdmission {
+  generation: number
+  controlDrops: number
+}
+
+/** Taken when a call starts, so what it reports when it ends is judged by then. */
+export function screenAdmission(): ScreenAdmission {
+  return { generation: sharingGeneration(), controlDrops }
+}
+
+/** Below control nobody is controlling; input from before counts only as being there. */
+function dropControl(): void {
+  controlDrops++
+  for (const person of people.values()) person.control = false
+  for (const agent of agents.values()) {
+    agent.shotAt = Math.max(agent.shotAt, agent.inputAt)
+    agent.inputAt = 0
+  }
+}
+
 export async function setScreenMode(mode: ScreenMode, notice?: ScreenOffNotice): Promise<void> {
   const before = screenMode()
   const written = changeScreenMode(mode)
+  if (screenMode() !== "control") dropControl()
   if (mode === "off") {
+    // Every viewer is disconnected with this change, so none is present in what it announces.
+    people.clear()
     agents.clear()
     activity = null
     scheduleExpiry()
@@ -206,6 +257,9 @@ export function __resetScreenStateForTest(clock?: () => number): void {
   agents.clear()
   activity = null
   backend = null
+  notifying = false
+  pending = null
+  controlDrops = 0
   if (expiryTimer) clearTimeout(expiryTimer)
   expiryTimer = null
   now = clock ?? (() => Date.now())

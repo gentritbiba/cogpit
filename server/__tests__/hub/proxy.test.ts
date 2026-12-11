@@ -24,7 +24,7 @@ import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
 import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
-import { getDeviceName } from "../../routes/hello"
+import { screenActorFrom } from "../../screen/actorHeader"
 import type { SessionPrincipal } from "../../sessionConstants"
 
 // TLS devices must route through node:https. A real https upstream would need
@@ -813,7 +813,9 @@ describe("handleHubUpgrade", () => {
     }
   })
 
-  it("proxies a /__screen upgrade, naming this hub as the viewer's device", async () => {
+  it("proxies a /__screen upgrade, naming this hub as the viewer's device, in ASCII whatever its name", async () => {
+    const previousName = process.env.COGPIT_DEVICE_NAME
+    process.env.COGPIT_DEVICE_NAME = "Gentrit’s 💻 デスク"
     const wss = new WebSocketServer({ noServer: true })
     wss.on("connection", (ws) => ws.on("message", (m) => ws.send(`echo:${m}`)))
     let upgrade: IncomingMessage | null = null
@@ -841,10 +843,14 @@ describe("handleHubUpgrade", () => {
       const forwarded = upgrade as unknown as IncomingMessage
       expect(forwarded.url).toBe("/__screen?maxWidth=800")
       expect(forwarded.headers[HUB_FORWARDED_HEADER]).toBe("1")
-      expect(JSON.parse(String(forwarded.headers[SCREEN_ACTOR_HEADER]))).toEqual({ device: getDeviceName() })
+      const header = String(forwarded.headers[SCREEN_ACTOR_HEADER])
+      expect(header).toMatch(/^[\x20-\x7e]+$/)
+      expect(screenActorFrom(forwarded)).toEqual({ device: "Gentrit’s 💻 デスク" })
     } finally {
       ws.close()
       wss.close()
+      if (previousName === undefined) delete process.env.COGPIT_DEVICE_NAME
+      else process.env.COGPIT_DEVICE_NAME = previousName
     }
   })
 

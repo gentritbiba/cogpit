@@ -42,6 +42,9 @@ export class FakeScreenCore {
   stopped = false
   /** The desktop is locked: captures and input answer 409 SCREEN_LOCKED. */
   locked = false
+  /** Input waits for `releaseInput` before it is answered. */
+  holdInput = false
+  private heldInputs: (() => void)[] = []
   /** Streams wait for `releaseHello` before saying hello. */
   holdHello = false
   private heldHellos: (() => void)[] = []
@@ -97,13 +100,19 @@ export class FakeScreenCore {
     }
   }
 
+  releaseInput(): void {
+    for (const input of this.heldInputs.splice(0)) input()
+  }
+
   releaseHello(): void {
     for (const hello of this.heldHellos.splice(0)) hello()
   }
 
   reset(): void {
     this.holdHello = false
-    this.heldHellos = []
+    this.releaseHello()
+    this.holdInput = false
+    this.releaseInput()
     this.requests.length = 0
     this.streamMessages.length = 0
     this.streamQueries = []
@@ -118,7 +127,9 @@ export class FakeScreenCore {
     for await (const chunk of req) chunks.push(chunk as Buffer)
     const url = new URL(req.url ?? "/", "http://core")
     const text = Buffer.concat(chunks).toString("utf-8")
-    this.requests.push({ method: req.method ?? "", path: url.pathname, search: url.search, query: url.searchParams, body: text ? JSON.parse(text) : undefined })
+    // Kept here as well: reset() clears `requests`, and a held input reads its body after it.
+    const body: unknown = text ? JSON.parse(text) : undefined
+    this.requests.push({ method: req.method ?? "", path: url.pathname, search: url.search, query: url.searchParams, body })
     const json = (status: number, value: unknown) => {
       res.writeHead(status, { "content-type": "application/json" })
       res.end(JSON.stringify(value))
@@ -150,7 +161,8 @@ export class FakeScreenCore {
         return void res.end(Buffer.from("fake-image"))
       }
       case "POST /v1/screen/input": {
-        const events = (this.requests.at(-1)?.body as { events?: { code?: string; keys?: string[] }[] }).events ?? []
+        if (this.holdInput) await new Promise<void>((resolve) => this.heldInputs.push(resolve))
+        const events = (body as { events?: { code?: string; keys?: string[] }[] }).events ?? []
         if (events.some((event) => event.code === "Bogus" || event.keys?.includes("Bogus"))) return json(400, { error: "Unknown key code Bogus", code: "INVALID_REQUEST" })
         res.writeHead(204)
         return void res.end()
@@ -158,7 +170,7 @@ export class FakeScreenCore {
       case "GET /v1/screen/clipboard":
         return json(200, { text: this.clipboard })
       case "PUT /v1/screen/clipboard":
-        this.clipboard = (this.requests.at(-1)?.body as { text: string }).text
+        this.clipboard = (body as { text: string }).text
         return json(200, { text: this.clipboard })
       default:
         return json(404, { error: "Not found" })

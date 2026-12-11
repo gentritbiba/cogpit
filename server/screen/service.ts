@@ -2,7 +2,6 @@ import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
 
 import { HUB_FORWARDED_HEADER } from "../../shared/contracts/hub"
 import {
-  SCREEN_ACTOR_HEADER,
   type ScreenCoreStatus,
   type ScreenDisplay,
   type ScreenErrorCode,
@@ -14,7 +13,8 @@ import {
 import { hasSameOrigin } from "../security"
 import { screenCoreRequest, type CoreAnswer } from "./core"
 import { retryUnsavedRevocation, screenMode, sharingGeneration, unsavedScreenSetting } from "./settings"
-import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
+import type { ScreenActor } from "./actorHeader"
+import { noteAgent, noteScreenBackend, screenAdmission, screenHostState, setScreenMode, type AgentInput } from "./state"
 
 /** A refusal or failure with the status and code the routes answer and the CLI explains. */
 export class ScreenRefusal extends Error {
@@ -44,23 +44,6 @@ export function isDirectScreenRequest(req: IncomingMessage): boolean {
   if (req.headers[HUB_FORWARDED_HEADER] !== undefined) return false
   if (req.headers.authorization?.startsWith("Bearer ")) return false
   return hasSameOrigin(req)
-}
-
-const MAX_ACTOR_FIELD = 200
-
-/** The label-only actor a hub names; never used to decide access. */
-export function screenActorFrom(req: IncomingMessage): ScreenActor {
-  const raw = req.headers[SCREEN_ACTOR_HEADER]
-  if (typeof raw !== "string" || raw.length > 1024) return {}
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    const field = (value: unknown) => (typeof value === "string" && value && value.length <= MAX_ACTOR_FIELD ? value : undefined)
-    const sessionId = field(parsed?.sessionId)
-    const device = field(parsed?.device)
-    return { ...(sessionId ? { sessionId } : {}), ...(device ? { device } : {}) }
-  } catch {
-    return {}
-  }
 }
 
 // ── Core answers ────────────────────────────────────────────────────────────
@@ -224,8 +207,8 @@ export function summarizeInput(input: ScreenInputRequest): AgentInput {
 /** Send input to the screen; an agent's counts as its presence and activity. */
 export async function sendScreenInput(input: ScreenInputRequest, actor: ScreenActor = {}): Promise<void> {
   requireScreenMode("control")
-  const admitted = sharingGeneration()
-  await core("POST", "/input", input, admitted)
+  const admitted = screenAdmission()
+  await core("POST", "/input", input, admitted.generation)
   if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, admitted, summarizeInput(input))
 }
 
@@ -277,8 +260,8 @@ export function screenShotQuery(options: ScreenShotOptions): string {
  */
 export async function takeScreenshot(search: string, actor: ScreenActor = {}): Promise<ScreenShot> {
   requireScreenMode("view")
-  const admitted = sharingGeneration()
-  const answer = await core("GET", `/screenshot${search}`, undefined, admitted)
+  const admitted = screenAdmission()
+  const answer = await core("GET", `/screenshot${search}`, undefined, admitted.generation)
   if (actor.sessionId) noteAgent({ ...actor, sessionId: actor.sessionId }, admitted)
   return screenShotFrom(answer)
 }

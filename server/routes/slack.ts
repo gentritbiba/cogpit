@@ -1,18 +1,10 @@
 import type { SlackLinksReport } from "../../shared/contracts/slack"
 import { editionModule } from "../edition"
 import { sendJson, withJsonBody, type UseFn } from "../http"
-import { getSessionMeta, sessionMetaTitle } from "../sessionMetadata"
-import { findJsonlPath } from "../sessionPaths"
+import { sessionTitleById } from "../sessionPaths"
 import { slackService } from "../slack"
 import { SlackLinkError } from "../slack/service"
 import { hostAdminRoute } from "./hostAdminRoute"
-
-/** A linked session's title as the transcript gives it; null when the transcript is gone. */
-async function sessionTitle(sessionId: string): Promise<string | null> {
-  const filePath = await findJsonlPath(sessionId)
-  const meta = filePath ? await getSessionMeta(filePath).catch(() => null) : null
-  return meta ? sessionMetaTitle(meta) || null : null
-}
 
 /**
  * GET  /api/slack  — bots (never their tokens) and links with their state.
@@ -27,7 +19,7 @@ export function registerSlackRoutes(use: UseFn) {
   hostAdminRoute(use, "/api/slack", "Only a host administrator can manage Slack links", async (req, res) => {
     if (req.method === "GET") {
       const status = await slackService().status()
-      const links = await Promise.all(status.links.map(async (link) => ({ ...link, title: await sessionTitle(link.sessionId) })))
+      const links = await Promise.all(status.links.map(async (link) => ({ ...link, title: await sessionTitleById(link.sessionId) })))
       return sendJson(res, 200, { available: !editionModule().auth, bots: status.bots, links } satisfies SlackLinksReport)
     }
     withJsonBody<Record<string, unknown>>(req, res, async (body) => {

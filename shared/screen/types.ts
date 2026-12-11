@@ -152,7 +152,8 @@ export function isScreenStopMessage(message: unknown): message is ScreenStopMess
 
 /**
  * Label-only header naming who acts on a device's screen through the hub:
- * JSON `{ "sessionId"?: string, "device"?: string }`. Never used for authorization.
+ * JSON `{ "sessionId"?: string, "device"?: string, "name"?: string }`, where
+ * `name` is the session's title on the calling machine. Never used for authorization.
  */
 export const SCREEN_ACTOR_HEADER = "x-cogpit-screen-actor"
 
