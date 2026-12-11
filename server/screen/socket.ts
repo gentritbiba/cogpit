@@ -11,16 +11,17 @@ import type { ScreenClientMessage, ScreenHostState, ScreenServerMessage } from "
 import { relayToCore, type CoreSocketRelay } from "../core"
 import { mayActHostWide } from "../edition"
 import type { AuthorizableSocketManager, SocketAuthorizer } from "../pty-authorization"
-import { getRequestPrincipal } from "../requestPrincipal"
-import { isTrustedDirectLocalRequest } from "../security"
 import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenStoppedBySystem } from "./service"
-import { screenActorFrom } from "./actorHeader"
+import { screenCallerFrom } from "./caller"
+import { screenCoreTurn, screenReleasePending } from "./core"
 import { screenMode, sharingGeneration } from "./settings"
 import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState, type ScreenOffNotice } from "./state"
 
 const CORE_STREAM_PATH = "/v1/screen/stream"
 const STREAM_PARAMS = ["display", "maxWidth", "maxHeight", "quality", "fps"]
 const AUTHORIZATION_RECHECK_MS = 5_000
+/** A viewer that has not answered the last ping by the next is gone, and its presence with it. */
+const PING_MS = 15_000
 const CLOSE_POLICY = 1008
 
 interface ScreenConnection {
@@ -48,14 +49,6 @@ function streamPath(req: IncomingMessage): string {
   return forwarded.size ? `${CORE_STREAM_PATH}?${forwarded}` : CORE_STREAM_PATH
 }
 
-function personFrom(req: IncomingMessage): { label: string; device?: string } {
-  const actor = screenActorFrom(req)
-  if (actor.device) return { label: actor.device, device: actor.device }
-  const principal = getRequestPrincipal(req)
-  if (principal) return { label: principal.username }
-  return { label: isTrustedDirectLocalRequest(req) ? "this computer" : "a remote browser" }
-}
-
 function textMessage(data: RawData, isBinary: boolean): Record<string, unknown> | null {
   if (isBinary) return null
   try {
@@ -71,7 +64,7 @@ export class ScreenSocketManager {
   private readonly timers = new Set<ReturnType<typeof setInterval>>()
   private readonly unsubscribe: () => void
 
-  constructor() {
+  constructor(private readonly pingMs = PING_MS) {
     this.unsubscribe = onScreenState((state, notice) => this.broadcast(state, notice))
   }
 
@@ -91,8 +84,8 @@ export class ScreenSocketManager {
       return
     }
 
-    const person = personFrom(req)
-    const connection: ScreenConnection = { ws, relay: null, greeted: false, viewOnlyToldAt: 0, remote: Boolean(person.device), admitted: sharingGeneration() }
+    const { label, device } = screenCallerFrom(req)
+    const connection: ScreenConnection = { ws, relay: null, greeted: false, viewOnlyToldAt: 0, remote: Boolean(device), admitted: sharingGeneration() }
     const authorized = (touch: boolean): boolean => {
       if (!authorize) return true
       try {
@@ -105,6 +98,7 @@ export class ScreenSocketManager {
     }
 
     connection.relay = relayToCore(ws, req, streamPath(req), {
+      endpoint: screenCoreTurn,
       toCore: (data, isBinary) => (authorized(true) ? this.toCore(connection, data, isBinary) : null),
       toClient: (data, isBinary) => {
         if (!authorized(false)) return false
@@ -123,16 +117,27 @@ export class ScreenSocketManager {
       },
     })
     this.connections.add(connection)
-    addPerson(connection, person)
+    addPerson(connection, { label, ...(device ? { device } : {}) })
 
-    let timer: ReturnType<typeof setInterval> | null = null
-    if (authorize) {
-      timer = setInterval(() => authorized(false), AUTHORIZATION_RECHECK_MS)
+    const timers: ReturnType<typeof setInterval>[] = []
+    const every = (ms: number, run: () => void) => {
+      const timer = setInterval(run, ms)
       timer.unref?.()
+      timers.push(timer)
       this.timers.add(timer)
     }
+    if (authorize) every(AUTHORIZATION_RECHECK_MS, () => authorized(false))
+    let answered = true
+    ws.on("pong", () => {
+      answered = true
+    })
+    every(this.pingMs, () => {
+      if (!answered) return ws.terminate()
+      answered = false
+      ws.ping()
+    })
     ws.once("close", () => {
-      if (timer) {
+      for (const timer of timers) {
         clearInterval(timer)
         this.timers.delete(timer)
       }
@@ -153,6 +158,8 @@ export class ScreenSocketManager {
     // this check, for however long the core takes; a viewer has nothing to aim at yet.
     if (!connection.greeted) return null
     if (screenMode() === "control") {
+      // The core may still be letting go of earlier control, which would cancel this too.
+      if (screenReleasePending()) return null
       markPersonControl(connection)
       return JSON.stringify(message)
     }

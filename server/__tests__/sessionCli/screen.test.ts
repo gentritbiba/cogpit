@@ -30,7 +30,7 @@ vi.mock("../../sessionHosts", () => ({
 }))
 
 import { PERSONAL_EDITION } from "../../edition"
-import { DeviceRequestError } from "../../hub/deviceRequest"
+import { DeviceRequestError, DeviceResponseTooLargeError } from "../../hub/deviceRequest"
 import { getDeviceName } from "../../routes/hello"
 import { getDataRoot, setDataRoot } from "../../config"
 import { cleanActorLabel, screenActorFrom } from "../../screen/actorHeader"
@@ -208,6 +208,27 @@ describe("cogpit-session screen on this computer", () => {
     expect(core.clipboard).toBe("new text")
   })
 
+  it("counts reading the clipboard as watching and replacing it as controlling", async () => {
+    await output(["clipboard"])
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "s-agent", control: false })])
+    await output(["clipboard", "set", "x"])
+    expect(screenHostState()).toMatchObject({
+      presence: [expect.objectContaining({ sessionId: "s-agent", control: true })],
+      agentActivity: { sessionId: "s-agent", summary: "Replaced the clipboard" },
+    })
+  })
+
+  it("counts a call from outside any session as this computer", async () => {
+    await output(["shot"], { callerSessionId: undefined })
+    expect(screenHostState().presence).toEqual([{ kind: "agent", label: "this computer", since: expect.any(String), control: false }])
+  })
+
+  it("finds the display where the core lists it only when asked for the live layout", async () => {
+    core.displaysOnlyLive = true
+    expect(await output(["click", "640", "400"])).toEqual({ ok: true, display: "d1" })
+    expect(await output(["status"])).toMatchObject({ displays: FAKE_STATUS.displays })
+  })
+
   it("refuses bad arguments", async () => {
     await expect(run(["click", "1"])).rejects.toThrow("needs X Y")
     await expect(run(["click", "a", "1"])).rejects.toThrow("X must be a number")
@@ -288,6 +309,13 @@ describe("cogpit-session screen --device", () => {
     expect(header).toMatch(/^[\x20-\x7e]+$/)
     expect(screenActorFrom({ headers: { [SCREEN_ACTOR_HEADER]: header } } as unknown as IncomingMessage))
       .toEqual({ sessionId: "s-agent", device: getDeviceName(), name: cleanActorLabel(title) })
+  })
+
+  it("says when a device's screenshot is larger than the hub passes on", async () => {
+    deviceAnswers()
+    const tooLarge = new Error('Could not reach device "laptop"', { cause: new DeviceResponseTooLargeError("laptop", 16 * 1024 * 1024) })
+    hoisted.callDevice.mockRejectedValue(tooLarge)
+    await expect(run(["shot", "--device", "laptop", "--png"])).rejects.toThrow('The screenshot from device "laptop" is larger than the hub passes on (16 MiB). Take it as JPEG, or with a smaller --max.')
   })
 
   it("names the device when it refuses", async () => {

@@ -66,6 +66,14 @@ function openRequest(input: DeviceHttpRequest, onResponse: (response: IncomingMe
   request.end(body)
 }
 
+/** The device's answer was longer than the caller reads. */
+export class DeviceResponseTooLargeError extends Error {
+  constructor(deviceName: string, readonly limit: number) {
+    super(`Response from device "${deviceName}" exceeds its limit`)
+    this.name = "DeviceResponseTooLargeError"
+  }
+}
+
 /** One raw request with a fully buffered response. */
 export function sendDeviceRequest(input: DeviceHttpRequest): Promise<DeviceHttpResponse> {
   const limit = input.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
@@ -76,7 +84,10 @@ export function sendDeviceRequest(input: DeviceHttpRequest): Promise<DeviceHttpR
       response.on("data", (chunk: Buffer) => {
         length += chunk.length
         if (length > limit) {
-          response.destroy(new Error(`Response from device "${input.device.name}" exceeds its limit`))
+          // Rejected first: destroying the response emits "aborted" before its error.
+          const tooLarge = new DeviceResponseTooLargeError(input.device.name, limit)
+          reject(tooLarge)
+          response.destroy(tooLarge)
           return
         }
         chunks.push(chunk)

@@ -10,15 +10,19 @@ import type {
 } from "../../shared/screen/types"
 import { parentMessagePort } from "../lib/desktopNotify"
 import { recordTelemetry } from "../telemetry"
-import { cleanActorLabel, type ScreenActor } from "./actorHeader"
+import { cleanActorLabel } from "./actorHeader"
+import type { ScreenCaller } from "./caller"
+import { releaseScreenCore } from "./core"
 import { changeScreenMode, screenMode, sharingGeneration } from "./settings"
 
-/** How long an agent counts as present after its last screenshot or input. */
+/** How long a caller counts as present after its last screenshot, input or clipboard request. */
 export const AGENT_PRESENCE_MS = 30_000
 
 interface AgentPresence {
-  sessionId: string
+  sessionId?: string
   name?: string
+  /** Where it came from, shown when it names no session. */
+  label: string
   device?: string
   since: string
   shotAt: number
@@ -37,18 +41,20 @@ type Listener = (state: ScreenHostState, notice?: ScreenOffNotice) => void
 const listeners = new Set<Listener>()
 const people = new Map<object, ScreenPresence>()
 const agents = new Map<string, AgentPresence>()
-let activity: ScreenAgentActivity | null = null
+let caption: ScreenAgentActivity | null = null
 let expiryTimer: ReturnType<typeof setTimeout> | null = null
 let backend: ScreenBackend | null = null
 let now = () => Date.now()
 
-function agentKey(sessionId: string, device: string | undefined): string {
-  return device ? `${device}\u0000${sessionId}` : sessionId
+/** One entry per session and device; a caller that names no session, one per place it came from. */
+function agentKey(caller: ScreenCaller): string {
+  return JSON.stringify(caller.sessionId ? [caller.sessionId, caller.device ?? null] : [null, caller.device ?? null, caller.label])
 }
 
 /** Who the agent is; where it came from stays in `device`, which the views add. */
 function agentLabel(agent: AgentPresence): string {
-  return agent.name ?? `Agent ${agent.sessionId.slice(0, 8)}`
+  if (agent.name) return agent.name
+  return agent.sessionId ? `Agent ${agent.sessionId.slice(0, 8)}` : agent.label
 }
 
 export function screenHostState(): ScreenHostState {
@@ -58,13 +64,13 @@ export function screenHostState(): ScreenHostState {
     presence.push({
       kind: "agent",
       label: agentLabel(agent),
-      sessionId: agent.sessionId,
+      ...(agent.sessionId ? { sessionId: agent.sessionId } : {}),
       ...(agent.device ? { device: agent.device } : {}),
       since: agent.since,
       control: at - agent.inputAt < AGENT_PRESENCE_MS,
     })
   }
-  return { mode: screenMode(), presence, agentActivity: activity }
+  return { mode: screenMode(), presence, agentActivity: caption }
 }
 
 /** Hear every change of mode, presence or agent activity. */
@@ -168,33 +174,41 @@ export interface AgentInput {
 }
 
 /**
- * An agent took a screenshot (`input` absent) or sent input: it counts as
- * present for {@link AGENT_PRESENCE_MS}, and its input becomes the activity
- * the panel captions. `admitted` is what the call started under: one that
- * finished after Stop, even once sharing is on again, is not counted.
+ * A caller watched (a screenshot or a clipboard read) or controlled the screen
+ * (`control`): it counts as present for {@link AGENT_PRESENCE_MS}, and
+ * `activity`, what its input did, is what the panel captions. `admitted` is
+ * what the call started under: one that finished after Stop, even once sharing
+ * is on again, is not counted.
  */
-export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: ScreenAdmission, input?: AgentInput): void {
+export function noteAgent(caller: ScreenCaller, admitted: ScreenAdmission, control = false, activity?: AgentInput): void {
   if (screenMode() === "off" || admitted.generation !== sharingGeneration()) return
   // Input let in before the mode went below control, even if it is back up, counts only as being there.
   const controlling = admitted.controlDrops === controlDrops && screenMode() === "control"
-  const key = agentKey(actor.sessionId, actor.device)
+  const key = agentKey(caller)
   const at = now()
   let agent = agents.get(key)
   if (!agent) {
-    agent = { sessionId: actor.sessionId, ...(actor.device ? { device: actor.device } : {}), since: new Date(at).toISOString(), shotAt: 0, inputAt: 0 }
+    agent = {
+      ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+      label: caller.label,
+      ...(caller.device ? { device: caller.device } : {}),
+      since: new Date(at).toISOString(),
+      shotAt: 0,
+      inputAt: 0,
+    }
     agents.set(key, agent)
-    recordScreenStart("agent", Boolean(actor.device))
+    recordScreenStart("agent", Boolean(caller.device))
   }
-  const name = cleanActorLabel(actor.name)
+  const name = cleanActorLabel(caller.name)
   if (name) agent.name = name
-  if (input && controlling) {
+  if (control && controlling) {
     agent.inputAt = at
-    activity = {
-      sessionId: actor.sessionId,
-      summary: input.summary,
+    if (activity) caption = {
+      ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+      summary: activity.summary,
       at: new Date(at).toISOString(),
-      ...(input.display ? { display: input.display } : {}),
-      ...(input.point ? { point: input.point } : {}),
+      ...(activity.display ? { display: activity.display } : {}),
+      ...(activity.point ? { point: activity.point } : {}),
     }
   } else {
     agent.shotAt = at
@@ -203,11 +217,6 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
   notify()
 }
 
-/**
- * Change the mode. Turning sharing off, which also forgets the agents present,
- * takes effect and is announced at once, and the promise settles with the
- * write; turning it on or up is announced once saved (`changeScreenMode`).
- */
 /** Counts the times the mode went below control. */
 let controlDrops = 0
 
@@ -232,15 +241,23 @@ function dropControl(): void {
   }
 }
 
+/**
+ * Change the mode. Turning sharing off, which also forgets the agents present,
+ * takes effect and is announced at once, and the promise settles with the
+ * write; turning it on or up is announced once saved (`changeScreenMode`).
+ * The core lets go of what the lower mode no longer allows.
+ */
 export async function setScreenMode(mode: ScreenMode, notice?: ScreenOffNotice): Promise<void> {
   const before = screenMode()
   const written = changeScreenMode(mode)
+  if (before !== "off" && screenMode() === "off") releaseScreenCore("all")
+  else if (before === "control" && screenMode() !== "control") releaseScreenCore("input")
   if (screenMode() !== "control") dropControl()
   if (mode === "off") {
     // Every viewer is disconnected with this change, so none is present in what it announces.
     people.clear()
     agents.clear()
-    activity = null
+    caption = null
     scheduleExpiry()
   }
   const announced = mode === "off" || screenMode() !== before
@@ -255,7 +272,7 @@ export async function setScreenMode(mode: ScreenMode, notice?: ScreenOffNotice):
 export function __resetScreenStateForTest(clock?: () => number): void {
   people.clear()
   agents.clear()
-  activity = null
+  caption = null
   backend = null
   notifying = false
   pending = null

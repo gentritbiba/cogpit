@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import type { ScreenHostState, ScreenStateEvent } from "../../shared/screen/types"
 import { onScreenState, screenHostState } from "./state"
 
-export const SCREEN_EVENTS_HEARTBEAT_MS = 25_000
+const SCREEN_EVENTS_HEARTBEAT_MS = 25_000
 
 function frame(state: ScreenHostState): string {
   const event: ScreenStateEvent = { type: "state", state }

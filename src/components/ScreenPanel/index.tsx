@@ -64,7 +64,7 @@ function freshActivity(activity: ScreenAgentActivity | null): ScreenAgentActivit
 }
 
 function agentCaption(activity: ScreenAgentActivity | null): AgentCaptionContent | null {
-  return activity && { stamp: `${activity.sessionId}:${activity.at}`, text: activity.summary }
+  return activity && { stamp: `${activity.sessionId ?? ""}:${activity.at}`, text: activity.summary }
 }
 
 /** The Keyboard Lock API (Chromium, Electron), missing from TypeScript's DOM types. */
@@ -89,7 +89,7 @@ function FullScreenToaster() {
 /** Only an input with a place, on the display on show. */
 function agentPing(activity: ScreenAgentActivity | null, displayId: string | undefined) {
   if (!activity?.point || (activity.display !== undefined && activity.display !== displayId)) return null
-  return { stamp: `${activity.sessionId}:${activity.at}`, x: activity.point.x, y: activity.point.y }
+  return { stamp: `${activity.sessionId ?? ""}:${activity.at}`, x: activity.point.x, y: activity.point.y }
 }
 
 export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {

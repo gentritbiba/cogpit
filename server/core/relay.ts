@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http"
 import { WebSocket, type RawData } from "ws"
 
 import { coreHeaders } from "./forward"
-import { whenCoreReady } from "./supervisor"
+import { whenCoreReady, type CoreEndpoint } from "./supervisor"
 
 /** Client frames buffered while the core socket connects, before the relay gives up. */
 const MAX_PENDING_BYTES = 4 * 1024 * 1024
@@ -27,6 +27,8 @@ export interface CoreRelayHooks {
   toCore?(data: RawData, isBinary: boolean): RawData | string | null
   /** Runs on every core frame before it reaches the client; false drops it. */
   toClient?(data: RawData, isBinary: boolean): boolean
+  /** The core to connect to, in place of the running one; rejecting closes the client. */
+  endpoint?(): Promise<CoreEndpoint>
 }
 
 /** A received close code that may also be sent: 1005, 1006 and 1015 never go on the wire. */
@@ -100,7 +102,7 @@ export function relayToCore(
   })
   client.on("error", () => close(CLOSE_INTERNAL_ERROR))
 
-  void whenCoreReady().then(
+  void (hooks.endpoint?.() ?? whenCoreReady()).then(
     (endpoint) => {
       if (closing) return
       let socket: WebSocket

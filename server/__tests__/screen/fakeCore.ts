@@ -42,9 +42,14 @@ export class FakeScreenCore {
   stopped = false
   /** The desktop is locked: captures and input answer 409 SCREEN_LOCKED. */
   locked = false
-  /** Input waits for `releaseInput` before it is answered. */
-  holdInput = false
-  private heldInputs: (() => void)[] = []
+  /** Requests to these routes ("POST /v1/screen/input") wait for `release` before they are answered. */
+  readonly hold = new Set<string>()
+  private held: (() => void)[] = []
+  /**
+   * A portal after a restart or a release: `/status` lists the displays only
+   * when asked for `live=1`, the way requests find them.
+   */
+  displaysOnlyLive = false
   /** Streams wait for `releaseHello` before saying hello. */
   holdHello = false
   private heldHellos: (() => void)[] = []
@@ -100,8 +105,13 @@ export class FakeScreenCore {
     }
   }
 
-  releaseInput(): void {
-    for (const input of this.heldInputs.splice(0)) input()
+  release(): void {
+    for (const request of this.held.splice(0)) request()
+  }
+
+  /** The scopes `POST /v1/screen/release` was asked for, in order. */
+  releases(): string[] {
+    return this.requests.filter((request) => request.path === "/v1/screen/release").map((request) => (request.body as { scope: string }).scope)
   }
 
   releaseHello(): void {
@@ -111,8 +121,9 @@ export class FakeScreenCore {
   reset(): void {
     this.holdHello = false
     this.releaseHello()
-    this.holdInput = false
-    this.releaseInput()
+    this.hold.clear()
+    this.release()
+    this.displaysOnlyLive = false
     this.requests.length = 0
     this.streamMessages.length = 0
     this.streamQueries = []
@@ -137,14 +148,23 @@ export class FakeScreenCore {
     if (req.headers[CORE_SECRET_HEADER] !== "secret") return json(401, { error: "secret" })
     if (this.missing) return json(404, { error: "Not found" })
     const route = `${req.method} ${url.pathname}`
+    if (this.hold.has(route)) await new Promise<void>((resolve) => this.held.push(resolve))
     if (this.stopped && /^(GET \/v1\/screen\/screenshot|POST \/v1\/screen\/input|GET \/v1\/screen\/clipboard|PUT \/v1\/screen\/clipboard)$/.test(route)) {
       return json(409, { error: "The person at this computer stopped the capture", code: "SCREEN_STOPPED" })
     }
     if (this.locked && route === "GET /v1/screen/screenshot") return json(409, { error: "The screen is locked", code: "SCREEN_LOCKED" })
     switch (route) {
       case "GET /v1/screen/status":
+        if (this.displaysOnlyLive && url.searchParams.get("live") !== "1") return json(200, { ...FAKE_STATUS, displays: [] })
+        return json(200, FAKE_STATUS)
       case "POST /v1/screen/permissions":
         return json(200, FAKE_STATUS)
+      case "POST /v1/screen/release": {
+        const scope = (body as { scope?: unknown } | undefined)?.scope
+        if (scope !== "all" && scope !== "input") return json(400, { error: "scope must be all or input", code: "INVALID_REQUEST" })
+        res.writeHead(204)
+        return void res.end()
+      }
       case "GET /v1/screen/screenshot": {
         const max = Number(url.searchParams.get("maxWidth") ?? 1920)
         const display = FAKE_STATUS.displays.find((candidate) => candidate.id === (url.searchParams.get("display") ?? "d1"))
@@ -161,7 +181,6 @@ export class FakeScreenCore {
         return void res.end(Buffer.from("fake-image"))
       }
       case "POST /v1/screen/input": {
-        if (this.holdInput) await new Promise<void>((resolve) => this.heldInputs.push(resolve))
         const events = (body as { events?: { code?: string; keys?: string[] }[] }).events ?? []
         if (events.some((event) => event.code === "Bogus" || event.keys?.includes("Bogus"))) return json(400, { error: "Unknown key code Bogus", code: "INVALID_REQUEST" })
         res.writeHead(204)
