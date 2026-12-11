@@ -341,6 +341,15 @@ describe("agent presence and activity", () => {
     expect(screenHostState().agentActivity).toBeNull()
   })
 
+  it("still answers an input the fake core held when it is reset", async () => {
+    await setScreenMode("control")
+    core.holdInput = true
+    const sending = postInput({ events: [{ type: "text", text: "x" }] })
+    await until(() => core.requests.some((request) => request.path === "/v1/screen/input"), "the input at the core")
+    core.reset()
+    expect((await sending).status).toBe(204)
+  })
+
   it("tells every listener a change made while it was being told, after the round, with the state as it is then", async () => {
     await setScreenMode("control")
     const key = {}
