@@ -17,6 +17,10 @@ use crate::types::Frame;
 
 /// How long waking a display waits for the compositor to confirm it.
 const WAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long waking waits for the seat to go idle, so the person's input
+/// after it counts; busy longer, the person is at the computer.
+const IDLE_BASELINE: Duration = Duration::from_millis(200);
+const STOPPING: &str = "Cogpit is stopping";
 /// How long sharing going off waits to put displays back.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a stopping core waits to put displays back.
@@ -71,29 +75,35 @@ impl Power {
     pub fn wake(self: &Arc<Self>, display: &str) -> Result<(), ScreenError> {
         let (_, output) = self.client.output(display)?;
         let _switching = lock(&self.switching);
-        let deadline = Instant::now() + WAKE_TIMEOUT;
-        let switched = self
-            .client
-            .set_power(display, &output.proxy, true, deadline)?;
+        if lock(&self.state).stopped {
+            return Err(ScreenError::Unavailable(STOPPING.into()));
+        }
+        let started = Instant::now();
+        // Armed before the display comes on, so all input after counts.
+        let activity = self.client.watch_activity(started + IDLE_BASELINE);
+        let switched =
+            self.client
+                .set_power(display, &output.proxy, true, started + WAKE_TIMEOUT)?;
         let mut state = lock(&self.state);
         let mut start = false;
-        match switched {
-            Switched::Already => {
+        match (switched, activity) {
+            (Switched::Already, _) => {
                 if let Some(woken) = state.woken.get_mut(display) {
                     woken.since = Instant::now();
                 }
             }
-            Switched::Changed if !state.stopped => {
-                if let Some(activity) = self.client.watch_activity() {
-                    let since = Instant::now();
-                    state
-                        .woken
-                        .insert(display.into(), Woken { since, activity });
-                    start = !std::mem::replace(&mut state.watching, true);
-                    self.changed.notify_all();
-                }
+            // Kept even while the core stops: its shutdown, waiting for
+            // `switching`, puts it back.
+            (Switched::Changed, Some(activity)) => {
+                let since = Instant::now();
+                state
+                    .woken
+                    .insert(display.into(), Woken { since, activity });
+                start = !state.stopped && !std::mem::replace(&mut state.watching, true);
+                self.changed.notify_all();
             }
-            Switched::Changed => {}
+            // No ext-idle-notify, or the person is using the computer.
+            (Switched::Changed, None) => {}
         }
         drop(state);
         if start {
@@ -102,17 +112,29 @@ impl Power {
         Ok(())
     }
 
-    /// Counts `capture` as a capture of `display` while it lives.
-    pub fn watched(self: &Arc<Self>, display: &str, capture: Box<dyn Capture>) -> Box<dyn Capture> {
-        *lock(&self.state)
-            .capturing
-            .entry(display.into())
-            .or_default() += 1;
-        Box::new(Watched {
-            capture,
+    /// Opens a capture of `display` with `open`, counted while it lives.
+    /// Counting waits for a put-back under way, so a capture never opens on
+    /// a display about to go off: it opens after and finds it asleep.
+    pub fn watched(
+        self: &Arc<Self>,
+        display: &str,
+        open: impl FnOnce() -> Result<Box<dyn Capture>, ScreenError>,
+    ) -> Result<Box<dyn Capture>, ScreenError> {
+        {
+            let _switching = lock(&self.switching);
+            *lock(&self.state)
+                .capturing
+                .entry(display.into())
+                .or_default() += 1;
+        }
+        let counted = Counted {
             power: self.clone(),
             display: display.into(),
-        })
+        };
+        Ok(Box::new(Watched {
+            capture: open()?,
+            _counted: counted,
+        }))
     }
 
     /// Sharing went off: every display Cogpit woke goes back off now.
@@ -122,7 +144,7 @@ impl Power {
     }
 
     /// The core is stopping: as [`Power::release`], within a short budget,
-    /// and nothing is woken or put back after.
+    /// after a wake under way; nothing is woken after.
     pub fn shutdown(&self) {
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         lock(&self.state).stopped = true;
@@ -250,21 +272,25 @@ impl Power {
     }
 }
 
-/// A capture counted in [`State::capturing`] while it lives.
-struct Watched {
-    capture: Box<dyn Capture>,
+/// One capture in [`State::capturing`] until dropped.
+struct Counted {
     power: Arc<Power>,
     display: String,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.power.capture_ended(&self.display);
+    }
+}
+
+struct Watched {
+    capture: Box<dyn Capture>,
+    _counted: Counted,
 }
 
 impl Capture for Watched {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
         self.capture.next_frame(timeout)
-    }
-}
-
-impl Drop for Watched {
-    fn drop(&mut self) {
-        self.power.capture_ended(&self.display);
     }
 }

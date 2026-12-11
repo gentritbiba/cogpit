@@ -8,7 +8,7 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -59,7 +59,8 @@ pub(super) struct State {
     pub syncs: HashMap<u64, bool>,
     /// Output power controls Cogpit holds, by id.
     pub power: HashMap<u64, PowerControl>,
-    /// Activity watches that saw the person act.
+    /// Activity watches that went idle, and those that saw the person act.
+    pub idled: HashSet<u64>,
     pub resumed: HashSet<u64>,
     pub seat_keymap: Option<String>,
     /// What the seat offers clients right now.
@@ -174,6 +175,9 @@ pub(super) struct Client {
     pub hyprland: Option<PathBuf>,
     /// A frame has arrived since the backend opened.
     pub captured: AtomicBool,
+    /// Held for the life of every output power control this client makes:
+    /// the compositor grants one per output and fails another, ours too.
+    power_control: Mutex<()>,
     stop: Arc<AtomicBool>,
 }
 
@@ -211,6 +215,7 @@ impl Client {
                 globals,
                 hyprland: None,
                 captured: AtomicBool::new(false),
+                power_control: Mutex::new(()),
                 stop,
             }),
             Ok(Err(error)) => Err(error),
@@ -267,10 +272,12 @@ impl Client {
     /// so it is held only for this question.
     pub fn powered(&self, output: &wl_output::WlOutput, within: Duration) -> Option<bool> {
         let manager = self.globals.output_power.as_ref()?;
+        let deadline = Instant::now() + within;
+        let _held = self.hold_power_control(deadline)?;
         let id = self.shared.next_id();
         self.shared.lock().power.insert(id, PowerControl::default());
         let power = manager.get_output_power(output, &self.qh, id);
-        let answered = self.roundtrip(within);
+        let answered = self.roundtrip(deadline.saturating_duration_since(Instant::now()));
         power.destroy();
         let _ = self.flush();
         let mode = self
@@ -298,6 +305,11 @@ impl Client {
             .output_power
             .as_ref()
             .ok_or(ScreenError::Unsupported)?;
+        let _held = self.hold_power_control(deadline).ok_or_else(|| {
+            ScreenError::Other(format!(
+                "Cogpit was still checking whether the display {display} is on; try again"
+            ))
+        })?;
         let id = self.shared.next_id();
         self.shared.lock().power.insert(id, PowerControl::default());
         let control = manager.get_output_power(output, &self.qh, id);
@@ -314,6 +326,20 @@ impl Client {
             None => Err(ScreenError::Other(format!(
                 "The compositor did not confirm that the display {display} is {state}"
             ))),
+        }
+    }
+
+    /// Waits until `deadline` for this client's other power control to end.
+    fn hold_power_control(&self, deadline: Instant) -> Option<MutexGuard<'_, ()>> {
+        loop {
+            match self.power_control.try_lock() {
+                Ok(held) => return Some(held),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(TryLockError::WouldBlock) => return None,
+            }
         }
     }
 
@@ -354,8 +380,10 @@ impl Client {
     }
 
     /// Starts watching the seat for the person's activity, when the
-    /// compositor offers `ext-idle-notify`.
-    pub fn watch_activity(self: &Arc<Self>) -> Option<Activity> {
+    /// compositor offers `ext-idle-notify`. A watch reports activity only
+    /// after it went idle, so this waits until `deadline` for that; `None`
+    /// when it does not (the person is using the computer right now).
+    pub fn watch_activity(self: &Arc<Self>, deadline: Instant) -> Option<Activity> {
         let notifier = self.globals.idle.as_ref()?;
         let seat = self.globals.seat.as_ref()?;
         let id = self.shared.next_id();
@@ -365,12 +393,16 @@ impl Client {
         } else {
             notifier.get_idle_notification(IDLE_AFTER_MS, seat, &self.qh, id)
         };
-        let _ = self.flush();
-        Some(Activity {
+        let activity = Activity {
             client: self.clone(),
             notification,
             id,
-        })
+        };
+        self.flush().ok()?;
+        let idled = self
+            .shared
+            .wait(deadline, |state| state.idled.contains(&id).then_some(()));
+        matches!(idled, Ok(Some(()))).then_some(activity)
     }
 
     /// The `wl_output` global showing `display`, and what it reports.
@@ -411,7 +443,9 @@ impl Drop for Activity {
     fn drop(&mut self) {
         self.notification.destroy();
         let _ = self.client.flush();
-        self.client.shared.lock().resumed.remove(&self.id);
+        let mut state = self.client.shared.lock();
+        state.idled.remove(&self.id);
+        state.resumed.remove(&self.id);
     }
 }
 
@@ -803,12 +837,18 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, u64> for Handler 
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_idle_notification_v1::Event::Resumed = event {
-            // Seen once is enough; destroyed so input sends nothing more.
-            notification.destroy();
-            handler.shared.update(|state| {
-                state.resumed.insert(*id);
-            });
+        match event {
+            ext_idle_notification_v1::Event::Idled => handler.shared.update(|state| {
+                state.idled.insert(*id);
+            }),
+            ext_idle_notification_v1::Event::Resumed => {
+                // Seen once is enough; destroyed so input sends nothing more.
+                notification.destroy();
+                handler.shared.update(|state| {
+                    state.resumed.insert(*id);
+                });
+            }
+            _ => {}
         }
     }
 }
