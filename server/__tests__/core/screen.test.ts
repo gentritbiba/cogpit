@@ -4,7 +4,7 @@
  * that need a fake screen behind a real core belong in this file, so the
  * sharded suite boots no extra cores.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -230,24 +230,38 @@ describe("the server's screen in front of the core", () => {
     expect(await closed).toBe(1008)
   })
 
-  it("turns sharing off when the person stops the core's capture from the system", async () => {
+  it("turns sharing off when the person stops the core's capture, telling every viewer the same way", async () => {
     await setScreenMode("view")
-    const ws = new WebSocket(`ws://${origin}/__screen?display=fake-1`)
-    const messages: ScreenServerMessage[] = []
-    let frames = 0
-    ws.on("message", (data, isBinary) => {
-      const buffer = data as Buffer
-      if (!isBinary) return void messages.push(JSON.parse(buffer.toString()) as ScreenServerMessage)
-      frames += 1
-      const header = JSON.parse(buffer.subarray(4, 4 + buffer.readUInt32BE(0)).toString()) as ScreenFrameHeader
-      ws.send(JSON.stringify({ type: "ack", seq: header.seq }))
-    })
-    const closed = new Promise<void>((resolve) => ws.once("close", () => resolve()))
-    await until(() => frames > 0, "a frame")
+    const viewer = (display: string) => {
+      const ws = new WebSocket(`ws://${origin}/__screen?display=${display}`)
+      const messages: ScreenServerMessage[] = []
+      let frames = 0
+      ws.on("message", (data, isBinary) => {
+        const buffer = data as Buffer
+        if (!isBinary) return void messages.push(JSON.parse(buffer.toString()) as ScreenServerMessage)
+        frames += 1
+        const header = JSON.parse(buffer.subarray(4, 4 + buffer.readUInt32BE(0)).toString()) as ScreenFrameHeader
+        ws.send(JSON.stringify({ type: "ack", seq: header.seq }))
+      })
+      const closed = new Promise<{ code: number; reason: string }>((resolve) => ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() })))
+      return { messages, closed, frames: () => frames }
+    }
+    // Two viewers of the display the person stops, and one of the other display, which the core leaves running.
+    const viewers = [viewer("fake-1"), viewer("fake-1"), viewer("fake-2")]
+    await until(() => viewers.every((each) => each.frames() > 0), "a frame on every viewer")
+    await cli("shot", "--display", "fake-2")
+    expect(screenHostState().presence.filter((each) => each.kind === "agent")).toHaveLength(1)
 
-    expect((await call("/fake/stop", { method: "POST" })).status).toBe(204)
-    await closed
-    expect(messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_STOPPED" }))
-    await until(() => screenHostState().mode === "off", "sharing to turn off")
+    expect((await call("/fake/stop?display=fake-1", { method: "POST" })).status).toBe(204)
+    for (const each of viewers) {
+      expect(await each.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+      expect(each.messages.slice(-2)).toEqual([
+        { type: "error", code: "SCREEN_STOPPED", message: "The person at this computer stopped the capture" },
+        { type: "state", state: expect.objectContaining({ mode: "off", agentActivity: null }) },
+      ])
+    }
+    await until(() => screenHostState().presence.length === 0, "presence to clear")
+    expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
+    await vi.waitFor(async () => expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" }))
   })
 })
