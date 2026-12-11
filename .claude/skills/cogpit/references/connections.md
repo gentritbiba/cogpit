@@ -14,6 +14,9 @@ see a password or token, and you never need one.
   Call it when you need that service: the user gets a card in the chat to sign
   in, and the call returns once they have. The service's real tools appear
   after that.
+- A connected service that will not work with Cogpit yet offers the same
+  tool. Calling it returns the service's own reason, such as a setting to
+  turn on in its app. Pass that on to the user; don't ask them to connect again.
 - If a call says the account is not connected, or that the user chose not to
   connect it, tell them and stop. Don't retry it or work around it unless they
   ask again.
@@ -35,11 +38,12 @@ see a password or token, and you never need one.
   turned it off for this session with the Connections chip beside the
   composer.
 - A connection set up mid-session reaches you from the session's next message.
-- Google works without setup, through Cogpit's sign-in service. On the same
-  computer as Cogpit the connection finishes by itself; from another computer,
-  Google's page shows a short code the user enters in Cogpit, on the card's
-  page or under Connections. Never ask for that code in the chat.
-  Slack needs the user's own app, registered once under Connections → Manage →
-  Sign-in apps, which shows every step. Other services register themselves.
+- Google and Slack work without setup, through Cogpit's sign-in service. On
+  the same computer as Cogpit the connection finishes by itself; from another
+  computer, the sign-in page shows a short code the user enters in Cogpit, on
+  the card's page or under Connections. Never ask for that code in the chat.
+  Other services register themselves. In a Slack workspace where Cogpit's own
+  app is not allowed to use Slack's MCP server, the user sets up an app of
+  their own under Connections → Manage → Sign-in apps.
 - Read-only tools, or a chosen list of tools, are a setting of the
   connection. You can't get around it; tell the user if a task needs more.

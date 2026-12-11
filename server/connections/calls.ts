@@ -7,7 +7,7 @@ import { isAtWork, runtimeOf } from "./runtime"
 import { connectionChanged, currentVault, knownTools, onConnectionChange, ownerFor, statusOf, toolsOf, vaultConnector } from "./service"
 import { onSignInFailed, startLinkFor } from "./signIns"
 import { connectorById, hasConsented, isOff, mayUse, recordConsent } from "./store"
-import { VaultError, type UpstreamResult, type UpstreamTool } from "./vault/types"
+import { forPerson, VaultError, type UpstreamResult, type UpstreamTool } from "./vault/types"
 
 /** One tool call by one session's agent: whose login it runs with, and whether it may. */
 
@@ -347,7 +347,7 @@ export async function callTool(asked: ToolCall): Promise<UpstreamResult> {
       return toolResult(error.message, true)
     }
     log(call, person, "failed", startedAt)
-    if (error instanceof VaultError) return toolResult(error.message, true)
+    if (error instanceof VaultError) return toolResult(forPerson(error), true)
     console.error("[connections] A tool call failed:", error)
     return toolResult(`${call.connector.name} could not be reached.`, true)
   }

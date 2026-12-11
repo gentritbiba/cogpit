@@ -24,7 +24,6 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group"
 import { useConfigValidation } from "@/hooks/useConfigValidation"
-import { useCurrentUser } from "@/hooks/useCurrentUser"
 import { useReportFeature } from "@/hooks/useReportFeature"
 import { authFetch } from "@/lib/auth"
 import { useCan } from "@/hooks/useCapability"
@@ -111,8 +110,6 @@ export function ConfigDialog({ open, currentPath, onClose, onSaved }: ConfigDial
   const remoteDevice = useIsRemoteDevice()
   // An account without configWrite gets a read-only view (the server refuses writes anyway).
   const canWriteConfig = can("configWrite")
-  // A server that controls who owns each session refuses terminal-started ones.
-  const enforcesSessionAccess = useCurrentUser().enforcesSessionAccess !== false
   const [pluginsOpen, setPluginsOpen] = useState(false)
   const runtimePlugins = useRuntimePlugins(open && pluginsOpen && canWriteConfig)
 
@@ -343,21 +340,22 @@ export function ConfigDialog({ open, currentPath, onClose, onSaved }: ConfigDial
             />
           </Field>
 
-          {CODE_MODE_AGENTS && !enforcesSessionAccess && <Field orientation="horizontal">
+          {CODE_MODE_AGENTS && <Field orientation="horizontal">
             <Checkbox
-              id="start-in-code-mode"
+              id="run-in-code-mode"
               checked={codeMode}
               onCheckedChange={(checked) => setCodeMode(checked === true)}
               disabled={!canWriteConfig}
             />
             <FieldContent>
-              <FieldLabel htmlFor="start-in-code-mode">
+              <FieldLabel htmlFor="run-in-code-mode">
                 <SquareTerminal data-icon="inline-start" className="size-4 text-muted-foreground" />
-                Start {CODE_MODE_AGENTS} sessions in Code Mode
+                Run {CODE_MODE_AGENTS} sessions in Code Mode
               </FieldLabel>
               <FieldDescription>
-                Code Mode is experimental and only runs in the terminal, so new sessions open in the
-                terminal panel. You type and answer prompts there while the chat follows along.
+                An experiment in which the agent writes and runs JavaScript that calls its tools,
+                instead of calling them one at a time. New sessions start in it; a session started in
+                Code Mode continues only while it is on, and one started without it keeps its tools.
                 {` ${CODE_MODE_REQUIREMENTS}`}
               </FieldDescription>
             </FieldContent>

@@ -10,7 +10,7 @@ import { toast } from "sonner"
 import { authFetch } from "@/lib/auth"
 import { deviceScopedKey, LOCAL_DEVICE_ID, type DevicePin } from "@/lib/device"
 import { readJson } from "@/lib/httpJson"
-import type { AdminConnectionsResponse, ConnectionStatus, MyConnectionsResponse, SignInOutcome, SignInStart } from "../../../shared/contracts/connections"
+import type { AdminConnectionsResponse, ConnectionStatus, MyConnectionsResponse, ProviderId, SignInOutcome, SignInStart } from "../../../shared/contracts/connections"
 import { ADMIN_CONNECTIONS_PATH, cancelStartedSignIn, MY_CONNECTIONS_PATH, signInOutcomePath, startSignIn, submitSignInCode } from "./api"
 import { announceConnectionsChanged } from "./changes"
 import { connectedNotice } from "./model"
@@ -38,6 +38,8 @@ export interface PendingSignIn {
   blocked: boolean
   /** How it comes back, as the server said: see `SignInStart`. */
   handoff: SignInStart["handoff"]
+  /** Whose page the sign-in service sends the browser to; null for a sign-in that does not go through it. */
+  provider: ProviderId | null
 }
 
 interface Entry extends PendingSignIn {
@@ -243,6 +245,8 @@ async function start(target: SignInTarget, source: SignInSource, pin: DevicePin,
     url,
     blocked: !openPage(url),
     handoff: started.value.handoff ?? null,
+    // Older servers name no provider: only Google signs in through their sign-in service.
+    provider: started.value.handoff ? started.value.provider ?? "google" : null,
     source,
     pin,
     before: target.status,

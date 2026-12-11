@@ -216,6 +216,19 @@ describe("signing in", () => {
     expect(screen.getByText("Waiting for you to finish signing in…")).toBeInTheDocument()
   })
 
+  it("names Slack's page for a Slack sign-in through the sign-in service, without Google's training notice", async () => {
+    allowSignIn()
+    server.on("POST", "/api/connections/clickup/sign-in", () => json({ url: SIGN_IN_URL, expiresAt: 0, attempt: "attempt-1", handoff: "code", provider: "slack" } satisfies SignInStart))
+    const { user } = renderView()
+    await user.click(await screen.findByRole("button", { name: "Connect ClickUp" }))
+    await screen.findByText("Waiting for you to finish signing in…")
+    expect(screen.queryByText(/isn't used to train their models/)).not.toBeInTheDocument()
+
+    server.on("GET", "/api/connections/clickup/sign-in", () => json({ failed: null, code: "needed" }))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(await screen.findByLabelText("Enter the code Slack's page shows")).toBeInTheDocument()
+  })
+
   it("tells people to keep their AI provider from training on Google data, for a sign-in with Cogpit's own app only", async () => {
     allowSignIn({ opener: window }, "return")
     const { user } = renderView()
@@ -637,6 +650,14 @@ describe("signing in", () => {
     await user.click(screen.getByRole("button", { name: "Sign in again to ClickUp" }))
 
     expect(await screen.findByText("Waiting for you to finish signing in…")).toBeInTheDocument()
+  })
+
+  it("says why a connected account does not work yet, in the service's words", async () => {
+    const problem = 'Slack did not accept the connection. Slack said: "App is not enabled for Slack MCP server access."'
+    server.mine = [connection("slack", "Slack", { status: status("connected", { account: "Honest Digital", problem }) })]
+    renderView()
+
+    expect(await screen.findByText(`Connected as Honest Digital, but it does not work yet. ${problem}`)).toBeInTheDocument()
   })
 
   it("waits for a new sign-in when switching accounts", async () => {

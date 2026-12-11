@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { GOOGLE_API } from "../../../../shared/googleScopes"
-import { createRelay, GOOGLE_AUTHORIZATION_URL, GOOGLE_EXCHANGE_MS, GOOGLE_TOKEN_URL, MAX_BODY_BYTES, type Env, type Limits, type RateLimiter } from "../relay"
+import { createRelay, EXCHANGE_MS, GOOGLE_AUTHORIZATION_URL, GOOGLE_TOKEN_URL, MAX_BODY_BYTES, SLACK_AUTHORIZATION_URL, SLACK_TOKEN_URL, type Env, type Limits, type RateLimiter } from "../relay"
 import { MAX_WRONG, SIGN_IN_MS } from "../signIn"
 import { memorySignIns, type MemorySignIns } from "./memory"
 
@@ -126,7 +126,7 @@ describe("Cogpit's sign-in service", () => {
 
     // Anyone who saw the address has the id, never the verifier.
     expect(await (await claim(ID, code, "w".repeat(43))).json()).toEqual({ status: "gone" })
-    expect(signIns.stored(ID)).toMatchObject({ outcome: { code: "4/0code" }, proof: code })
+    expect(signIns.stored(`google:${ID}`)).toMatchObject({ outcome: { code: "4/0code" }, proof: code })
     // The Cogpit that started it learns Google answered, and gets the tokens only with the code its person typed.
     expect(await (await claim()).json()).toEqual({ status: "answered" })
     expect(google).not.toHaveBeenCalled()
@@ -142,8 +142,8 @@ describe("Cogpit's sign-in service", () => {
       client_id: "client.apps.googleusercontent.com",
       client_secret: "the-secret",
     }])
-    expect(signIns.stored(ID)).toBeNull()
-    expect(signIns.alarmed(ID)).toBe(false)
+    expect(signIns.stored(`google:${ID}`)).toBeNull()
+    expect(signIns.alarmed(`google:${ID}`)).toBe(false)
     expect(await (await claim(ID, code)).json()).toEqual({ status: "gone" })
     expect(google).toHaveBeenCalledTimes(1)
     for (const spy of logged) expect(spy).not.toHaveBeenCalled()
@@ -172,7 +172,7 @@ describe("Cogpit's sign-in service", () => {
       "http://127.0.0.1:19384/elsewhere",
       "http://127.0.0.1.attacker.example:19384/api/connections/service-return",
     ]) expect([returnTo, (await start(ID, SCOPE, returnTo)).status]).toEqual([returnTo, 400])
-    expect(signIns.stored(ID)).toBeNull()
+    expect(signIns.stored(`google:${ID}`)).toBeNull()
   })
 
   it("hands nothing to a Cogpit whose sign-in link was opened by someone else, who never gave it their code", async () => {
@@ -184,7 +184,7 @@ describe("Cogpit's sign-in service", () => {
       expect(await (await claim(ID, "AAAAAA")).json()).toEqual({ status: "wrong", left })
     }
     expect(await (await claim(ID, "AAAAAA")).json()).toEqual({ status: "wrong", left: 0 })
-    expect(signIns.stored(ID)).toBeNull()
+    expect(signIns.stored(`google:${ID}`)).toBeNull()
     expect(await (await claim(ID, "AAAAAA")).json()).toEqual({ status: "gone" })
 
     // Sent back to its own computer, the stranger's browser takes the handle to a Cogpit of their own, if any.
@@ -207,12 +207,12 @@ describe("Cogpit's sign-in service", () => {
     const forwarded = await back(elsewhere, { state: google.searchParams.get("state")!, code: "4/theirs" })
     expect([forwarded.status, await forwarded.text()]).toEqual([403, expect.stringContaining("belongs to another browser")])
     expect(await back({ cookie: `__Host-sign-in-${ID}=guessed` }, { state: ID, code: "4/guess" }).then(({ status }) => status)).toBe(403)
-    expect(signIns.stored(ID)).toMatchObject({ outcome: null })
+    expect(signIns.stored(`google:${ID}`)).toMatchObject({ outcome: null })
 
     // The browser that began it opens it again as often as it likes.
     expect((await begin(mine)).status).toBe(302)
     expect((await back(mine, { state: ID, code: "4/mine" })).status).toBe(200)
-    expect(signIns.stored(ID)).toMatchObject({ outcome: { code: "4/mine" } })
+    expect(signIns.stored(`google:${ID}`)).toMatchObject({ outcome: { code: "4/mine" } })
 
     // A sign-in nobody began cannot be answered at all.
     const unbegun = "e".repeat(43)
@@ -224,7 +224,7 @@ describe("Cogpit's sign-in service", () => {
     const ADMIN = "https://www.googleapis.com/auth/admin.directory.user"
     const MAIL = "https://mail.google.com/"
     expect(await (await start(ID, `${GMAIL} ${ADMIN}`)).json()).toEqual({ error: "invalid_scope" })
-    expect(signIns.stored(ID)).toBeNull()
+    expect(signIns.stored(`google:${ID}`)).toBeNull()
     expect((await start(ID, "")).status).toBe(400)
 
     // Google says it granted more than was asked for: the page does not count.
@@ -276,7 +276,7 @@ describe("Cogpit's sign-in service", () => {
       google.mockImplementationOnce(failure)
       const answer = await claim(id, code)
       expect([answer.status, await answer.json()]).toEqual([200, { status: "failed" }])
-      expect(signIns.stored(id)).toBeNull()
+      expect(signIns.stored(`google:${id}`)).toBeNull()
     }
   })
 
@@ -294,7 +294,7 @@ describe("Cogpit's sign-in service", () => {
     const page = await back(browser, { state: other, error: "access_denied" })
     expect(await page.text()).toContain("Sign-in cancelled")
     expect(await (await claim(other)).json()).toEqual({ status: "error", error: "access_denied" })
-    expect(signIns.stored(other)).toBeNull()
+    expect(signIns.stored(`google:${other}`)).toBeNull()
     expect(google).toHaveBeenCalledTimes(1)
   })
 
@@ -303,16 +303,16 @@ describe("Cogpit's sign-in service", () => {
     const browser: Browser = { cookie: "" }
     await begin(browser)
     await back(browser, { state: ID, code: "4/first" })
-    browser.cookie = `__Host-sign-in-${ID}=${(signIns.stored(ID) as { browser: string }).browser}`
+    browser.cookie = `__Host-sign-in-${ID}=${(signIns.stored(`google:${ID}`) as { browser: string }).browser}`
     const again = await back(browser, { state: ID, code: "4/second" })
     expect([again.status, await again.text()]).toEqual([409, expect.stringContaining("already came back")])
-    expect(signIns.stored(ID)).toMatchObject({ outcome: { code: "4/first" } })
+    expect(signIns.stored(`google:${ID}`)).toMatchObject({ outcome: { code: "4/first" } })
     expect((await begin(browser)).status).toBe(409)
 
     const unknown = "c".repeat(43)
     expect((await back(browser, { state: unknown, code: "4/x" })).status).toBe(410)
     expect((await get(`/google/begin?id=${unknown}`)).status).toBe(410)
-    expect(signIns.stored(unknown)).toBeNull()
+    expect(signIns.stored(`google:${unknown}`)).toBeNull()
     expect(await (await claim(unknown)).json()).toEqual({ status: "gone" })
     const malformed: Record<string, string>[] = [
       { state: "short", code: "4/x" }, { state: ID }, { state: ID, code: "4/x", iss: "https://evil.example" }, { state: ID, error: "Not A Code" },
@@ -324,7 +324,7 @@ describe("Cogpit's sign-in service", () => {
 
   it("keeps nothing past ten minutes", async () => {
     await start()
-    expect(signIns.alarmed(ID)).toBe(true)
+    expect(signIns.alarmed(`google:${ID}`)).toBe(true)
     const browser: Browser = { cookie: "" }
     await begin(browser)
     vi.setSystemTime(Date.now() + SIGN_IN_MS)
@@ -337,7 +337,7 @@ describe("Cogpit's sign-in service", () => {
     await back(browser, { state: other, code: "4/unclaimed" })
     vi.setSystemTime(Date.now() + SIGN_IN_MS)
     await signIns.ringAlarms()
-    expect(signIns.stored(other)).toBeNull()
+    expect(signIns.stored(`google:${other}`)).toBeNull()
   })
 
   it("gives Google a bounded time for its whole answer, so Cogpit hears the sign-in is over before it gives up", async () => {
@@ -354,20 +354,20 @@ describe("Cogpit's sign-in service", () => {
     }))
     const claiming = claim(ID, code)
     await reached
-    await vi.advanceTimersByTimeAsync(GOOGLE_EXCHANGE_MS)
+    await vi.advanceTimersByTimeAsync(EXCHANGE_MS)
     const answer = await claiming
     expect([answer.status, await answer.json()]).toEqual([200, { status: "failed" }])
-    expect(GOOGLE_EXCHANGE_MS).toBeLessThan(15_000)
+    expect(EXCHANGE_MS).toBeLessThan(15_000)
   })
 
   it("leaves nothing without its alarm when a write fails halfway", async () => {
     signIns.failNext("setAlarm")
     await expect(start()).rejects.toThrow("setAlarm failed")
-    expect(signIns.stored(ID)).toBeNull()
+    expect(signIns.stored(`google:${ID}`)).toBeNull()
 
     signIns.failNext("put")
     await expect(start()).rejects.toThrow("put failed")
-    expect([signIns.stored(ID), signIns.alarmed(ID)]).toEqual([null, true])
+    expect([signIns.stored(`google:${ID}`), signIns.alarmed(`google:${ID}`)]).toEqual([null, true])
 
     const other = "g".repeat(43)
     await start(other)
@@ -375,7 +375,7 @@ describe("Cogpit's sign-in service", () => {
     signIns.failNext("deleteAlarm")
     await expect(claim(other, code)).rejects.toThrow("deleteAlarm failed")
     // The code went first; an alarm left over only deletes what is already gone.
-    expect(signIns.stored(other)).toBeNull()
+    expect(signIns.stored(`google:${other}`)).toBeNull()
     expect(google).not.toHaveBeenCalled()
   })
 
@@ -455,5 +455,108 @@ describe("Cogpit's sign-in service", () => {
     full.add("BROWSER_LIMIT")
     const page = await back({ cookie: "" }, { state: ID, code: "4/x" })
     expect([page.status, page.headers.get("retry-after"), await page.text()]).toEqual([429, "60", expect.stringContaining("Too many sign-ins")])
+  })
+})
+
+describe("Slack through the sign-in service", () => {
+  const SLACK_SCOPE = "search:read.public im:history users:read"
+  const SLACK_ANSWER = {
+    ok: true,
+    app_id: "A0COGPIT",
+    authed_user: { id: "U1", scope: "search:read.public,im:history,users:read", access_token: "xoxp-1-person", token_type: "user", extra: "kept at Slack" },
+    team: { id: "T1", name: "Honest Digital", domain: "kept at Slack" },
+    enterprise: null,
+  }
+
+  beforeEach(() => {
+    env = { ...env, SLACK_CLIENT_ID: "123.456", SLACK_CLIENT_SECRET: "slack-secret" }
+    google.mockImplementation(async (url) => (url === SLACK_TOKEN_URL ? Response.json(SLACK_ANSWER) : Response.json(TOKENS)))
+  })
+
+  const startSlack = (id = ID, scope = SLACK_SCOPE) => post("/slack/start", { id, challenge: CHALLENGE, scope, returnTo: "" })
+  const claimSlack = (proof: string, id = ID) => post("/slack/claim", { id, codeVerifier: VERIFIER, proof })
+
+  async function signedInToSlack(browser: Browser, query: Record<string, string> = { state: ID, code: "slack-code" }): Promise<Response> {
+    const begun = await get(`/slack/begin?id=${ID}`, browser.cookie)
+    browser.cookie = begun.headers.get("set-cookie")!.split(";")[0]!
+    return get(`/slack/callback?${new URLSearchParams(query)}`, browser.cookie)
+  }
+
+  it("asks Slack with Cogpit's app for what Cogpit started, and hands over the person's token and team alone", async () => {
+    expect(await (await get("/slack/config")).json()).toEqual({ clientId: "123.456" })
+    expect((await startSlack()).status).toBe(204)
+
+    const browser: Browser = { cookie: "" }
+    const begun = await get(`/slack/begin?id=${ID}`)
+    const asked = new URL(begun.headers.get("location")!)
+    expect(asked.origin + asked.pathname).toBe(SLACK_AUTHORIZATION_URL)
+    expect(Object.fromEntries(asked.searchParams)).toEqual({
+      response_type: "code",
+      client_id: "123.456",
+      redirect_uri: `${ORIGIN}/slack/callback`,
+      state: ID,
+      scope: SLACK_SCOPE,
+      code_challenge: CHALLENGE,
+      code_challenge_method: "S256",
+    })
+    browser.cookie = begun.headers.get("set-cookie")!.split(";")[0]!
+    const code = await shownCode(await get(`/slack/callback?${new URLSearchParams({ state: ID, code: "slack-code" })}`, browser.cookie))
+
+    const claimed = await claimSlack(code)
+    expect([claimed.status, await claimed.json()]).toEqual([200, {
+      ok: true,
+      authed_user: { id: "U1", scope: "search:read.public,im:history,users:read", access_token: "xoxp-1-person", token_type: "user" },
+      team: { id: "T1", name: "Honest Digital" },
+    }])
+    expect(sentToGoogle(SLACK_TOKEN_URL)).toEqual([{
+      grant_type: "authorization_code",
+      code: "slack-code",
+      code_verifier: VERIFIER,
+      redirect_uri: `${ORIGIN}/slack/callback`,
+      client_id: "123.456",
+      client_secret: "slack-secret",
+    }])
+    expect(signIns.stored(`slack:${ID}`)).toBeNull()
+  })
+
+  it("passes Slack's refusal of the code on, and drops a grant beyond what was asked", async () => {
+    await startSlack()
+    google.mockResolvedValueOnce(Response.json({ ok: false, error: "invalid_code", warning: "kept at Slack" }))
+    const refused = await claimSlack(await shownCode(await signedInToSlack({ cookie: "" })))
+    expect([refused.status, await refused.json()]).toEqual([200, { ok: false, error: "invalid_code" }])
+
+    await startSlack()
+    google.mockResolvedValueOnce(Response.json({ ...SLACK_ANSWER, authed_user: { ...SLACK_ANSWER.authed_user, scope: "search:read.public,chat:write" } }))
+    const wider = await claimSlack(await shownCode(await signedInToSlack({ cookie: "" })))
+    expect([wider.status, await wider.json()]).toEqual([400, { error: "invalid_scope" }])
+  })
+
+  it("asks Slack for no scope Cogpit does not use, names Slack on its page, and keeps Slack's sign-ins apart from Google's", async () => {
+    expect(await (await startSlack(ID, "admin chat:write")).json()).toEqual({ error: "invalid_scope" })
+    expect(await (await startSlack(ID, `${GMAIL}`)).json()).toEqual({ error: "invalid_scope" })
+
+    await startSlack()
+    const denied = await signedInToSlack({ cookie: "" }, { state: ID, error: "access_denied" })
+    expect(await denied.text()).toContain("Sign-in cancelled")
+    await startSlack("b".repeat(43))
+    const browser: Browser = { cookie: "" }
+    const begun = await get(`/slack/begin?id=${"b".repeat(43)}`)
+    browser.cookie = begun.headers.get("set-cookie")!.split(";")[0]!
+    const refused = await get(`/slack/callback?${new URLSearchParams({ state: "b".repeat(43), error: "invalid_team" })}`, browser.cookie)
+    expect(await refused.text()).toContain("Slack did not sign you in")
+    // Slack names no issuer: an answer that claims one is not Slack's.
+    expect((await get(`/slack/callback?${new URLSearchParams({ state: ID, code: "c", iss: "https://accounts.google.com" })}`)).status).toBe(400)
+
+    const other = "c".repeat(43)
+    await start(other)
+    expect([(await post("/slack/claim", { id: other, codeVerifier: VERIFIER, proof: "" })).status, signIns.stored(`google:${other}`)]).toEqual([410, expect.anything()])
+    expect((await post("/slack/token", { refresh_token: "r" })).status).toBe(404)
+  })
+
+  it("answers 503 for Slack alone until its app is set, and Google goes on", async () => {
+    env = { ...env, SLACK_CLIENT_SECRET: undefined }
+    expect((await get("/slack/config")).status).toBe(503)
+    expect((await startSlack()).status).toBe(503)
+    expect((await get("/google/config")).status).toBe(200)
   })
 })

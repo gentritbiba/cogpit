@@ -6,7 +6,7 @@ import type { Connector } from "../../shared/contracts/connections"
 import { googleTrainingNotice } from "../../shared/googleTrainingNotice"
 import { audienceSentence, type SessionAudience } from "./audience"
 import { connectionsDirectory, type ConnectionPerson } from "./directory"
-import { signsInThroughService } from "./service"
+import { signsInThroughService, vaultConnector } from "./service"
 import type { UpstreamAnswer, UpstreamInput } from "./vault/types"
 
 /** The cards a tool call raises in its session. Only the person it is for may answer one. */
@@ -39,7 +39,7 @@ export function askToConnect({ sessionId, person, connector, signal }: Card, exp
     displayName: connector.name,
     title: connector.name,
     // Before the link, which can take the person straight to Google's page.
-    message: signsInThroughService(connector) ? `${ask} ${googleTrainingNotice()}` : ask,
+    message: signsInThroughService(connector) && vaultConnector(connector).provider === "google" ? `${ask} ${googleTrainingNotice()}` : ask,
     mode: "url",
     url,
     staysOpen: true,

@@ -12,6 +12,7 @@ import { createSignInService, serviceName, serviceRefused } from "./signInServic
 import { createSmallRequests } from "./smallRequest"
 import { createToolLists } from "./toolLists"
 import {
+  forPerson,
   VaultError,
   type CredentialOwner,
   type StoredConnection,
@@ -19,7 +20,7 @@ import {
   type Vault,
   type VaultConnector,
 } from "./types"
-import { createUpstream, type Login, type LoginHeader, type ServiceRefusal, type UpstreamLimits, type UpstreamTarget } from "./upstream"
+import { createUpstream, refusalDetail, type Login, type LoginHeader, type ServiceRefusal, type UpstreamLimits, type UpstreamTarget } from "./upstream"
 
 /** Refreshed this long before it ends, so a call does not start with a token about to. */
 const REFRESH_AHEAD_MS = 60_000
@@ -52,14 +53,6 @@ function loginHeader(login: Credential["login"]): LoginHeader | null {
   if (login.type === "none") return null
   if (login.type === "key") return { name: login.header, value: `${login.prefix}${login.key}`, secret: login.key }
   return { name: "authorization", value: `Bearer ${login.accessToken}`, secret: login.accessToken }
-}
-
-/** A login that is what it is: one being tried before it is kept, or none at all. */
-/** What `who` said when it refused a login, for the person only: its sentence and codes, already cleaned. */
-function refusalDetail(who: string, { said, codes }: ServiceRefusal): string | null {
-  const coded = codes.length === 0 ? "" : ` (${codes.join(", ")})`
-  if (said !== null) return `${who} said: "${said}"${coded}`
-  return coded === "" ? null : `${who} answered${coded}.`
 }
 
 /**
@@ -134,19 +127,19 @@ export function createLocalVault({
     const { id } = credential
     const client = oauthClient(store, grant)
     if (!client) throw await expire(id, name, `The sign-in app of ${name} changed. Connect again.`)
-    // A login made through a sign-in service is renewed there, wherever the setting points now: the service holds its secret.
-    const through = grant.client.type === "service" ? grant.client.url : null
+    // A login made through a sign-in service, which is always Google's or Slack's, is renewed there, wherever the setting points now: the service holds its secret.
+    const through = grant.client.type === "service" && grant.provider !== null ? { url: grant.client.url, provider: grant.provider } : null
     let answer: TokenAnswer
     try {
       answer = through === null
         ? await oauth.refresh(name, grant, client, credential.urls)
-        : await service.refresh(name, through, grant.refreshToken ?? "")
+        : await service.refresh(name, through.url, through.provider, grant.refreshToken ?? "")
     } catch (error) {
-      if (error instanceof RequestError) throw requestProblem(through === null ? `The sign-in of ${name}` : serviceName(through), error)
+      if (error instanceof RequestError) throw requestProblem(through === null ? `The sign-in of ${name}` : serviceName(through.url), error)
       if (!(error instanceof OAuthError)) throw error
       if (error.ended) throw await expire(id, name, `${name} ended this sign-in. Connect again.`)
       if (!error.clientRefused) throw new VaultError("UPSTREAM", `${name} could not renew the sign-in${error.note}. Try again in a moment.`)
-      if (through !== null) throw serviceRefused(through)
+      if (through !== null) throw serviceRefused(through.url, through.provider)
       if (grant.client.type === "app") {
         throw new VaultError("UPSTREAM", `${name} did not accept the sign-in app's client ID or secret. An admin needs to check them.`)
       }
@@ -320,13 +313,17 @@ export function createLocalVault({
 
   // ── Taking a login in ────────────────────────────────────────────
 
-  /** Try a login before it is kept. Throws when a service does not accept it; resolves what they listed, by address. */
+  /**
+   * Try a login before it is kept. Throws when a service does not accept it;
+   * resolves what they listed, by address, and why a service that took the
+   * login still would not serve it.
+   */
   async function tryLogin(
     connector: VaultConnector,
     holder: string,
     login: (service: string) => Login,
     { strict, signal, refusedAlready }: { strict: boolean; signal: AbortSignal; refusedAlready: () => VaultError | null },
-  ): Promise<[string, UpstreamTool[]][]> {
+  ): Promise<{ listed: [string, UpstreamTool[]][]; problem: string | null }> {
     const tried = await Promise.allSettled(connector.services.map(async ({ slug }): Promise<[string, UpstreamTool[]]> => {
       const asked = target(connector, slug, holder, login(slug))
       return [asked.url.href, await upstream.listTools(asked, signal)]
@@ -337,7 +334,24 @@ export function createLocalVault({
     const refused = failures.find((error) => error instanceof VaultError && error.code === "BAD_SIGN_IN") ?? (failures.length > 0 ? refusedAlready() : null)
     // A sign-in cannot be taken back once its code is spent, so a service merely out of reach does not undo it.
     if (refused || (strict && failures.length > 0)) throw refused ?? failures[0]
-    return tried.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
+    return {
+      listed: tried.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : [])),
+      problem: failures.map(lastingProblem).find((problem) => problem !== null) ?? null,
+    }
+  }
+
+  /** Why a service that answered will not work with a login, in its own words; null for one merely out of reach. */
+  function lastingProblem(error: unknown): string | null {
+    return error instanceof VaultError && error.code === "UPSTREAM" && error.detail !== null ? forPerson(error) : null
+  }
+
+  /** Puts on a kept login why its service will not work with it, or takes that off once it does. */
+  async function noteProblem(id: string, problem: string | null): Promise<void> {
+    const credential = store.credentialById(id)
+    if (credential?.state !== "connected" || credential.problem === problem) return
+    await store.changeCredential(id, { problem }).catch((error: unknown) => {
+      console.error("[connections] A login's problem could not be saved:", error)
+    })
   }
 
   async function identify(connector: VaultConnector, holder: string, login: (service: string) => Login, signal: AbortSignal): Promise<string | null> {
@@ -419,9 +433,9 @@ export function createLocalVault({
     })
     const refusedAlready = () => refused ?? (refusedBy === null ? null : refusal(connector, refusedBy, credential.login, null))
     try {
-      const listed = await tryLogin(connector, credential.id, login, { strict, signal, refusedAlready })
+      const { listed, problem } = await tryLogin(connector, credential.id, login, { strict, signal, refusedAlready })
       const account = credential.account ?? await identify(connector, credential.id, login, signal)
-      const named = { ...credential, account }
+      const named = { ...credential, account, problem }
       const earlier = await store.saveCredential(named, () => {
         signal.throwIfAborted()
         // Refused while being named, its reason cut short by a deadline: still not kept.
@@ -450,11 +464,16 @@ export function createLocalVault({
     const key = freshKey(asked)
     const known = freshTools.get(key)
     if (known) return known.tools
-    const listed = whileHeld(asked.holder, null, (signal) => upstream.listTools(asked, signal)).then((tools) => {
+    const listed = whileHeld(asked.holder, null, (signal) => upstream.listTools(asked, signal)).then(async (tools) => {
+      await noteProblem(asked.holder, null)
       // Nothing for a stranger says nothing about what there is for someone signed in.
       if (tools.length === 0 && owner === null && connector.auth.type !== "none") return null
       toolLists.set(connector, asked.url.href, owner, tools)
       return tools
+    }, async (error: unknown) => {
+      const problem = lastingProblem(error)
+      if (problem !== null) await noteProblem(asked.holder, problem)
+      throw error
     })
     freshTools.set(key, { until: now() + TOOLS_FRESH_MS, tools: listed })
     listed.catch(() => freshTools.delete(key))
