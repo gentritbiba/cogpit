@@ -13,6 +13,11 @@ desktop apps a browser cannot reach. For web pages, use the
 - Never act on a screen a person is using unless they asked you to. People at
   the computer see a banner naming your session by its title while you watch or
   act, and can press Stop, which turns sharing off.
+- They can also stop it with the system's own control (the macOS menu bar,
+  GNOME's sharing indicator). Sharing turns off as soon as Cogpit hears of it:
+  at once while someone is watching, otherwise at your next command, which then
+  fails with "sharing is off" or "stopped screen sharing from the system". Stop
+  using the screen and tell the user; never try to turn it back on.
 - Only an admin of that computer may use its screen.
 
 ## Look, then act
@@ -43,6 +48,13 @@ Keys: `ctrl`, `shift`, `alt`/`option`, `cmd`/`super`/`win`/`meta`, `enter`, `esc
 `f1`–`f24`, letters, digits, punctuation, or any `KeyboardEvent.code` (`KeyA`,
 `BracketLeft`, `AudioVolumeUp`). Use `cmd` on macOS where others use `ctrl`.
 
+## GNOME
+
+- The first use needs a person at that computer to approve the system's dialog
+  on its screen; until then commands say they are waiting for it. Ask the user.
+- The view is a series of screenshots, a few per second, with no pointer drawn.
+  Take a fresh shot after acting instead of looking for the pointer.
+
 ## Another computer
 
 Add `--device NAME` (see `cogpit-session devices`). The screenshot comes back to
@@ -55,7 +67,7 @@ session.
 | --- | --- |
 | sharing is off | Ask the user to turn it on at that computer. |
 | view only | Screenshots work; input and the clipboard do not. |
-| stopped screen sharing from the system | The person ended it with the OS's own control; sharing is off until they turn it on again. |
+| stopped screen sharing from the system | The person ended it with the OS's own control; sharing is off until they turn it on again. Tell the user; do not try to turn it back on. |
 | only an admin | Your account may not use that computer's screen; ask the user. |
 | runs a Cogpit without screen control | The device needs a newer Cogpit. |
 | permission | The OS has not allowed capture or input (macOS: Screen Recording and Accessibility for Cogpit). A person must grant it. |
