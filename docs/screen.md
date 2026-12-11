@@ -99,10 +99,11 @@ Whenever anyone watches or controls this computer's screen, Cogpit says so:
     tiling desktop would tile one into your layout.)
 
 **Stop** turns screen sharing off and closes every viewer at once, people and
-agents alike. Stopping the recording from the macOS menu bar does the same;
-panels watching it then say "Sharing was stopped on …" and do not reconnect.
-Turn it back on in Settings when you want it again. On GNOME, the sharing
-indicator's stop works differently: see Linux below.
+agents alike. Stopping it with the system's own control, the macOS menu bar or
+GNOME's sharing indicator, does the same: at once while someone watches,
+otherwise at the next action by a person or an agent. Panels watching then say
+"Sharing was stopped on …" and do not reconnect. Turn it back on in Settings
+when you want it again; on GNOME that needs no new approval.
 
 ## Platforms and permissions
 
@@ -141,11 +142,11 @@ GNOME; KDE not yet.
   gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.DeletePermission screenshot screenshot ''
   ```
 - The picture is a few frames a second and has no pointer.
+- Monitors set to different scales cannot be shown; the panel says so.
 - Characters the computer's keyboard layout cannot type (`é` or `✓` on a US
   layout) are dropped, in typed and pasted text alike.
-- Stopping from GNOME's sharing indicator pauses remote control: the panel
-  shows the permission as needed again, and asking resumes it without a
-  dialog.
+- GNOME shows its sharing indicator while Cogpit uses the screen; stopping it
+  there turns screen sharing off (see above).
 
 **X11.** No permission needed.
 
