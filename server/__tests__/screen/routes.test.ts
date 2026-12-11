@@ -813,6 +813,18 @@ describe("the core's side of a change of mode", () => {
       expect(core.requests.filter((request) => request.path === "/v1/screen/screenshot")).toEqual([])
     })
 
+    it("asks the system for permission only if sharing is still on once the core is ready", async () => {
+      await setScreenMode("view")
+      const asking = api("/permissions", { method: "POST", headers: browser(), body: JSON.stringify({ kind: "capture" }) })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await api("/stop", { method: "POST" })
+      ready()
+      const answer = await asking
+      expect(answer.status).toBe(403)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_DISABLED" })
+      expect(core.requests.filter((request) => request.path === "/v1/screen/permissions")).toEqual([])
+    })
+
     it("asks for the live displays only if sharing is still on when the status goes out", async () => {
       await setScreenMode("view")
       const status = api("/status")
@@ -824,20 +836,54 @@ describe("the core's side of a change of mode", () => {
     })
   })
 
-  it("holds new work for the core until an earlier release is answered", async () => {
+  it("holds new work for the core until an earlier release is answered, however long it takes", async () => {
     await setScreenMode("control")
+    // Past the time a request may take: a release still counts until the core answers it.
+    __setScreenCoreTimeoutForTest(100)
     core.hold.add("POST /v1/screen/release")
-    await api("/stop", { method: "POST" })
-    await setScreenMode("view")
-    const shot = api("/screenshot")
+    try {
+      await api("/stop", { method: "POST" })
+      await setScreenMode("view")
+      const shot = api("/screenshot")
+      const permissions = api("/permissions", { method: "POST", headers: browser(), body: JSON.stringify({ kind: "capture" }) })
+      const viewer = await openViewer()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(core.requests.filter((request) => request.path !== "/v1/screen/release")).toEqual([])
+      expect(core.streamQueries).toEqual([])
+      core.hold.clear()
+      core.release()
+      expect((await shot).status).toBe(200)
+      expect((await permissions).status).toBe(200)
+      await until(() => core.streamQueries.length === 1, "the stream at the core")
+      viewer.ws.close()
+    } finally {
+      __setScreenCoreTimeoutForTest()
+      core.hold.clear()
+      core.release()
+    }
+  })
+
+  it("drops a viewer's input while the core is still letting go of earlier control", async () => {
+    await setScreenMode("control")
     const viewer = await openViewer()
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(core.requests.filter((request) => request.path === "/v1/screen/screenshot")).toEqual([])
-    expect(core.streamQueries).toEqual([])
-    core.hold.clear()
-    core.release()
-    expect((await shot).status).toBe(200)
-    await until(() => core.streamQueries.length === 1, "the stream at the core")
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    core.hold.add("POST /v1/screen/release")
+    try {
+      await setScreenMode("view")
+      await setScreenMode("control")
+      viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "early" }] }))
+      viewer.ws.send(JSON.stringify({ type: "ack", seq: 7 }))
+      await until(() => core.streamMessages.length === 1, "the ack")
+      expect(core.streamMessages).toEqual([{ type: "ack", seq: 7 }])
+    } finally {
+      core.hold.clear()
+      core.release()
+    }
+    await until(() => core.releases().length === 1, "the release")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "now" }] }))
+    await until(() => core.streamMessages.length === 2, "the input")
+    expect(core.streamMessages[1]).toEqual({ type: "input", events: [{ type: "text", text: "now" }] })
     viewer.ws.close()
   })
 

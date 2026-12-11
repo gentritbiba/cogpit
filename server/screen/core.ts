@@ -22,6 +22,12 @@ export class CoreTimeoutError extends Error {
 
 /** Releases not yet answered; work for the core waits behind them, so a late one never ends newer work. */
 let releases: Promise<void> = Promise.resolve()
+let releasing = 0
+
+/** Whether a release is still on its way to the core, or not yet answered. */
+export function screenReleasePending(): boolean {
+  return releasing > 0
+}
 
 /** Once no release is outstanding, including any asked for while waiting. */
 export async function screenReleasesSettled(): Promise<void> {
@@ -45,7 +51,7 @@ export async function screenCoreRequest(method: string, path: string | (() => st
   return send(endpoint, method, typeof path === "string" ? path : path(), body)
 }
 
-function send(endpoint: CoreEndpoint, method: string, path: string, body: unknown): Promise<CoreAnswer> {
+function send(endpoint: CoreEndpoint, method: string, path: string, body: unknown, timeout = timeoutMs): Promise<CoreAnswer> {
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
   return new Promise((resolve, reject) => {
     const request = httpRequest({
@@ -53,7 +59,7 @@ function send(endpoint: CoreEndpoint, method: string, path: string, body: unknow
       port: endpoint.port,
       method,
       path: `/v1/screen${path}`,
-      timeout: timeoutMs,
+      timeout,
       headers: {
         [CORE_SECRET_HEADER]: endpoint.secret,
         ...(payload ? { "content-type": "application/json", "content-length": String(payload.length) } : {}),
@@ -75,13 +81,18 @@ function send(endpoint: CoreEndpoint, method: string, path: string, body: unknow
  * running and queued input, `all` also ends every capture. The mode change
  * does not wait for it, and a failure changes nothing: the mode is already in
  * effect on the server. Releases go out in order, and new work waits for them.
+ * A release has no time limit: until the core answers, or its connection
+ * ends, it may still act, so nothing newer goes ahead of it.
  */
 export function releaseScreenCore(scope: "all" | "input"): void {
   const before = releases
+  releasing++
   releases = (async () => {
     await before
-    await send(await whenCoreReady(), "POST", "/release", { scope })
-  })().catch(() => undefined)
+    await send(await whenCoreReady(), "POST", "/release", { scope }, 0)
+  })().catch(() => undefined).finally(() => {
+    releasing--
+  })
 }
 
 export function __setScreenCoreTimeoutForTest(ms = CORE_TIMEOUT_MS): void {

@@ -11,7 +11,8 @@ import {
   type ScreenStatus,
 } from "../../shared/screen/types"
 import { hasSameOrigin } from "../security"
-import { CoreTimeoutError, screenCoreRequest, type CoreAnswer } from "./core"
+import { whenCoreReady } from "../core"
+import { CoreTimeoutError, screenCoreRequest, screenReleasesSettled, type CoreAnswer } from "./core"
 import { retryUnsavedRevocation, screenMode, sharingGeneration, unsavedScreenSetting } from "./settings"
 import type { ScreenCaller } from "./caller"
 import { noteAgent, noteScreenBackend, screenAdmission, screenHostState, setScreenMode, type AgentInput, type ScreenAdmission } from "./state"
@@ -80,6 +81,26 @@ function admissionLost(admitted: ScreenAdmission, needed: Needed): "SCREEN_DISAB
   return null
 }
 
+/** Refuse a call that may no longer reach the screen: nothing of it has been done. */
+function refuseIfLost(admitted: ScreenAdmission, needed: Needed): void {
+  const lost = admissionLost(admitted, needed)
+  if (lost === "SCREEN_DISABLED") throw new ScreenRefusal(403, lost, "Screen sharing was turned off before this reached the screen, so nothing was done.")
+  if (lost) throw new ScreenRefusal(403, lost, "Control of the screen was taken away before this reached it, so nothing was done.")
+}
+
+/**
+ * For a call the server forwards rather than makes itself: wait until the core
+ * could take it (it is up, and every release before it answered), then refuse
+ * it unless what it was let in under still holds. Nothing may wait between
+ * this and the forward.
+ */
+export async function whenScreenCallMayGo(admitted: ScreenAdmission, needed: Needed): Promise<void> {
+  // A core that is not running is the forward's to report.
+  await whenCoreReady().catch(() => undefined)
+  await screenReleasesSettled()
+  refuseIfLost(admitted, needed)
+}
+
 /** What a call was let in under, checked again as it goes out, when `sent` runs. */
 interface AdmittedCall {
   admitted: ScreenAdmission
@@ -95,9 +116,7 @@ interface AdmittedCall {
 async function core(method: string, path: string | (() => string), body?: unknown, call?: AdmittedCall): Promise<CoreAnswer> {
   const resolve = call
     ? () => {
-      const lost = admissionLost(call.admitted, call.needed)
-      if (lost === "SCREEN_DISABLED") throw new ScreenRefusal(403, lost, "Screen sharing was turned off before this reached the screen, so nothing was done.")
-      if (lost) throw new ScreenRefusal(403, lost, "Control of the screen was taken away before this reached it, so nothing was done.")
+      refuseIfLost(call.admitted, call.needed)
       call.sent?.()
       return typeof path === "string" ? path : path()
     }

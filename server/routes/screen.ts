@@ -17,10 +17,11 @@ import {
   sendScreenInput,
   stopScreenSharing,
   takeScreenshot,
+  whenScreenCallMayGo,
   writeScreenClipboard,
 } from "../screen/service"
 import { isScreenMode } from "../screen/settings"
-import { screenHostState, setScreenMode } from "../screen/state"
+import { screenAdmission, screenHostState, setScreenMode } from "../screen/state"
 
 const LOCAL_ONLY_MESSAGE = "Screen sharing settings change only on that computer, or in a browser signed in to it directly"
 
@@ -69,9 +70,10 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
     },
   },
   "/permissions": {
-    POST: (req, res) => {
+    POST: async (req, res) => {
       localOnly(req)
       requireScreenMode("view")
+      await whenScreenCallMayGo(screenAdmission(), "view")
       return forwardToCore(req, res, "/v1/screen/permissions")
     },
   },

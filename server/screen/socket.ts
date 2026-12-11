@@ -13,7 +13,7 @@ import { mayActHostWide } from "../edition"
 import type { AuthorizableSocketManager, SocketAuthorizer } from "../pty-authorization"
 import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenStoppedBySystem } from "./service"
 import { screenCallerFrom } from "./caller"
-import { screenReleasesSettled } from "./core"
+import { screenReleasePending, screenReleasesSettled } from "./core"
 import { screenMode, sharingGeneration } from "./settings"
 import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState, type ScreenOffNotice } from "./state"
 
@@ -158,6 +158,8 @@ export class ScreenSocketManager {
     // this check, for however long the core takes; a viewer has nothing to aim at yet.
     if (!connection.greeted) return null
     if (screenMode() === "control") {
+      // The core may still be letting go of earlier control, which would cancel this too.
+      if (screenReleasePending()) return null
       markPersonControl(connection)
       return JSON.stringify(message)
     }
