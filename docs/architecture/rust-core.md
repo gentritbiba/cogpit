@@ -252,12 +252,27 @@ to it after deciding access and the sharing mode, which core never sees.
   request unanswered for 10 seconds counts as lost rather than blocking. `crates/core-screen/scripts/x11-container-test.sh`
   runs its tests (`tests/x11.rs`, ignored by default) against Xvfb in a
   container, once with and once without MIT-SHM and DAMAGE.
+- **wlr** (`backend/wlr/`, `wayland-client` on its pure-Rust backend) for
+  Hyprland, Sway and river: `ext-image-copy-capture` frames, else
+  `wlr-screencopy`; one virtual pointer over the whole layout and a virtual
+  keyboard, with a throwaway keymap for text; `ext-data-control`, else
+  `wlr-data-control`, for the clipboard. A compositor without these
+  protocols (GNOME, KDE) makes it step aside for `portal`. On Hyprland it
+  reads `ecosystem:enforce_permissions` over its IPC socket to explain a
+  refused capture.
+- **Windows** (`backend/windows/`, `windows-sys` only): DXGI desktop
+  duplication with the pointer drawn in, GDI `BitBlt` when duplication is
+  unavailable, `SendInput` by scan code over the virtual desktop,
+  per-monitor-v2 DPI awareness, and the Win32 clipboard. The secure desktop
+  answers `SCREEN_LOCKED`; a service in session 0 is refused.
 - **Captures** (`src/pipeline/capture.rs`): one thread per display, shared by
   every stream and screenshot watching it, stopped once the last leaves.
   Viewers see only the latest frame; each encodes it at its own size
   (`fast_image_resize`, then `jpeg-encoder`) and sends it only while fewer than
   two frames await its ack, at most `fps` a second. An idle screen sends
-  nothing. When the person ends a capture from the system's own control
+  nothing. A screenshot waits for a look at the screen that began after it
+  arrived, so joining a running capture never returns a frame from before an
+  action the caller just took. When the person ends a capture from the system's own control
   (`ScreenError::Stopped`), every capture ends at once and none reopens for
   the viewers it had: their screenshots answer and their streams close with
   `SCREEN_STOPPED` (409), and the TS server turns sharing off.

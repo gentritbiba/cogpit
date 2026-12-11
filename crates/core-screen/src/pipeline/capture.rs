@@ -4,7 +4,7 @@
 //! size and pace.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -41,6 +41,15 @@ struct Shared {
     fps: AtomicU32,
     stop: AtomicBool,
     thread: OnceLock<Thread>,
+    /// Counts the looks at the screen (`next_frame` calls) as they begin.
+    looks: AtomicU64,
+    /// What the capture holds now was sampled no earlier than the start of
+    /// this look. A call may hand back a sample it began in the call before
+    /// (a DXGI readback, a wlroots frame in flight), so after a look `n` that
+    /// is `n - 1`, or `n` for the first look of a capture just opened.
+    sampled_since: watch::Sender<u64>,
+    /// Callers waiting for a fresh sample; while any wait, skip pacing.
+    waiting: AtomicUsize,
 }
 
 impl Shared {
@@ -51,6 +60,9 @@ impl Shared {
             fps: AtomicU32::new(1),
             stop: AtomicBool::new(false),
             thread: OnceLock::new(),
+            looks: AtomicU64::new(0),
+            sampled_since: watch::Sender::new(0),
+            waiting: AtomicUsize::new(0),
         }
     }
 
@@ -96,6 +108,17 @@ impl Shared {
 
     fn ended(&self) -> bool {
         self.stop.load(Ordering::SeqCst) || self.snapshot.borrow().closed
+    }
+
+    /// Waits until `until`, or until someone wants a fresh look.
+    fn pace(&self, until: Instant) {
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.waiting.load(Ordering::SeqCst) > 0 || self.ended() {
+                return;
+            }
+            std::thread::park_timeout(left);
+        }
     }
 }
 
@@ -175,6 +198,9 @@ pub(crate) struct Subscription {
     /// The snapshot's `seq` when this subscription began: an error at or
     /// before it was published for someone else and is being retried.
     pub since: u64,
+    /// Looks begun when this subscription began: a fresh frame needs a
+    /// sample from a later one.
+    looks: u64,
     shared: Arc<Shared>,
 }
 
@@ -188,27 +214,37 @@ impl Subscription {
         self.shared.fps.fetch_max(fps.max(1), Ordering::SeqCst);
     }
 
-    /// The first frame captured for this subscriber, or the error that
-    /// stopped it.
-    pub async fn first_frame(&mut self, timeout: Duration) -> Result<Arc<Frame>, ScreenError> {
+    /// A frame sampled after this subscription began, or the error that
+    /// stopped the capture. The frame a shared capture already holds can be
+    /// older than an action the caller just took.
+    pub async fn fresh_frame(&mut self, timeout: Duration) -> Result<Arc<Frame>, ScreenError> {
+        let mark = self.looks;
+        self.shared.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.shared);
+        self.shared.wake();
         let since = self.since;
-        let receiver = &mut self.snapshot;
+        let mut sampled = self.shared.sampled_since.subscribe();
+        let snapshot = &mut self.snapshot;
         let wait = async {
             loop {
                 {
-                    let snapshot = receiver.borrow_and_update();
-                    match (&snapshot.frame, &snapshot.error) {
-                        (Some(frame), None) => return Ok(frame.clone()),
-                        (_, Some(error)) if snapshot.seq > since || snapshot.closed => {
-                            return Err(error.clone());
-                        }
-                        _ => {}
+                    let current = snapshot.borrow_and_update();
+                    if let Some(error) = &current.error
+                        && (current.seq > since || current.closed)
+                    {
+                        return Err(error.clone());
+                    }
+                    if *sampled.borrow_and_update() > mark
+                        && let (Some(frame), None) = (&current.frame, &current.error)
+                    {
+                        return Ok(frame.clone());
                     }
                 }
-                if receiver.changed().await.is_err() {
-                    return Err(ScreenError::Unavailable(
-                        "The screen capture stopped".into(),
-                    ));
+                tokio::select! {
+                    changed = snapshot.changed() => if changed.is_err() {
+                        return Err(ScreenError::Unavailable("The screen capture stopped".into()));
+                    },
+                    _ = sampled.changed() => {}
                 }
             }
         };
@@ -220,6 +256,15 @@ impl Subscription {
                     timeout.as_secs()
                 )))
             })
+    }
+}
+
+/// Counts one caller of `fresh_frame` in `Shared::waiting` until it returns.
+struct Waiting<'a>(&'a Shared);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -245,6 +290,9 @@ impl Captures {
                 shared
             }
         };
+        // Read before the receiver exists: until then a capture this call
+        // just started cannot begin a look, so its first look counts.
+        let looks = shared.looks.load(Ordering::SeqCst);
         let snapshot = shared.snapshot.subscribe();
         let since = snapshot.borrow().seq;
         if snapshot.borrow().error.is_some() {
@@ -253,6 +301,7 @@ impl Captures {
         let subscription = Subscription {
             snapshot,
             since,
+            looks,
             shared,
         };
         subscription.raise_fps(fps);
@@ -312,6 +361,7 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
     let mut capture: Option<Box<dyn Capture>> = None;
     let mut retry = RETRY_FIRST;
     let mut last_frame: Option<Instant> = None;
+    let mut opened = false;
     loop {
         if shared.ended() {
             return;
@@ -323,10 +373,12 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
             }
             continue;
         }
+        let mut look = None;
         let failure = match capture.as_mut() {
             None => match backend.open_capture(&shared.display, &OPTIONS) {
-                Ok(opened) => {
-                    capture = Some(opened);
+                Ok(new) => {
+                    capture = Some(new);
+                    opened = true;
                     None
                 }
                 Err(error) => Some(error),
@@ -335,8 +387,14 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
                 if let Some(at) = last_frame {
                     let interval =
                         Duration::from_secs(1) / shared.fps.load(Ordering::SeqCst).max(1);
-                    std::thread::sleep((at + interval).saturating_duration_since(Instant::now()));
+                    shared.pace(at + interval);
                 }
+                let n = shared.looks.fetch_add(1, Ordering::SeqCst) + 1;
+                look = Some(if std::mem::take(&mut opened) {
+                    n
+                } else {
+                    n - 1
+                });
                 match active.next_frame(POLL).and_then(|frame| match frame {
                     Some(frame) => frame.validate().map(|()| Some(frame)),
                     None => Ok(None),
@@ -355,6 +413,7 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
                 }
             }
         };
+        let failed = failure.is_some();
         if let Some(error) = failure {
             tracing::debug!(display = %shared.display, %error, "screen capture failed");
             capture = None;
@@ -364,6 +423,11 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
                 return;
             }
             shared.publish(|snapshot| snapshot.error = Some(error));
+        }
+        if let Some(since) = look {
+            shared.sampled_since.send_replace(since);
+        }
+        if failed {
             std::thread::park_timeout(retry);
             retry = (retry * 2).min(RETRY_MAX);
         }
@@ -398,12 +462,12 @@ mod tests {
         let captures = Captures::default();
         let mut first = captures.subscribe(&backend, "fake-1", 30).unwrap();
         let mut second = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        first.first_frame(WAIT).await.unwrap();
-        second.first_frame(WAIT).await.unwrap();
+        first.fresh_frame(WAIT).await.unwrap();
+        second.fresh_frame(WAIT).await.unwrap();
         assert_eq!(fake.active_captures(), 1);
 
         let mut other = captures.subscribe(&backend, "fake-2", 30).unwrap();
-        assert_eq!(other.first_frame(WAIT).await.unwrap().width, 1920);
+        assert_eq!(other.fresh_frame(WAIT).await.unwrap().width, 1920);
         until(|| fake.active_captures() == 2).await;
 
         drop(first);
@@ -414,7 +478,7 @@ mod tests {
 
         // A new viewer starts it again.
         let mut again = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        again.first_frame(WAIT).await.unwrap();
+        again.fresh_frame(WAIT).await.unwrap();
         assert_eq!(fake.active_captures(), 1);
         captures.close(WAIT);
         assert_eq!(fake.active_captures(), 0);
@@ -425,7 +489,7 @@ mod tests {
         let (_fake, backend) = fake();
         let captures = Captures::default();
         let mut viewer = captures.subscribe(&backend, "fake-1", 60).unwrap();
-        let first = viewer.first_frame(WAIT).await.unwrap();
+        let first = viewer.fresh_frame(WAIT).await.unwrap();
         let seq = viewer.snapshot.borrow().seq;
         backend
             .inject("fake-1", &InputEvent::Move { x: 0.5, y: 0.5 })
@@ -443,12 +507,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_screenshot_joining_a_capture_gets_a_frame_from_after_it_arrived() {
+        let (_fake, backend) = fake();
+        let captures = Captures::default();
+        let mut viewer = captures.subscribe(&backend, "fake-1", 1).unwrap();
+        let held = viewer.fresh_frame(WAIT).await.unwrap();
+        // The capture paces itself to one frame a second, still holding `held`.
+        backend
+            .inject("fake-1", &InputEvent::Move { x: 0.5, y: 0.5 })
+            .unwrap();
+        let mut screenshot = captures.subscribe(&backend, "fake-1", 1).unwrap();
+        let taken = tokio::time::timeout(Duration::from_millis(800), screenshot.fresh_frame(WAIT))
+            .await
+            .expect("it did not wait out the pacing")
+            .unwrap();
+        assert!(!Arc::ptr_eq(&held, &taken));
+        captures.close(WAIT);
+    }
+
+    #[tokio::test]
+    async fn screenshots_of_an_unchanged_display_need_no_change() {
+        let (_fake, backend) = fake();
+        let captures = Captures::default();
+        let mut stream = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let held = stream.fresh_frame(WAIT).await.unwrap();
+        for _ in 0..2 {
+            let mut screenshot = captures.subscribe(&backend, "fake-1", 1).unwrap();
+            let taken = tokio::time::timeout(Duration::from_secs(2), screenshot.fresh_frame(WAIT))
+                .await
+                .expect("an unchanged display still answers")
+                .unwrap();
+            assert!(Arc::ptr_eq(&held, &taken));
+        }
+        captures.close(WAIT);
+    }
+
+    /// Hands back, in each call, the sample it began in the call before,
+    /// like a DXGI readback or a wlroots frame in flight. Calls after the
+    /// first wait until the test lets them finish.
+    #[derive(Default)]
+    struct Pipeline {
+        screen: AtomicU64,
+        calls: AtomicU64,
+        /// Calls up to this one may finish.
+        released: Mutex<u64>,
+        release: std::sync::Condvar,
+    }
+
+    impl Pipeline {
+        fn release(&self, up_to: u64) {
+            *lock(&self.released) = up_to;
+            self.release.notify_all();
+        }
+    }
+
+    struct Pipelined(Arc<Pipeline>);
+
+    struct PipelinedCapture {
+        pipeline: Arc<Pipeline>,
+        pending: Option<u64>,
+        last: Option<u64>,
+    }
+
+    impl Backend for Pipelined {
+        fn name(&self) -> &'static str {
+            "pipelined"
+        }
+
+        fn status(&self) -> crate::types::BackendStatus {
+            crate::types::BackendStatus::ready(false)
+        }
+
+        fn displays(&self) -> Result<Vec<crate::types::DisplayInfo>, ScreenError> {
+            Ok(Vec::new())
+        }
+
+        fn open_capture(
+            &self,
+            _display: &str,
+            _options: &CaptureOptions,
+        ) -> Result<Box<dyn Capture>, ScreenError> {
+            Ok(Box::new(PipelinedCapture {
+                pipeline: self.0.clone(),
+                pending: None,
+                last: None,
+            }))
+        }
+
+        fn inject(&self, _display: &str, _event: &InputEvent) -> Result<(), ScreenError> {
+            Err(ScreenError::Unsupported)
+        }
+    }
+
+    impl Capture for PipelinedCapture {
+        fn next_frame(&mut self, _timeout: Duration) -> Result<Option<Frame>, ScreenError> {
+            let pipeline = &self.pipeline;
+            let call = pipeline.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            // The first call samples and answers at once; later ones answer
+            // with the sample begun in the call before.
+            let now = pipeline.screen.load(Ordering::SeqCst);
+            let sample = self.pending.replace(now).unwrap_or(now);
+            if call > 1 {
+                let released = lock(&pipeline.released);
+                drop(
+                    pipeline
+                        .release
+                        .wait_timeout_while(released, WAIT, |released| *released < call)
+                        .unwrap(),
+                );
+            }
+            if self.last == Some(sample) {
+                return Ok(None);
+            }
+            self.last = Some(sample);
+            Ok(Some(Frame {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: crate::types::PixelFormat::Bgrx8,
+                data: vec![sample as u8, 0, 0, 0],
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sample_begun_before_a_screenshot_is_not_fresh() {
+        let pipeline = Arc::new(Pipeline::default());
+        pipeline.screen.store(1, Ordering::SeqCst);
+        let backend: Arc<dyn Backend> = Arc::new(Pipelined(pipeline.clone()));
+        let captures = Captures::default();
+        let mut stream = captures.subscribe(&backend, "one", 30).unwrap();
+        assert_eq!(stream.fresh_frame(WAIT).await.unwrap().data[0], 1);
+        // The second look has sampled the screen and is held; the screen
+        // changes, and a screenshot asks while that look is in flight.
+        until(|| pipeline.calls.load(Ordering::SeqCst) == 2).await;
+        pipeline.screen.store(2, Ordering::SeqCst);
+        let mut screenshot = captures.subscribe(&backend, "one", 1).unwrap();
+        let shared = screenshot.shared.clone();
+        let taken =
+            tokio::spawn(async move { screenshot.fresh_frame(WAIT).await.map(|f| f.data[0]) });
+        until(|| shared.waiting.load(Ordering::SeqCst) > 0).await;
+        // The held look and the next finish; the one after waits, so the
+        // screenshot answers from what those two found if it takes them.
+        pipeline.release(3);
+        until(|| pipeline.calls.load(Ordering::SeqCst) == 4).await;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while !taken.is_finished() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        pipeline.release(u64::MAX);
+        assert_eq!(taken.await.unwrap().unwrap(), 2);
+        captures.close(WAIT);
+    }
+
+    #[tokio::test]
     async fn an_unknown_display_reports_its_error() {
         let (_fake, backend) = fake();
         let captures = Captures::default();
         let mut viewer = captures.subscribe(&backend, "nope", 30).unwrap();
         assert_eq!(
-            viewer.first_frame(WAIT).await.unwrap_err(),
+            viewer.fresh_frame(WAIT).await.unwrap_err(),
             ScreenError::DisplayNotFound("nope".into())
         );
         captures.close(WAIT);
@@ -462,7 +680,7 @@ mod tests {
         let mut second = captures.subscribe(&backend, "fake-1", 30).unwrap();
         let mut other = captures.subscribe(&backend, "fake-2", 30).unwrap();
         for viewer in [&mut first, &mut second, &mut other] {
-            viewer.first_frame(WAIT).await.unwrap();
+            viewer.fresh_frame(WAIT).await.unwrap();
         }
 
         // The person stops one display; every capture ends.
@@ -476,7 +694,7 @@ mod tests {
                 .clone();
             assert!(matches!(error, Some(ScreenError::Stopped(_))), "{error:?}");
             assert!(matches!(
-                viewer.first_frame(WAIT).await,
+                viewer.fresh_frame(WAIT).await,
                 Err(ScreenError::Stopped(_))
             ));
         }
@@ -486,7 +704,7 @@ mod tests {
         assert_eq!(fake.active_captures(), 0);
 
         let mut again = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        again.first_frame(WAIT).await.unwrap();
+        again.fresh_frame(WAIT).await.unwrap();
         captures.close(WAIT);
     }
 
@@ -532,7 +750,7 @@ mod tests {
         let (_fake, backend) = fake();
         let captures = Captures::default();
         let mut viewer = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        viewer.first_frame(WAIT).await.unwrap();
+        viewer.fresh_frame(WAIT).await.unwrap();
         captures.close(WAIT);
         tokio::time::timeout(WAIT, viewer.snapshot.wait_for(|snapshot| snapshot.closed))
             .await

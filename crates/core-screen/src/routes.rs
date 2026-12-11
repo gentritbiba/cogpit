@@ -153,7 +153,7 @@ async fn screenshot(
     })
     .await??;
     let mut subscription = state.captures().subscribe(&backend, &display.id, 1)?;
-    let frame = subscription.first_frame(SCREENSHOT_WAIT).await?;
+    let frame = subscription.fresh_frame(SCREENSHOT_WAIT).await?;
     drop(subscription);
     let source = (frame.width, frame.height);
     let encoded = blocking(move || pipeline::encode(&frame, &options)).await??;

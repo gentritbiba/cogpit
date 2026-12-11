@@ -717,7 +717,7 @@ mod tests {
         let subscription = watch(&state, &backend, &displays, &settings).unwrap();
         let mut view = View::watching(Some(subscription));
         let watched = view.subscription.as_mut().unwrap();
-        watched.first_frame(wait).await.unwrap();
+        watched.fresh_frame(wait).await.unwrap();
 
         state.fake().unwrap().stop_captures(Some("fake-1")).unwrap();
         tokio::time::timeout(wait, watched.snapshot.wait_for(|snapshot| snapshot.closed))

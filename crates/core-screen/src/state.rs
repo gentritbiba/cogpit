@@ -196,10 +196,15 @@ impl ScreenState {
                 };
             }
         };
-        let status = backend.status();
+        let mut status = backend.status();
         let (displays, reason) = if status.available {
-            match backend.displays() {
-                Ok(displays) => (displays, status.reason),
+            let displays = backend.displays();
+            // Listing displays can change the answer: the portal restores
+            // its session to list them.
+            status = backend.status();
+            match displays {
+                Ok(displays) if status.available => (displays, status.reason),
+                Ok(_) => (Vec::new(), status.reason),
                 Err(error) => (Vec::new(), status.reason.or(Some(error.to_string()))),
             }
         } else {
@@ -284,5 +289,76 @@ impl ScreenState {
                 tracing::debug!(%error, "could not release a held key or button");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Capture;
+    use crate::types::{BackendStatus, CaptureOptions};
+
+    /// Like the portal: it learns its grant while listing displays.
+    struct Restores(AtomicBool);
+
+    impl Backend for Restores {
+        fn name(&self) -> &'static str {
+            "restores"
+        }
+
+        fn status(&self) -> BackendStatus {
+            if self.0.load(Ordering::SeqCst) {
+                return BackendStatus::ready(false);
+            }
+            BackendStatus {
+                capture: PermissionState::Prompt,
+                input: PermissionState::Prompt,
+                reason: Some("not restored yet".into()),
+                ..BackendStatus::ready(false)
+            }
+        }
+
+        fn displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(vec![DisplayInfo {
+                id: "one".into(),
+                name: "One".into(),
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+                scale: 1.0,
+                primary: true,
+            }])
+        }
+
+        fn open_capture(
+            &self,
+            _display: &str,
+            _options: &CaptureOptions,
+        ) -> Result<Box<dyn Capture>, ScreenError> {
+            Err(ScreenError::Unsupported)
+        }
+
+        fn inject(
+            &self,
+            _display: &str,
+            _event: &crate::input::InputEvent,
+        ) -> Result<(), ScreenError> {
+            Err(ScreenError::Unsupported)
+        }
+    }
+
+    #[test]
+    fn the_status_says_what_listing_the_displays_changed() {
+        let state = ScreenState::new(ScreenConfig::default());
+        *lock(&state.inner.selection) = Some(Selection::Ready {
+            backend: Arc::new(Restores(AtomicBool::new(false))),
+            fake: None,
+        });
+        let status = state.status();
+        assert_eq!(status.displays.len(), 1);
+        assert_eq!(status.permissions.capture, PermissionState::Granted);
+        assert_eq!(status.reason, None);
     }
 }
