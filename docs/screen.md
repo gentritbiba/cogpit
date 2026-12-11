@@ -99,41 +99,72 @@ Whenever anyone watches or controls this computer's screen, Cogpit says so:
     tiling desktop would tile one into your layout.)
 
 **Stop** turns screen sharing off and closes every viewer at once, people and
-agents alike. Ending the capture with the system's own control (the macOS
-menu-bar indicator, a desktop's "stop sharing") does the same; panels watching
-it then say "Sharing was stopped on …" and do not reconnect. Turn it back on in
-Settings when you want it again.
+agents alike. Stopping the recording from the macOS menu bar does the same;
+panels watching it then say "Sharing was stopped on …" and do not reconnect.
+Turn it back on in Settings when you want it again. On GNOME, the sharing
+indicator's stop works differently: see Linux below.
 
 ## Platforms and permissions
 
 ### Linux
 
-Cogpit finds the desktop it runs in and picks how to capture and drive it:
+Cogpit picks how to capture and drive the desktop it finds.
 
-- **Wayland with wlroots protocols** (Hyprland, Sway, river and others): screen
-  copy with the pointer drawn in, plus virtual pointer and keyboard. No prompt,
-  except that Hyprland with `ecosystem:enforce_permissions` asks before it lets
-  Cogpit copy the screen.
-- **GNOME, KDE and other portal desktops**: the desktop's Remote Desktop portal
-  for input and its Screenshot portal for the picture, which gives a few frames
-  per second. The first time, someone at the computer must approve the dialog;
-  whether that approval survives a restart of Cogpit depends on the desktop
-  and its version.
-- **X11**: no permission needed.
+**Hyprland, Sway, river and other wlroots desktops.** No permission needed;
+the picture includes the pointer.
 
-Cogpit must run inside your desktop session to reach it. Started from the
-desktop (the app, or `npx cogpit` in a terminal) it does. Run as a system
-service or on a headless server it finds no desktop, and the panel says
-"Cogpit runs outside your desktop session"; run it as a user service started
-by your session instead.
+- Hyprland with `ecosystem:enforce_permissions` on asks on its own screen
+  before Cogpit may copy it. Answer the prompt there, or allow Cogpit in
+  `hyprland.conf` with `permission = <path of cogpit-core>, screencopy, allow`
+  (`cogpit-session screen status` prints the exact line in `reason`). A
+  Hyprland rule that blocks virtual keyboards silently mutes Cogpit's keys.
+- A display switched off to save power cannot be shown until it wakes; the
+  panel says so.
+- Cogpit reads the keyboard layout when it first uses the screen. After
+  switching layouts, restart Cogpit.
+
+**GNOME, KDE and other desktops with the remote desktop portal.** Tested on
+GNOME; KDE not yet.
+
+- Someone at the computer approves once. Choose **Ask for screen capture** in
+  the panel; then, on that computer, in GNOME's Remote Desktop dialog: turn on
+  **Allow Remote Interaction**, select the screen to share (with several
+  monitors none is selected), keep **Remember This Selection** ticked and press
+  **Share**. Then choose **Allow** in "Allow Apps to Take Screenshots?".
+- GNOME keeps the approval across Cogpit restarts and logging out and in.
+  Cogpit asks again when the screens changed since, or the desktop no longer
+  has the approval.
+- GNOME remembers a Deny in the screenshot dialog as well. To undo it, run this
+  on that computer, then ask for permission again:
+  ```
+  gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.DeletePermission screenshot screenshot ''
+  ```
+- The picture is a few frames a second and has no pointer.
+- Characters the computer's keyboard layout cannot type (`é` or `✓` on a US
+  layout) are dropped, in typed and pasted text alike.
+- Stopping from GNOME's sharing indicator pauses remote control: the panel
+  shows the permission as needed again, and asking resumes it without a
+  dialog.
+
+**X11.** No permission needed.
+
+Cogpit reaches the desktop of the user it runs as. Started from the desktop
+(the app, or `npx cogpit` in a terminal) it uses that session; run as a service
+under your own user, it finds your desktop while you are logged in to it.
+Under another user, or on a server without a desktop, the panel says "Cogpit
+runs outside your desktop session".
 
 ### macOS
 
-Two permissions, each asked for once: **Screen Recording** to see the screen
-and **Accessibility** to use the mouse and keyboard. Cogpit asks when you choose
-the matching button in the panel; you can also grant them in System Settings →
-Privacy & Security.
+Needs macOS 12.3 or later, and two permissions:
 
+- **Screen Recording** ("Screen & System Audio Recording" from macOS 15) to see
+  the screen, and **Accessibility** to use the mouse and keyboard.
+- **Ask for Screen Recording** (or Accessibility) in the panel shows macOS's
+  prompt the first time only. After that, turn Cogpit on in System Settings →
+  Privacy & Security; **Open System Settings** in the panel goes there when
+  your browser runs on that Mac. After allowing Screen Recording, restart
+  Cogpit. Accessibility works at once.
 - Cogpit releases are not signed with a Developer ID, so macOS ties the grant to
   one build. **After every Cogpit update both permissions stop working while
   their switches still show on**: remove Cogpit from each list and add it
@@ -141,16 +172,26 @@ Privacy & Security.
 - macOS 15 and later ask again for Screen Recording from time to time.
 - Started through the npm launcher, the permissions belong to the terminal app
   that launched it, not to Cogpit.
+- While the Mac is locked, the screen cannot be used.
+- Recent macOS versions may ask whether Cogpit may paste when you copy the
+  screen's clipboard.
 
 ### Windows
 
-No permission prompt. Two things Windows keeps from any app that is not
+No permission prompt. Windows keeps a few things from any app that is not
 running as the system:
 
-- The secure desktop — the UAC prompt, the lock screen and Ctrl+Alt+Delete — can
-  be neither seen nor used; the panel reports the screen as locked meanwhile.
+- The secure desktop (the UAC prompt, the lock screen and the Ctrl+Alt+Delete
+  screen) can be neither seen nor used; meanwhile the panel says the screen is
+  locked.
 - Input to a window running as administrator is silently dropped unless Cogpit
   also runs as administrator.
+- Cogpit running as a Windows service sees no desktop. Run it in your session:
+  the app, or `npx cogpit`.
+
+In some Remote Desktop sessions, with basic display drivers, or when several
+apps already capture the screen, Cogpit falls back to a slower capture of up to
+20 frames a second.
 
 ## How it works
 
@@ -181,6 +222,6 @@ cogpit-core (crates/core-screen): capture, scale, JPEG, input, per-platform back
 
 ## Not included
 
-Video codecs (H.264, WebRTC), smoother video on portal desktops, the secure
-desktop on Windows, audio, file transfer, one view across several displays,
-and connecting with standard RDP or VNC clients.
+Video codecs (H.264, WebRTC), smoother video with the pointer on portal
+desktops, the secure desktop on Windows, audio, file transfer, one view across
+several displays, and connecting with standard RDP or VNC clients.
