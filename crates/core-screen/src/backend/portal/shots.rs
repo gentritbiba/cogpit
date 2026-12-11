@@ -60,6 +60,8 @@ struct ShotState {
     running: bool,
     /// When the screenshot in flight was asked for.
     asked: Option<Instant>,
+    /// The grant now: a capture waiting under another one stops waiting.
+    grant: u64,
 }
 
 impl Shots {
@@ -96,6 +98,13 @@ impl Shots {
         refused.then_some((PermissionState::Denied, REFUSED))
     }
 
+    /// The desktop stopped the session: captures waiting under an earlier
+    /// grant than `grant` return at once.
+    pub fn withdraw(&self, grant: u64) {
+        self.lock().grant = grant;
+        self.changed.notify_all();
+    }
+
     /// Forgets a refusal so the next screenshot asks again.
     pub fn retry(&self) {
         let mut state = self.lock();
@@ -119,6 +128,9 @@ impl Shots {
         let deadline = Instant::now() + wait;
         let mut state = self.lock();
         loop {
+            if state.grant != grant {
+                return Ok(None);
+            }
             if state.seq > seen {
                 match &state.latest {
                     Some(Ok(shot)) if shot.grant == grant => {
@@ -243,16 +255,19 @@ impl Portal {
 pub(super) struct PortalCapture {
     portal: Arc<Portal>,
     display: String,
+    /// The grant it was opened under.
+    grant: u64,
     seen: u64,
     filter: ChangeFilter,
 }
 
 impl PortalCapture {
-    pub fn new(portal: &Arc<Portal>, display: &str) -> Self {
+    pub fn new(portal: &Arc<Portal>, display: &str, grant: u64) -> Self {
         Self {
             seen: portal.shots.seq(),
             portal: Arc::clone(portal),
             display: display.into(),
+            grant,
             filter: ChangeFilter::default(),
         }
     }
@@ -260,15 +275,13 @@ impl PortalCapture {
 
 impl Capture for PortalCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
-        let grant = self.portal.allowed()?;
+        self.portal.showing(self.grant)?;
         self.portal.want_shots();
-        let Some((seq, shot)) = self.portal.shots.wait(self.seen, timeout, grant)? else {
+        let Some((seq, shot)) = self.portal.shots.wait(self.seen, timeout, self.grant)? else {
             return Ok(None);
         };
         self.seen = seq;
-        if self.portal.allowed()? != grant {
-            return Ok(None);
-        }
+        self.portal.showing(self.grant)?;
         let frame = self.portal.crop(&self.display, &shot)?;
         Ok(self.filter.changed(&frame).then_some(frame))
     }
@@ -536,9 +549,22 @@ mod tests {
             state.latest = Some(Ok(one_pixel(0)));
         }
         // Published under grant 0, unread; the person stopped (grant 1) and
-        // someone asked again.
-        assert!(matches!(shots.wait(0, Duration::ZERO, 1), Ok(None)));
+        // sharing started again.
         assert!(matches!(shots.wait(0, Duration::ZERO, 0), Ok(Some((1, _)))));
+        shots.withdraw(1);
+        assert!(matches!(shots.wait(0, Duration::ZERO, 1), Ok(None)));
+    }
+
+    #[test]
+    fn a_capture_waiting_for_a_frame_stops_waiting_when_the_desktop_stops() {
+        let shots = Arc::new(Shots::default());
+        let waiting = Arc::clone(&shots);
+        let started = Instant::now();
+        let poll = std::thread::spawn(move || waiting.wait(0, Duration::from_secs(10), 0));
+        std::thread::sleep(Duration::from_millis(50));
+        shots.withdraw(1);
+        assert!(matches!(poll.join().unwrap(), Ok(None)));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

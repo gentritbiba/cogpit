@@ -50,10 +50,10 @@ const WAITING: &str =
     "Waiting for someone at this computer to approve the remote desktop dialog on its screen";
 const DECLINED: &str =
     "Remote control was declined on this computer. Ask again, and approve the dialog on its screen";
-const STOPPED: &str =
-    "Remote control was stopped on this computer. Ask for permission again to resume it";
+const STOPPED: &str = "Someone at this computer stopped remote control from the desktop";
 const SCREENS_CHANGED: &str = "The screens on this computer changed since remote control was approved. Ask for permission again; someone at this computer may have to approve it";
 const SCREENS_UNKNOWN: &str = "Cogpit cannot tell whether the screens remote control was approved for are still there. Ask for permission again to resume it";
+const SCREENS_MOVED: &str = "The screens on this computer changed while remote control was starting. Ask for permission again to resume it";
 
 /// `NotApplicable` when the desktop has no RemoteDesktop portal.
 pub fn open(session: &GraphicalSession, context: &BackendContext) -> Opened {
@@ -152,12 +152,48 @@ struct State {
 impl State {
     /// What the person allowed: a running session, or a `token` that brings
     /// one back and nothing since that says otherwise. Screen capture needs
-    /// it as much as input does.
+    /// it as much as input does. A stop from the desktop ends what was
+    /// running, not the approval: sharing started again restores from the token.
     fn granted(&self, token: bool) -> bool {
         match self.phase {
             Phase::Active(_) => true,
             Phase::Starting { asking: true } => false,
-            _ => token && self.note.is_none(),
+            _ => token && matches!(self.note, None | Some(Note::Stopped)),
+        }
+    }
+
+    /// Whether frames may be shown now, and under which grant.
+    fn allowed(&self, token: bool) -> Result<u64, ScreenError> {
+        if let Some(reason) = &self.lost {
+            return Err(ScreenError::Unavailable(reason.clone()));
+        }
+        if self.note == Some(Note::Stopped) {
+            return Err(ScreenError::Stopped(STOPPED.into()));
+        }
+        if !self.granted(token) {
+            return Err(ScreenError::Permission(Portal::prompt_reason(self)));
+        }
+        Ok(self.grant)
+    }
+
+    /// Whether a call that needs a session may start one from the `token`
+    /// when none runs. After the desktop's stop nothing starts until
+    /// sharing starts again ([`State::share_again`]).
+    fn may_start(&self, token: bool) -> Result<(), ScreenError> {
+        match self.note {
+            Some(Note::Stopped) => Err(ScreenError::Stopped(STOPPED.into())),
+            Some(Note::Declined | Note::Paused(_)) => {
+                Err(ScreenError::Permission(Portal::prompt_reason(self)))
+            }
+            _ if !token => Err(ScreenError::Permission(Portal::prompt_reason(self))),
+            _ => Ok(()),
+        }
+    }
+
+    /// A capture opens: sharing started again after the desktop's stop.
+    fn share_again(&mut self) {
+        if self.note == Some(Note::Stopped) {
+            self.note = None;
         }
     }
 
@@ -191,7 +227,9 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Note {
     Declined,
-    /// The desktop or the person closed the session.
+    /// The person stopped the session from the desktop: input and the
+    /// clipboard answer `Stopped`, and nothing restores, until a capture
+    /// opens or permission is asked again.
     Stopped,
     /// The token may no longer restore without a dialog; only a request
     /// may try it.
@@ -396,14 +434,17 @@ impl Portal {
 
     /// Whether frames may be shown now, and under which grant.
     fn allowed(&self) -> Result<u64, ScreenError> {
+        self.lock().allowed(self.tokens.exists())
+    }
+
+    /// Whether frames may still be shown to a capture opened under `grant`:
+    /// one open when the desktop stopped the session ends.
+    fn showing(&self, grant: u64) -> Result<(), ScreenError> {
         let state = self.lock();
-        if let Some(reason) = &state.lost {
-            return Err(ScreenError::Unavailable(reason.clone()));
+        if state.grant != grant {
+            return Err(ScreenError::Stopped(STOPPED.into()));
         }
-        if !state.granted(self.tokens.exists()) {
-            return Err(ScreenError::Permission(Self::prompt_reason(&state)));
-        }
-        Ok(state.grant)
+        state.allowed(self.tokens.exists()).map(|_| ())
     }
 
     fn status(&self) -> BackendStatus {
@@ -424,9 +465,10 @@ impl Portal {
                 clipboard,
             };
         }
+        let stopped = (state.note == Some(Note::Stopped)).then(|| STOPPED.into());
         let (capture, reason) = match self.shots.blocked() {
             Some((capture, reason)) => (capture, Some(reason.into())),
-            None => (PermissionState::Granted, None),
+            None => (PermissionState::Granted, stopped),
         };
         BackendStatus {
             available: true,
@@ -461,13 +503,10 @@ impl Portal {
                 }
                 Phase::Starting { asking: false } => {}
                 Phase::Idle => {
-                    let stopped = matches!(
-                        state.note,
-                        Some(Note::Declined | Note::Stopped | Note::Paused(_))
-                    );
-                    if started || stopped || !self.tokens.exists() {
+                    if started {
                         return Err(ScreenError::Permission(Self::prompt_reason(&state)));
                     }
+                    state.may_start(self.tokens.exists())?;
                     started = true;
                     self.start_session(&mut state.phase, false);
                 }
@@ -636,8 +675,9 @@ impl Backend for PortalBackend {
         {
             return Err(ScreenError::DisplayNotFound(display.into()));
         }
-        self.portal.allowed()?;
-        Ok(Box::new(PortalCapture::new(&self.portal, display)))
+        self.portal.update(State::share_again);
+        let grant = self.portal.allowed()?;
+        Ok(Box::new(PortalCapture::new(&self.portal, display, grant)))
     }
 
     fn inject(&self, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
@@ -678,13 +718,38 @@ mod tests {
         assert!(state(Phase::Idle, None).granted(true));
         assert!(state(Phase::Starting { asking: false }, None).granted(true));
         assert!(!state(Phase::Idle, None).granted(false));
-        // Stopped from the desktop's sharing indicator, or refused in its dialog.
-        assert!(!state(Phase::Idle, Some(Note::Stopped)).granted(true));
+        // Refused in the desktop's dialog.
         assert!(!state(Phase::Idle, Some(Note::Declined)).granted(true));
         assert!(!state(Phase::Idle, Some(Note::Failed("x".into()))).granted(true));
         assert!(!state(Phase::Starting { asking: true }, None).granted(true));
-        // Asked to resume: still withdrawn until the desktop starts the session.
-        assert!(!state(Phase::Starting { asking: false }, Some(Note::Stopped)).granted(true));
+    }
+
+    #[test]
+    fn after_the_desktops_stop_nothing_restores_until_sharing_starts_again() {
+        let mut stopped = state(Phase::Idle, Some(Note::Stopped));
+        stopped.grant = 1;
+        // Input and the clipboard are refused, and start no session.
+        assert!(matches!(
+            stopped.may_start(true),
+            Err(ScreenError::Stopped(_))
+        ));
+        // No screenshot is taken; the approval itself still holds.
+        assert!(matches!(
+            stopped.allowed(true),
+            Err(ScreenError::Stopped(_))
+        ));
+        assert!(stopped.granted(true));
+        // A capture opens: the token restores the session again.
+        stopped.share_again();
+        assert!(stopped.may_start(true).is_ok());
+        assert_eq!(stopped.allowed(true).unwrap(), 1);
+        // Other reasons not to restore are not lifted by a capture.
+        let mut declined = state(Phase::Idle, Some(Note::Declined));
+        declined.share_again();
+        assert!(matches!(
+            declined.may_start(true),
+            Err(ScreenError::Permission(_))
+        ));
     }
 
     #[test]

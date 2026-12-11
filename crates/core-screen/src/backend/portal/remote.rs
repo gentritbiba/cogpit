@@ -20,7 +20,9 @@ use zbus::Variant;
 use super::keysym::keysym;
 use super::layout::{Layout, Monitor, StreamFacts};
 use super::token::Saved;
-use super::{CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_UNKNOWN};
+use super::{
+    CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED, SCREENS_UNKNOWN,
+};
 use crate::input::{Action, Button, InputEvent};
 
 /// How often an active session checks whether it went idle.
@@ -137,6 +139,7 @@ impl Portal {
                 Ended::Desktop => {
                     state.note = Some(Note::Stopped);
                     state.grant += 1;
+                    self.shots.withdraw(state.grant);
                 }
                 Ended::Lost => state.lost = Some(super::LOST.into()),
                 _ => {}
@@ -331,6 +334,11 @@ impl Portal {
         }
         if let Some(missing) = missing {
             return Err(Note::Failed(missing.into()));
+        }
+        // The outputs moved while the desktop started it, so its streams
+        // name none: it did not start, and a request made meanwhile goes on.
+        if outputs.is_none() && self.outputs().await.is_some() {
+            return Err(Note::Paused(SCREENS_MOVED));
         }
         Ok((layout, selected.is_clipboard_enabled()))
     }
