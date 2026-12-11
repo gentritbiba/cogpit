@@ -26,6 +26,7 @@ use ashpd::desktop::screenshot::ScreenshotProxy;
 use zbus::DBusError;
 
 use self::layout::Layout;
+use self::outputs::{Output, Unsteady};
 use self::remote::Active;
 use self::shots::{PortalCapture, Shots};
 use self::token::TokenStore;
@@ -190,7 +191,20 @@ impl State {
         }
     }
 
-    /// A capture opens: sharing started again after the desktop's stop.
+    /// Why input or the clipboard cannot go on before a session is looked
+    /// at: the desktop's stop comes before a screenshot dialog (`asking`).
+    fn held_back(&self, asking: bool) -> Result<(), ScreenError> {
+        if self.note == Some(Note::Stopped) {
+            return Err(ScreenError::Stopped(STOPPED.into()));
+        }
+        if asking {
+            return Err(ScreenError::Permission(shots::WAITING.into()));
+        }
+        Ok(())
+    }
+
+    /// Sharing started again after the desktop's stop: a capture opens, or
+    /// permission is asked again.
     fn share_again(&mut self) {
         if self.note == Some(Note::Stopped) {
             self.note = None;
@@ -409,25 +423,27 @@ impl Portal {
     }
 
     /// The outputs, read off the runtime's worker.
-    async fn outputs(&self) -> Option<Vec<outputs::Output>> {
+    async fn outputs(&self) -> Option<Vec<Output>> {
         let socket = self.wayland.clone()?;
-        off_worker(move || outputs::read(&socket, OUTPUTS_TIMEOUT)).await
+        off_worker(move || outputs::read(&socket, OUTPUTS_TIMEOUT))
+            .await
+            .ok()
     }
 
     /// Runs `work` while watching the outputs: the outputs it ran under, or
-    /// `None` when any changed meanwhile or they could not be read.
-    async fn steady<T>(&self, work: impl Future<Output = T>) -> (T, Option<Vec<outputs::Output>>) {
+    /// why they are not known.
+    async fn steady<T>(&self, work: impl Future<Output = T>) -> (T, Result<Vec<Output>, Unsteady>) {
         let socket = self.wayland.clone();
         let watch = match socket {
             Some(socket) => {
                 off_worker(move || outputs::Watch::start(&socket, OUTPUTS_TIMEOUT)).await
             }
-            None => None,
+            None => Err(Unsteady::Unread("no Wayland compositor was found".into())),
         };
         let done = work.await;
         let outputs = match watch {
-            Some(watch) => off_worker(move || watch.finish(OUTPUTS_TIMEOUT)).await,
-            None => None,
+            Ok(watch) => off_worker(move || watch.finish(OUTPUTS_TIMEOUT)).await,
+            Err(unsteady) => Err(unsteady),
         };
         (done, outputs)
     }
@@ -529,6 +545,7 @@ impl Portal {
         {
             let mut state = self.lock();
             if state.lost.is_none() {
+                state.share_again();
                 self.shots.retry();
                 match state.phase {
                     Phase::Active(_) => {
@@ -569,9 +586,8 @@ impl Portal {
     /// The running session for input or the clipboard, unless a screenshot
     /// dialog holds the portal up.
     fn ready_session(self: &Arc<Self>) -> Result<Arc<Active>, ScreenError> {
-        if self.shots.asking() {
-            return Err(ScreenError::Permission(shots::WAITING.into()));
-        }
+        let asking = self.shots.asking();
+        self.lock().held_back(asking)?;
         self.session(SESSION_WAIT, true)
     }
 
@@ -595,16 +611,14 @@ impl Portal {
     }
 }
 
-/// Talks to the compositor about its outputs off the runtime's worker;
-/// `None` when it does not say.
+/// Talks to the compositor about its outputs off the runtime's worker.
 async fn off_worker<T: Send + 'static>(
-    talk: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Option<T> {
+    talk: impl FnOnce() -> Result<T, Unsteady> + Send + 'static,
+) -> Result<T, Unsteady> {
     tokio::task::spawn_blocking(talk)
         .await
-        .ok()?
-        .inspect_err(|error| tracing::debug!(%error, "no xdg-output outputs"))
-        .ok()
+        .unwrap_or_else(|error| Err(Unsteady::Unread(error.to_string())))
+        .inspect_err(|error| tracing::debug!(%error, "xdg-output outputs not known"))
 }
 
 /// The `version` property of a portal interface, or `None` when the portal
@@ -743,6 +757,18 @@ mod tests {
         stopped.share_again();
         assert!(stopped.may_start(true).is_ok());
         assert_eq!(stopped.allowed(true).unwrap(), 1);
+        // The stop answers before a screenshot dialog that waits.
+        let mut stopped = state(Phase::Idle, Some(Note::Stopped));
+        assert!(matches!(
+            stopped.held_back(true),
+            Err(ScreenError::Stopped(_))
+        ));
+        stopped.share_again();
+        assert!(matches!(
+            stopped.held_back(true),
+            Err(ScreenError::Permission(_))
+        ));
+        assert!(stopped.held_back(false).is_ok());
         // Other reasons not to restore are not lifted by a capture.
         let mut declined = state(Phase::Idle, Some(Note::Declined));
         declined.share_again();

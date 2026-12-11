@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use ashpd::desktop::screenshot::ScreenshotOptions;
 
-use super::Portal;
 use super::layout::{Layout, Rect};
 use super::outputs::Output;
+use super::{Portal, STOPPED};
 use crate::backend::Capture;
 use crate::error::ScreenError;
 use crate::pipeline::ChangeFilter;
@@ -118,7 +118,7 @@ impl Shots {
     }
 
     /// The first screenshot after `seen` taken under `grant`, waiting up to
-    /// `wait` for it.
+    /// `wait` for it. `Stopped` once the desktop stopped that grant.
     fn wait(
         &self,
         seen: u64,
@@ -129,7 +129,7 @@ impl Shots {
         let mut state = self.lock();
         loop {
             if state.grant != grant {
-                return Ok(None);
+                return Err(ScreenError::Stopped(STOPPED.into()));
             }
             if state.seq > seen {
                 match &state.latest {
@@ -183,7 +183,7 @@ impl Portal {
             let started = Instant::now();
             // Outputs that moved while it was taken leave it uncroppable.
             let (taken, outputs) = self.steady(self.take_screenshot()).await;
-            let outputs = outputs.map(Arc::new);
+            let outputs = outputs.ok().map(Arc::new);
             let pause = match &taken {
                 Ok(_) => INTERVAL.saturating_sub(started.elapsed()),
                 Err(error) => {
@@ -552,18 +552,22 @@ mod tests {
         // sharing started again.
         assert!(matches!(shots.wait(0, Duration::ZERO, 0), Ok(Some((1, _)))));
         shots.withdraw(1);
+        assert!(matches!(
+            shots.wait(0, Duration::ZERO, 0),
+            Err(ScreenError::Stopped(_))
+        ));
         assert!(matches!(shots.wait(0, Duration::ZERO, 1), Ok(None)));
     }
 
     #[test]
-    fn a_capture_waiting_for_a_frame_stops_waiting_when_the_desktop_stops() {
+    fn a_capture_waiting_for_a_frame_ends_as_stopped_when_the_desktop_stops() {
         let shots = Arc::new(Shots::default());
         let waiting = Arc::clone(&shots);
         let started = Instant::now();
         let poll = std::thread::spawn(move || waiting.wait(0, Duration::from_secs(10), 0));
         std::thread::sleep(Duration::from_millis(50));
         shots.withdraw(1);
-        assert!(matches!(poll.join().unwrap(), Ok(None)));
+        assert!(matches!(poll.join().unwrap(), Err(ScreenError::Stopped(_))));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 

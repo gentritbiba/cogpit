@@ -15,7 +15,27 @@ use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
-const CHANGED: &str = "the outputs changed while they were watched";
+/// Why the outputs around some work are not known.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Unsteady {
+    /// They changed meanwhile, even if they changed back.
+    Moved,
+    /// They could not be read.
+    Unread(String),
+}
+
+impl std::fmt::Display for Unsteady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Moved => f.write_str("the outputs changed while they were watched"),
+            Self::Unread(why) => f.write_str(why),
+        }
+    }
+}
+
+fn unread(error: impl ToString) -> Unsteady {
+    Unsteady::Unread(error.to_string())
+}
 
 /// How an output is known across sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,9 +66,9 @@ pub(super) struct Watch {
 
 impl Watch {
     /// Reads the outputs of the compositor at `socket`, giving up after `timeout`.
-    pub fn start(socket: &Path, timeout: Duration) -> Result<Self, String> {
-        let stream = UnixStream::connect(socket).map_err(|error| error.to_string())?;
-        let hang_up = stream.try_clone().map_err(|error| error.to_string())?;
+    pub fn start(socket: &Path, timeout: Duration) -> Result<Self, Unsteady> {
+        let stream = UnixStream::connect(socket).map_err(unread)?;
+        let hang_up = stream.try_clone().map_err(unread)?;
         let (outputs, queue, reader) = within(&hang_up, timeout, move || read_from(stream))?;
         Ok(Self {
             outputs,
@@ -60,7 +80,7 @@ impl Watch {
 
     /// The outputs it started with, unless any changed since, even if it
     /// changed back.
-    pub fn finish(self, timeout: Duration) -> Result<Vec<Output>, String> {
+    pub fn finish(self, timeout: Duration) -> Result<Vec<Output>, Unsteady> {
         let Self {
             outputs,
             mut queue,
@@ -68,11 +88,9 @@ impl Watch {
             hang_up,
         } = self;
         within(&hang_up, timeout, move || {
-            queue
-                .roundtrip(&mut reader)
-                .map_err(|error| error.to_string())?;
+            queue.roundtrip(&mut reader).map_err(unread)?;
             if reader.changed {
-                return Err(CHANGED.into());
+                return Err(Unsteady::Moved);
             }
             Ok(outputs)
         })
@@ -80,7 +98,7 @@ impl Watch {
 }
 
 /// Reads the outputs of the compositor at `socket`, giving up after `timeout`.
-pub(super) fn read(socket: &Path, timeout: Duration) -> Result<Vec<Output>, String> {
+pub(super) fn read(socket: &Path, timeout: Duration) -> Result<Vec<Output>, Unsteady> {
     Watch::start(socket, timeout).map(|watch| watch.outputs)
 }
 
@@ -89,31 +107,30 @@ pub(super) fn read(socket: &Path, timeout: Duration) -> Result<Vec<Output>, Stri
 fn within<T: Send + 'static>(
     hang_up: &UnixStream,
     timeout: Duration,
-    talk: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+    talk: impl FnOnce() -> Result<T, Unsteady> + Send + 'static,
+) -> Result<T, Unsteady> {
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("screen-outputs".into())
         .spawn(move || {
             let _ = sender.send(talk());
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(unread)?;
     receiver.recv_timeout(timeout).unwrap_or_else(|_| {
         let _ = hang_up.shutdown(Shutdown::Both);
-        Err("the compositor did not answer".into())
+        Err(unread("the compositor did not answer"))
     })
 }
 
 type Read = (Vec<Output>, EventQueue<Reader>, Reader);
 
-fn read_from(stream: UnixStream) -> Result<Read, String> {
-    let connection = Connection::from_socket(stream).map_err(|error| error.to_string())?;
-    let (globals, mut queue) =
-        registry_queue_init::<Reader>(&connection).map_err(|error| error.to_string())?;
+fn read_from(stream: UnixStream) -> Result<Read, Unsteady> {
+    let connection = Connection::from_socket(stream).map_err(unread)?;
+    let (globals, mut queue) = registry_queue_init::<Reader>(&connection).map_err(unread)?;
     let handle = queue.handle();
     let manager: zxdg_output_manager_v1::ZxdgOutputManagerV1 = globals
         .bind(&handle, 2..=3, ())
-        .map_err(|_| "the compositor has no xdg-output".to_string())?;
+        .map_err(|_| unread("the compositor has no xdg-output"))?;
     let mut reader = Reader::default();
     for global in globals.contents().clone_list() {
         if global.interface == wl_output::WlOutput::interface().name {
@@ -126,17 +143,16 @@ fn read_from(stream: UnixStream) -> Result<Read, String> {
             reader.globals.push(global.name);
         }
     }
-    queue
-        .roundtrip(&mut reader)
-        .map_err(|error| error.to_string())?;
+    queue.roundtrip(&mut reader).map_err(unread)?;
     if reader.changed {
-        return Err(CHANGED.into());
+        return Err(Unsteady::Moved);
     }
     reader.read = true;
     let outputs = std::mem::take(&mut reader.outputs)
         .into_iter()
         .map(Partial::finish)
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()
+        .map_err(unread)?;
     Ok((outputs, queue, reader))
 }
 
@@ -377,7 +393,7 @@ mod tests {
     }
 
     /// Watches the outputs of a compositor that runs `script`.
-    fn watched(script: Script) -> Result<Vec<Output>, String> {
+    fn watched(script: Script) -> Result<Vec<Output>, Unsteady> {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("wayland-0");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -411,7 +427,7 @@ mod tests {
 
     #[test]
     fn outputs_that_moved_meanwhile_are_not_trusted_even_when_they_moved_back() {
-        let changed = Err(CHANGED.to_string());
+        let changed = Err(Unsteady::Moved);
         // The client's third sync is the one that ends the watch.
         let swapped_and_back: Script = |compositor, sync| {
             if sync == 3 {

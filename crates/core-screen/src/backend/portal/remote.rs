@@ -19,6 +19,7 @@ use zbus::Variant;
 
 use super::keysym::keysym;
 use super::layout::{Layout, Monitor, StreamFacts};
+use super::outputs::Unsteady;
 use super::token::Saved;
 use super::{
     CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED, SCREENS_UNKNOWN,
@@ -271,36 +272,31 @@ impl Portal {
         closed: &mut (impl Stream + Unpin),
     ) -> Result<(Layout, bool), Note> {
         let token = self.tokens.load().map(|saved| saved.token);
-        let (selected, outputs) = match self.select(session, token.as_deref()).await {
-            Ok(()) => {
-                let limit = (!requested).then_some(RESTORE_LIMIT);
-                // A stream's position names its output only if none moved
-                // while the desktop started it.
-                let start = self.start_within(session, closed, limit);
-                let (started, outputs) = self.steady(start).await;
-                let Some(started) = started else {
-                    self.tokens.store(None);
-                    return Err(Note::Failed(RESTORE_FAILED.into()));
-                };
-                (started, outputs)
+        // A refused or unknown token is spent; the next start asks.
+        let refused = |error: ashpd::Error| {
+            let spent = matches!(
+                error,
+                ashpd::Error::Response(_)
+                    | ashpd::Error::Portal(ashpd::PortalError::InvalidArgument(_))
+            );
+            if token.is_some() && spent {
+                self.tokens.store(None);
             }
-            Err(error) => (Err(error), None),
+            self.note(error)
         };
-        let selected = match selected {
-            Ok(selected) => selected,
-            Err(error) => {
-                // A refused or unknown token is spent; the next start asks.
-                let spent = matches!(
-                    error,
-                    ashpd::Error::Response(_)
-                        | ashpd::Error::Portal(ashpd::PortalError::InvalidArgument(_))
-                );
-                if token.is_some() && spent {
-                    self.tokens.store(None);
-                }
-                return Err(self.note(error));
-            }
+        self.select(session, token.as_deref())
+            .await
+            .map_err(refused)?;
+        let limit = (!requested).then_some(RESTORE_LIMIT);
+        // A stream's position names its output only if none moved while the
+        // desktop started it.
+        let start = self.start_within(session, closed, limit);
+        let (started, outputs) = self.steady(start).await;
+        let Some(started) = started else {
+            self.tokens.store(None);
+            return Err(Note::Failed(RESTORE_FAILED.into()));
         };
+        let selected = started.map_err(refused)?;
         tracing::debug!(?selected, "the desktop started the portal session");
         let streams = selected.streams().iter().map(|stream| StreamFacts {
             node: stream.pipe_wire_node_id(),
@@ -308,7 +304,7 @@ impl Portal {
             position: stream.position(),
             size: stream.size(),
         });
-        let layout = Layout::new(streams, outputs.as_deref());
+        let layout = Layout::new(streams, outputs.as_deref().ok());
         let wanted = DeviceType::KEYBOARD | DeviceType::POINTER;
         let missing = if !selected.devices().contains(wanted) {
             Some("remote interaction was not allowed in the dialog")
@@ -337,7 +333,7 @@ impl Portal {
         }
         // The outputs moved while the desktop started it, so its streams
         // name none: it did not start, and a request made meanwhile goes on.
-        if outputs.is_none() && self.outputs().await.is_some() {
+        if outputs == Err(Unsteady::Moved) {
             return Err(Note::Paused(SCREENS_MOVED));
         }
         Ok((layout, selected.is_clipboard_enabled()))
