@@ -177,4 +177,5 @@ export type ScreenErrorCode =
    */
   | "SCREEN_STOPPED"
   | "SCREEN_UNSUPPORTED"
+  | "FORBIDDEN"
   | "INVALID_REQUEST"
