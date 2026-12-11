@@ -1,6 +1,7 @@
 //! The HTTP routes under `/v1/screen`. The TS server authorized the caller
 //! and decided the mode (off, view, control) before forwarding.
 
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::backend::fake::FakeBackend;
 use crate::error::{ApiError, ScreenError};
 use crate::input::{self, Held, RequestEvent};
 use crate::pipeline::{self, EncodeOptions, ImageFormat};
@@ -34,6 +36,7 @@ pub fn router(state: ScreenState) -> Router {
         .route("/clipboard", get(clipboard_get).put(clipboard_set))
         .route("/stream", get(stream::upgrade))
         .route("/fake/events", get(fake_events))
+        .route("/fake/stop", post(fake_stop))
         .with_state(state)
 }
 
@@ -150,7 +153,7 @@ async fn screenshot(
     })
     .await??;
     let mut subscription = state.captures().subscribe(&backend, &display.id, 1)?;
-    let frame = subscription.first_frame(SCREENSHOT_WAIT).await?;
+    let frame = subscription.fresh_frame(SCREENSHOT_WAIT).await?;
     drop(subscription);
     let source = (frame.width, frame.height);
     let encoded = blocking(move || pipeline::encode(&frame, &options)).await??;
@@ -233,11 +236,32 @@ async fn clipboard_set(
     Ok(Json(json!({ "text": text })))
 }
 
-/// What the fake backend recorded, for tests that drive the core over HTTP.
+/// The fake backend, for tests that drive the core over HTTP.
+async fn fake(state: ScreenState) -> Result<Arc<FakeBackend>, ApiError> {
+    blocking(move || state.fake())
+        .await?
+        .ok_or_else(|| ScreenError::Unsupported.into())
+}
+
+/// What the fake backend recorded.
 async fn fake_events(State(state): State<ScreenState>) -> Result<Response, ApiError> {
-    let fake = blocking(move || state.fake()).await?;
-    match fake {
-        Some(fake) => Ok(Json(fake.events()).into_response()),
-        None => Err(ScreenError::Unsupported.into()),
-    }
+    Ok(Json(fake(state).await?.events()).into_response())
+}
+
+#[derive(Deserialize)]
+struct FakeStopQuery {
+    display: Option<String>,
+}
+
+/// Ends the fake's open captures, of one display or all, as the person at a
+/// computer would.
+async fn fake_stop(
+    State(state): State<ScreenState>,
+    request: Result<Query<FakeStopQuery>, QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    let request = query(request)?;
+    fake(state)
+        .await?
+        .stop_captures(request.display.as_deref())?;
+    Ok(StatusCode::NO_CONTENT)
 }

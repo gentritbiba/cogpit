@@ -132,6 +132,13 @@ describe("the server's screen in front of the core", () => {
   })
 
   const fakeEvents = async () => (await (await call("/fake/events")).json()) as Array<{ display: string; event: Record<string, unknown> }>
+  const until = async (check: () => boolean, what: string) => {
+    const deadline = Date.now() + 10_000
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
   const cli = async (...argv: string[]) => JSON.parse((await screenCommand({
     argv: ["screen", ...argv],
     cwd: dataDir,
@@ -198,13 +205,6 @@ describe("the server's screen in front of the core", () => {
       frames.push(header)
       ws.send(JSON.stringify({ type: "ack", seq: header.seq }))
     })
-    const until = async (check: () => boolean, what: string) => {
-      const deadline = Date.now() + 10_000
-      while (!check()) {
-        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-    }
     await until(() => frames.length > 0 && messages.some((message) => message.type === "state"), "a frame and the state")
     expect(messages[0]).toMatchObject({ type: "hello", status: { backend: "fake" } })
     expect(frames[0]).toMatchObject({ type: "frame", display: "fake-1", width: 640, height: 400, sourceWidth: 1280, sourceHeight: 800 })
@@ -228,5 +228,26 @@ describe("the server's screen in front of the core", () => {
     const closed = new Promise<number>((resolve) => ws.once("close", resolve))
     await fetch(`http://${origin}/api/screen/stop`, { method: "POST" })
     expect(await closed).toBe(1008)
+  })
+
+  it("turns sharing off when the person stops the core's capture from the system", async () => {
+    await setScreenMode("view")
+    const ws = new WebSocket(`ws://${origin}/__screen?display=fake-1`)
+    const messages: ScreenServerMessage[] = []
+    let frames = 0
+    ws.on("message", (data, isBinary) => {
+      const buffer = data as Buffer
+      if (!isBinary) return void messages.push(JSON.parse(buffer.toString()) as ScreenServerMessage)
+      frames += 1
+      const header = JSON.parse(buffer.subarray(4, 4 + buffer.readUInt32BE(0)).toString()) as ScreenFrameHeader
+      ws.send(JSON.stringify({ type: "ack", seq: header.seq }))
+    })
+    const closed = new Promise<void>((resolve) => ws.once("close", () => resolve()))
+    await until(() => frames > 0, "a frame")
+
+    expect((await call("/fake/stop", { method: "POST" })).status).toBe(204)
+    await closed
+    expect(messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_STOPPED" }))
+    await until(() => screenHostState().mode === "off", "sharing to turn off")
   })
 })
