@@ -188,8 +188,8 @@ impl State {
     }
 
     /// Whether a call that needs a session may start one from the `token`
-    /// when none runs. After the desktop's stop nothing starts until
-    /// sharing starts again ([`State::share_again`]).
+    /// when none runs. Nothing starts while the desktop's stop is
+    /// unreported ([`State::report_stop`]).
     fn may_start(&self, token: bool) -> Result<(), ScreenError> {
         match self.note {
             Some(Note::Stopped) => Err(ScreenError::Stopped(STOPPED.into())),
@@ -203,22 +203,39 @@ impl State {
 
     /// Why input or the clipboard cannot go on before a session is looked
     /// at: the desktop's stop comes before a screenshot dialog (`asking`).
-    fn held_back(&self, asking: bool) -> Result<(), ScreenError> {
-        if self.note == Some(Note::Stopped) {
-            return Err(ScreenError::Stopped(STOPPED.into()));
-        }
+    fn held_back(&mut self, asking: bool) -> Result<(), ScreenError> {
+        self.report_stop()?;
         if asking {
             return Err(ScreenError::Permission(shots::WAITING.into()));
         }
         Ok(())
     }
 
-    /// Sharing started again after the desktop's stop: a capture opens, or
-    /// permission is asked again.
-    fn share_again(&mut self) {
-        if self.note == Some(Note::Stopped) {
+    /// The desktop's stop, reported once: the first request after it
+    /// answers `Stopped`, which turns sharing off on the server, and clears
+    /// it, so sharing turned back on works without a dialog.
+    fn report_stop(&mut self) -> Result<(), ScreenError> {
+        if self.clear_stop() {
+            return Err(ScreenError::Stopped(STOPPED.into()));
+        }
+        Ok(())
+    }
+
+    /// Admits a capture under the grant now. The stop is reported here,
+    /// under the lock the grant is read under, so one that lands meanwhile
+    /// is reported by this request and not again by the next.
+    fn admit(&mut self, token: bool) -> Result<u64, ScreenError> {
+        self.report_stop()?;
+        self.allowed(token)
+    }
+
+    /// Clears the desktop's stop; true when there was one.
+    fn clear_stop(&mut self) -> bool {
+        let stopped = self.note == Some(Note::Stopped);
+        if stopped {
             self.note = None;
         }
+        stopped
     }
 
     /// Whether `active` is still the running session.
@@ -251,9 +268,10 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Note {
     Declined,
-    /// The person stopped the session from the desktop: input and the
-    /// clipboard answer `Stopped`, and nothing restores, until a capture
-    /// opens or permission is asked again.
+    /// The person stopped the session from the desktop: captures open then
+    /// end with `Stopped`, no screenshot is taken and nothing restores until
+    /// the next request reports it ([`State::report_stop`]) or permission is
+    /// asked again.
     Stopped,
     /// The token may no longer restore without a dialog; only a request
     /// may try it.
@@ -578,6 +596,11 @@ impl Portal {
                     if started {
                         return Err(ScreenError::Permission(Self::prompt_reason(&state)));
                     }
+                    // Input and the clipboard report a stop that landed
+                    // after their first look; status only reads it.
+                    if using {
+                        state.report_stop()?;
+                    }
                     state.may_start(self.tokens.exists())?;
                     started = true;
                     self.start_session(&mut state.phase, false);
@@ -601,7 +624,7 @@ impl Portal {
         {
             let mut state = self.lock();
             if state.lost.is_none() {
-                state.share_again();
+                state.clear_stop();
                 self.shots.retry();
                 match state.phase {
                     Phase::Active(_) => {
@@ -745,8 +768,7 @@ impl Backend for PortalBackend {
         {
             return Err(ScreenError::DisplayNotFound(display.into()));
         }
-        self.portal.update(State::share_again);
-        let grant = self.portal.allowed()?;
+        let grant = self.portal.lock().admit(self.portal.tokens.exists())?;
         Ok(Box::new(PortalCapture::new(&self.portal, display, grant)))
     }
 
@@ -799,39 +821,52 @@ mod tests {
     }
 
     #[test]
-    fn after_the_desktops_stop_nothing_restores_until_sharing_starts_again() {
+    fn the_desktops_stop_is_reported_once_then_sharing_works_again() {
         let mut stopped = state(Phase::Idle, Some(Note::Stopped));
         stopped.grant = 1;
-        // Input and the clipboard are refused, and start no session.
+        // Until a request reports it, no screenshot is taken and status
+        // starts no session; the approval itself still holds.
         assert!(matches!(
             stopped.may_start(true),
             Err(ScreenError::Stopped(_))
         ));
-        // No screenshot is taken; the approval itself still holds.
         assert!(matches!(
             stopped.allowed(true),
             Err(ScreenError::Stopped(_))
         ));
         assert!(stopped.granted(true));
-        // A capture opens: the token restores the session again.
-        stopped.share_again();
+        // The first request answers `Stopped`; the next ones work, from the token.
+        assert!(matches!(
+            stopped.report_stop(),
+            Err(ScreenError::Stopped(_))
+        ));
+        assert!(stopped.report_stop().is_ok());
         assert!(stopped.may_start(true).is_ok());
         assert_eq!(stopped.allowed(true).unwrap(), 1);
-        // The stop answers before a screenshot dialog that waits.
+        // A capture is admitted under the same lock it reports the stop under.
+        let mut stopped = state(Phase::Idle, Some(Note::Stopped));
+        stopped.grant = 2;
+        assert!(matches!(stopped.admit(true), Err(ScreenError::Stopped(_))));
+        assert_eq!(stopped.admit(true).unwrap(), 2);
+        // Input reports the stop before a screenshot dialog that waits.
         let mut stopped = state(Phase::Idle, Some(Note::Stopped));
         assert!(matches!(
             stopped.held_back(true),
             Err(ScreenError::Stopped(_))
         ));
-        stopped.share_again();
         assert!(matches!(
             stopped.held_back(true),
             Err(ScreenError::Permission(_))
         ));
         assert!(stopped.held_back(false).is_ok());
-        // Other reasons not to restore are not lifted by a capture.
+        // A person asking again clears it without a report.
+        let mut stopped = state(Phase::Idle, Some(Note::Stopped));
+        assert!(stopped.clear_stop());
+        assert!(stopped.report_stop().is_ok());
+        // Other reasons not to restore are neither reported nor cleared.
         let mut declined = state(Phase::Idle, Some(Note::Declined));
-        declined.share_again();
+        assert!(declined.report_stop().is_ok());
+        assert!(!declined.clear_stop());
         assert!(matches!(
             declined.may_start(true),
             Err(ScreenError::Permission(_))

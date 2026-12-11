@@ -270,13 +270,15 @@ to it after deciding access and the sharing mode, which core never sees.
   `<dataDir>/screen/` brings the session back on its own after a restart only
   while the permission store still holds it and the shared monitors are still
   there; an explicit permission request passes the token to the portal, which
-  may show its dialog. After the desktop's own stop, input answers
-  `SCREEN_STOPPED`, and so does the clipboard where the desktop offers one
-  (`SCREEN_UNSUPPORTED` otherwise); nothing is restored until sharing starts
-  again with a permission request or a capture opening: the one backend that
-  keeps that state, by the lead's decision. A core that stops normally closes
-  the session first, and takes down a dialog its start still shows; a killed
-  core cannot.
+  may show its dialog. After the desktop's own stop, captures open then end
+  with `SCREEN_STOPPED`, and the next capture, screenshot, input or clipboard
+  request answers it once (the clipboard only where the desktop offers one):
+  that report turns sharing off on the server when nobody was watching. The
+  stop is then cleared, so sharing turned back on restores from the token
+  without a dialog. A permission request clears it without a report; status
+  leaves it. Until then no screenshot is taken and nothing restores. A core
+  that stops normally closes the session first, and takes down a dialog its
+  start still shows; a killed core cannot.
 - **macOS** (`backend/macos/`, the `objc2` crates): one ScreenCaptureKit stream
   per display, with ScreenCaptureKit opened with `dlopen` so the core still
   starts on macOS 12.0–12.2, where screen control is unavailable (it needs
