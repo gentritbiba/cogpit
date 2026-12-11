@@ -2,7 +2,6 @@
 //! and decided the mode (off, view, control) before forwarding.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -16,9 +15,9 @@ use serde_json::json;
 
 use crate::backend::fake::FakeBackend;
 use crate::error::{ApiError, ScreenError};
-use crate::input::{self, Held, RequestEvent};
+use crate::input::{self, RequestEvent};
 use crate::pipeline::{self, EncodeOptions, ImageFormat};
-use crate::state::{ScreenState, StatusBody};
+use crate::state::{Release, ScreenState, StatusBody, Ticket};
 use crate::stream;
 use crate::types::PermissionKind;
 
@@ -26,18 +25,28 @@ use crate::types::PermissionKind;
 const SCREENSHOT_WAIT: Duration = Duration::from_secs(10);
 /// Clipboard text, in bytes.
 const MAX_CLIPBOARD: usize = 1 << 20;
+/// How long `/release` waits for the platform to close before answering;
+/// what it still closes after, requests needing the backend wait for.
+const RELEASE_WAIT: Duration = Duration::from_millis(900);
 
 pub fn router(state: ScreenState) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/status", get(status))
         .route("/permissions", post(permissions))
         .route("/screenshot", get(screenshot))
         .route("/input", post(input))
         .route("/clipboard", get(clipboard_get).put(clipboard_set))
-        .route("/stream", get(stream::upgrade))
-        .route("/fake/events", get(fake_events))
-        .route("/fake/stop", post(fake_stop))
-        .with_state(state)
+        .route("/release", post(release))
+        .route("/stream", get(stream::upgrade));
+    // Test routes exist only in a core the fake backend runs in.
+    let router = if state.runs_fake() {
+        router
+            .route("/fake/events", get(fake_events))
+            .route("/fake/stop", post(fake_stop))
+    } else {
+        router
+    };
+    router.with_state(state)
 }
 
 /// Runs a blocking backend call off the async runtime.
@@ -81,8 +90,22 @@ pub(crate) fn within<T: PartialOrd + Copy + std::fmt::Display>(
 pub(crate) const SIZES: std::ops::RangeInclusive<u32> = 16..=8192;
 pub(crate) const QUALITIES: std::ops::RangeInclusive<u8> = 1..=100;
 
-async fn status(State(state): State<ScreenState>) -> Result<Json<StatusBody>, ApiError> {
-    Ok(Json(blocking(move || state.status()).await?))
+#[derive(Deserialize)]
+struct StatusQuery {
+    live: Option<String>,
+}
+
+async fn status(
+    State(state): State<ScreenState>,
+    request: Result<Query<StatusQuery>, QueryRejection>,
+) -> Result<Json<StatusBody>, ApiError> {
+    let live = match query(request)?.live.as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(other) => return Err(ApiError::Invalid(format!("live must be 1, got {other}"))),
+    };
+    let live = live.then(|| Ticket::Sharing(state.admit_sharing()));
+    Ok(Json(blocking(move || state.status(live)).await?))
 }
 
 #[derive(Deserialize)]
@@ -95,8 +118,9 @@ async fn permissions(
     body: Result<Json<PermissionRequest>, JsonRejection>,
 ) -> Result<Json<StatusBody>, ApiError> {
     let PermissionRequest { kind } = json_body(body)?;
+    let sharing = state.admit_sharing();
     Ok(Json(
-        blocking(move || state.request_permission(kind)).await??,
+        blocking(move || state.request_permission(kind, sharing)).await??,
     ))
 }
 
@@ -145,14 +169,19 @@ async fn screenshot(
         )?,
         format,
     };
+    let sharing = state.admit_sharing();
     let resolver = state.clone();
     let (backend, display) = blocking(move || {
         let backend = resolver.backend()?;
-        let display = resolver.resolve_display(&backend, request.display.as_deref())?;
+        let display = resolver.opening(Ticket::Sharing(sharing), || {
+            resolver.resolve_display(&backend, request.display.as_deref())
+        })?;
         Ok::<_, ScreenError>((backend, display))
     })
     .await??;
-    let mut subscription = state.captures().subscribe(&backend, &display.id, 1)?;
+    let mut subscription = state
+        .captures()
+        .subscribe(&backend, &display.id, 1, sharing)?;
     let frame = subscription.fresh_frame(SCREENSHOT_WAIT).await?;
     drop(subscription);
     let source = (frame.width, frame.height);
@@ -190,26 +219,74 @@ async fn input(
 ) -> Result<StatusCode, ApiError> {
     let InputRequest { display, events } = json_body(body)?;
     let steps = input::expand(events).map_err(ApiError::Invalid)?;
+    let admitted = state.admit_input();
     blocking(move || {
         let backend = state.backend()?;
-        let display = state.resolve_display(&backend, display.as_deref())?;
-        let cancel = AtomicBool::new(false);
-        state.run_input(
-            backend.as_ref(),
-            &display.id,
-            &steps,
-            &mut Held::default(),
-            &cancel,
-        )
+        let display = state.opening(Ticket::Input(admitted), || {
+            state.resolve_display(&backend, display.as_deref())
+        })?;
+        state.run_request(backend.as_ref(), &display.id, &steps, admitted)
     })
     .await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Runs a release's teardown on its own thread, so a slow platform close
+/// never holds the answer past RELEASE_WAIT, nor the core's exit; on the
+/// blocking pool when the OS refuses a thread.
+fn tear_down(job: impl FnOnce() + Send + 'static) {
+    let job = Arc::new(std::sync::Mutex::new(Some(job)));
+    let mine = job.clone();
+    let spawned = std::thread::Builder::new()
+        .name("screen-release".into())
+        .spawn(move || take(&mine).map(|job| job()));
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "no thread for a release; it waits for the blocking pool");
+        if let Some(job) = take(&job) {
+            tokio::task::spawn_blocking(job);
+        }
+    }
+}
+
+fn take<T>(slot: &std::sync::Mutex<Option<T>>) -> Option<T> {
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+#[derive(Deserialize)]
+struct ReleaseRequest {
+    scope: Release,
+}
+
+/// Sharing dropped: the TS server says so on every turn to off and on
+/// control to view. Never fails for want of a backend.
+async fn release(
+    State(state): State<ScreenState>,
+    body: Result<Json<ReleaseRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let ReleaseRequest { scope } = json_body(body)?;
+    // Inline: short critical sections only, so a busy blocking pool never
+    // delays the cancels or the answer.
+    let teardown = state.release(scope);
+    let (done, finished) = tokio::sync::oneshot::channel();
+    tear_down(move || {
+        teardown.run();
+        let _ = done.send(());
+    });
+    let _ = tokio::time::timeout(RELEASE_WAIT, finished).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn clipboard_get(
     State(state): State<ScreenState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let text = blocking(move || state.backend()?.clipboard_get()).await??;
+    let sharing = state.admit_sharing();
+    let text = blocking(move || {
+        let backend = state.backend()?;
+        state.opening(Ticket::Sharing(sharing), || backend.clipboard_get())
+    })
+    .await??;
     Ok(Json(json!({ "text": text })))
 }
 
@@ -228,8 +305,10 @@ async fn clipboard_set(
             "clipboard text is larger than {MAX_CLIPBOARD} bytes"
         )));
     }
+    let sharing = state.admit_sharing();
     let text = blocking(move || {
-        state.backend()?.clipboard_set(&text)?;
+        let backend = state.backend()?;
+        state.opening(Ticket::Sharing(sharing), || backend.clipboard_set(&text))?;
         Ok::<_, ScreenError>(text)
     })
     .await??;

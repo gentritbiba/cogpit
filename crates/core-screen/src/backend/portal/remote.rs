@@ -22,8 +22,8 @@ use super::layout::{Layout, Monitor, StreamFacts};
 use super::outputs::Unsteady;
 use super::token::Saved;
 use super::{
-    CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED,
-    SCREENS_UNKNOWN, STOPPING,
+    CALL_TIMEOUT, CLOSING, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED,
+    SCREENS_UNKNOWN,
 };
 use crate::input::{Action, Button, InputEvent};
 
@@ -56,8 +56,9 @@ enum Ended {
     Desktop,
     /// Closed by us after a while without input.
     Idle,
-    /// The core is stopping: closed by us, or never opened.
-    Stopping,
+    /// Sharing went off or the core is stopping: closed by us, or never
+    /// opened.
+    Closed,
     /// The connection to the portal is gone.
     Lost,
 }
@@ -73,32 +74,42 @@ impl Portal {
         *phase = Phase::Starting {
             asking: requested && !self.tokens.exists(),
         };
-        self.sessions.send_modify(|running| *running += 1);
+        let generation = self.generation();
+        self.sessions
+            .send_modify(|running| running.push(generation));
         let portal = Arc::clone(self);
         self.handle.spawn(async move {
             let mut requested = requested;
-            while portal.run_session(requested).await == Ended::AskAgain && !portal.stopping() {
+            while portal.run_session(requested, generation).await == Ended::AskAgain {
+                if portal.ending(generation) {
+                    portal.cut_short();
+                    break;
+                }
                 requested = true;
                 let asking = !portal.tokens.exists();
                 portal.update(|state| state.phase = Phase::Starting { asking });
             }
-            portal.sessions.send_modify(|running| *running -= 1);
+            portal.sessions.send_modify(|running| {
+                if let Some(at) = running.iter().position(|&started| started == generation) {
+                    running.swap_remove(at);
+                }
+            });
         });
     }
 
-    async fn run_session(self: &Arc<Self>, requested: bool) -> Ended {
+    async fn run_session(self: &Arc<Self>, requested: bool, generation: u64) -> Ended {
         if !requested {
             let restore = tokio::select! {
                 restore = self.may_restore() => restore,
-                () = self.stopped() => return Ended::Stopping,
+                () = self.ended(generation) => return self.cut_short(),
             };
             if let Err(note) = restore {
                 return self.give_up(note, requested);
             }
         }
         let clipboard = self.clipboard_signals().await;
-        if self.stopping() {
-            return Ended::Stopping;
+        if self.ending(generation) {
+            return self.cut_short();
         }
         let session = match quick(self.remote.create_session(Default::default())).await {
             Ok(session) => Arc::new(session),
@@ -112,8 +123,12 @@ impl Portal {
             }
         };
         let mut closed = std::pin::pin!(closed);
-        let (layout, clipboard_enabled) = match self.start(&session, requested, &mut closed).await {
+        let started = self
+            .start(&session, requested, &mut closed, generation)
+            .await;
+        let (layout, clipboard_enabled) = match started {
             Ok(started) => started,
+            Err(_) if self.ending(generation) => return self.cut_short(),
             // The saved choice named only screens that are gone: ask instead.
             Err(Note::Paused(why)) if requested && why == SCREENS_GONE => return Ended::AskAgain,
             Err(note) => return self.give_up(note, requested),
@@ -122,17 +137,28 @@ impl Portal {
             session: Arc::clone(&session),
             clipboard: clipboard_enabled && clipboard.is_some(),
         });
-        tracing::info!(clipboard = active.clipboard, "portal session started");
+        // Published under the lock sharing ends under: one ended meanwhile
+        // never shows as running, nor brings back the layout it cleared.
+        let mut published = false;
         self.update(|state| {
+            if self.ending(generation) {
+                return;
+            }
+            published = true;
             state.phase = Phase::Active(Arc::clone(&active));
             state.layout = layout;
             state.note = None;
             state.used = Instant::now();
             state.asked = false;
         });
+        if !published {
+            self.close(&session).await;
+            return self.cut_short();
+        }
+        tracing::info!(clipboard = active.clipboard, "portal session started");
         // The first screenshot sizes the displays, and asks for screenshots
         // while the person who approved the session is still there.
-        self.want_shots();
+        self.want_shots(generation);
 
         let ended = tokio::select! {
             signal = closed.next() => match signal {
@@ -140,7 +166,7 @@ impl Portal {
                 None => Ended::Lost,
             },
             () = self.idle(&active) => Ended::Idle,
-            () = self.stopped() => Ended::Stopping,
+            () = self.ended(generation) => Ended::Closed,
             () = self.serve_clipboard(&active, clipboard) => unreachable!("serving never ends"),
         };
         tracing::info!(?ended, "portal session ended");
@@ -152,6 +178,9 @@ impl Portal {
             }
             self.offer.clear();
             match ended {
+                // Sharing ended meanwhile, which honours the stop: it is
+                // not reported after.
+                Ended::Desktop if self.ending(generation) => {}
                 Ended::Desktop => {
                     state.note = Some(Note::Stopped);
                     state.grant += 1;
@@ -161,7 +190,7 @@ impl Portal {
                 _ => {}
             }
         });
-        if matches!(ended, Ended::Idle | Ended::Stopping) {
+        if matches!(ended, Ended::Idle | Ended::Closed) {
             self.close(&active.session).await;
         }
         ended
@@ -252,6 +281,18 @@ impl Portal {
         }
     }
 
+    /// A start that sharing going off or the core stopping cut short: back
+    /// to idle, with nothing to say about it.
+    fn cut_short(&self) -> Ended {
+        self.update(|state| {
+            if matches!(state.phase, Phase::Starting { .. }) {
+                state.phase = Phase::Idle;
+            }
+            state.asked = false;
+        });
+        Ended::Closed
+    }
+
     fn give_up(&self, note: Note, requested: bool) -> Ended {
         tracing::info!(?note, "the portal session did not start");
         let mut again = false;
@@ -271,8 +312,9 @@ impl Portal {
         session: &Session<RemoteDesktop>,
         requested: bool,
         closed: &mut (impl Stream + Unpin),
+        generation: u64,
     ) -> Result<(Layout, bool), Note> {
-        let started = self.started(session, requested, closed).await;
+        let started = self.started(session, requested, closed, generation).await;
         if started.is_err() {
             self.close(session).await;
         }
@@ -285,6 +327,7 @@ impl Portal {
         session: &Session<RemoteDesktop>,
         requested: bool,
         closed: &mut (impl Stream + Unpin),
+        generation: u64,
     ) -> Result<(Layout, bool), Note> {
         let token = self.tokens.load().map(|saved| saved.token);
         // A refused or unknown token is spent; the next start asks.
@@ -305,11 +348,11 @@ impl Portal {
         let limit = (!requested).then_some(RESTORE_LIMIT);
         // A stream's position names its output only if none moved while the
         // desktop started it.
-        let start = self.start_within(session, closed, limit);
-        let (started, outputs) = self.steady(start).await;
-        // Outputs cut short by the stop must not replace the saved approval.
-        if self.stopping() {
-            return Err(Note::Failed(STOPPING.into()));
+        let start = self.start_within(session, closed, limit, generation);
+        let (started, outputs) = self.steady(start, generation).await;
+        // Outputs cut short by the end must not replace the saved approval.
+        if self.ending(generation) {
+            return Err(Note::Failed(CLOSING.into()));
         }
         let Some(started) = started else {
             self.tokens.store(None);
@@ -406,8 +449,9 @@ impl Portal {
         session: &Session<RemoteDesktop>,
         closed: &mut (impl Stream + Unpin),
         limit: Option<Duration>,
+        generation: u64,
     ) -> Option<ashpd::Result<SelectedDevices>> {
-        if self.stopping() {
+        if self.ending(generation) {
             return Some(Err(ashpd::Error::NoResponse));
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -460,7 +504,7 @@ impl Portal {
                     }
                 }
                 _ = closed.next() => Ok(None),
-                () = self.stopped() => Ok(None),
+                () = self.ended(generation) => Ok(None),
             }
         };
         let answered = match limit {
@@ -477,7 +521,7 @@ impl Portal {
             Ok(Some(selected)) => Some(Ok(selected)),
             Ok(None) => {
                 tracing::info!(
-                    stopping = self.stopping(),
+                    ending = self.ending(generation),
                     "the portal session closed while starting"
                 );
                 self.withdraw(&request).await;

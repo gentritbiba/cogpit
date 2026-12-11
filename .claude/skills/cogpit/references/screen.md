@@ -69,6 +69,7 @@ session.
 | sharing is off | Ask the user to turn it on at that computer. |
 | view only | Screenshots work; input and the clipboard do not. |
 | stopped screen sharing from the system | The person ended it with the OS's own control; sharing is off until they turn it on again. Tell the user; do not try to turn it back on. |
+| turned off or to view only before … the input ran | Sharing changed while your input waited or ran. The message says whether any of it was typed; when some may have been, take a screenshot before trying again rather than repeating it blindly. |
 | only an admin | Your account may not use that computer's screen; ask the user. |
 | runs a Cogpit without screen control | The device needs a newer Cogpit. |
 | permission | The OS has not allowed capture or input (macOS: Screen Recording and Accessibility for Cogpit). A person must grant it. |

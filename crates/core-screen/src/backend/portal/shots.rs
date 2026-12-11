@@ -14,7 +14,7 @@ use ashpd::desktop::screenshot::ScreenshotOptions;
 
 use super::layout::{Layout, Rect};
 use super::outputs::Output;
-use super::{Portal, STOPPED, STOPPING};
+use super::{CLOSING, Portal, STOPPED};
 use crate::backend::Capture;
 use crate::error::ScreenError;
 use crate::pipeline::ChangeFilter;
@@ -174,8 +174,25 @@ impl Shots {
 
 impl Portal {
     /// Starts the screenshot loop if it is not running.
-    pub(super) fn want_shots(self: &Arc<Self>) {
+    /// Moves the sessions' generation on and forgets who wanted
+    /// screenshots, under the lock they are wanted under, so the loop
+    /// takes none for what came before. The caller holds the state lock.
+    /// Answers the generation that ended.
+    pub(super) fn next_generation(&self) -> u64 {
+        let mut shots = self.shots.lock();
+        shots.wanted = None;
+        let ended = self.generation();
+        self.close.send_replace(ended + 1);
+        ended
+    }
+
+    /// Wants screenshots for what started under `generation`; nothing once
+    /// sharing ended after it.
+    pub(super) fn want_shots(self: &Arc<Self>, generation: u64) {
         let mut state = self.shots.lock();
+        if self.ending(generation) {
+            return;
+        }
         state.wanted = Some(Instant::now());
         if !state.running {
             state.running = true;
@@ -188,7 +205,7 @@ impl Portal {
     async fn shoot(self: Arc<Self>) {
         loop {
             let grant = self.allowed().ok();
-            {
+            let generation = {
                 let mut state = self.shots.lock();
                 if grant.is_none() || state.wanted.is_none_or(|at| at.elapsed() >= IDLE) {
                     state.running = false;
@@ -196,10 +213,13 @@ impl Portal {
                     return;
                 }
                 state.asked = Some(Instant::now());
-            }
+                self.generation()
+            };
             let started = Instant::now();
             // Outputs that moved while it was taken leave it uncroppable.
-            let (taken, outputs) = self.steady(self.take_screenshot()).await;
+            let (taken, outputs) = self
+                .steady(self.take_screenshot(generation), generation)
+                .await;
             let outputs = outputs.ok().map(Arc::new);
             let pause = match &taken {
                 Ok(_) => INTERVAL.saturating_sub(started.elapsed()),
@@ -213,7 +233,7 @@ impl Portal {
             {
                 let mut state = self.shots.lock();
                 state.asked = None;
-                if let (Some(grant), true) = (grant, now == grant) {
+                if let (Some(grant), true) = (grant, now == grant && !self.ending(generation)) {
                     let shot = taken.map(|frame| Shot {
                         frame: Arc::new(frame),
                         grant,
@@ -229,15 +249,15 @@ impl Portal {
             self.shots.changed.notify_all();
             tokio::select! {
                 () = tokio::time::sleep(pause) => {}
-                () = self.stopped() => {}
+                () = self.ended(generation) => {}
             }
         }
     }
 
-    async fn take_screenshot(&self) -> Result<Frame, ScreenError> {
-        // A screenshot asked for now could outlive the core and leave its file.
-        if self.stopping() {
-            return Err(ScreenError::Unavailable(STOPPING.into()));
+    async fn take_screenshot(&self, generation: u64) -> Result<Frame, ScreenError> {
+        // Asked for after sharing ended, it could outlive the core and leave its file.
+        if self.ending(generation) {
+            return Err(ScreenError::Unavailable(CLOSING.into()));
         }
         let options = ScreenshotOptions::default()
             .set_interactive(false)
@@ -281,17 +301,20 @@ pub(super) struct PortalCapture {
     display: String,
     /// The grant it was opened under.
     grant: u64,
+    /// The sessions' generation it was opened under.
+    generation: u64,
     seen: u64,
     filter: ChangeFilter,
 }
 
 impl PortalCapture {
-    pub fn new(portal: &Arc<Portal>, display: &str, grant: u64) -> Self {
+    pub fn new(portal: &Arc<Portal>, display: &str, grant: u64, generation: u64) -> Self {
         Self {
             seen: portal.shots.seq(),
             portal: Arc::clone(portal),
             display: display.into(),
             grant,
+            generation,
             filter: ChangeFilter::default(),
         }
     }
@@ -300,7 +323,10 @@ impl PortalCapture {
 impl Capture for PortalCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
         self.portal.showing(self.grant)?;
-        self.portal.want_shots();
+        if self.portal.ending(self.generation) {
+            return Err(ScreenError::Unavailable(CLOSING.into()));
+        }
+        self.portal.want_shots(self.generation);
         let Some((seq, shot)) = self.portal.shots.wait(self.seen, timeout, self.grant)? else {
             return Ok(None);
         };

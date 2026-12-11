@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,7 @@ const POLL: Duration = Duration::from_millis(250);
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(5);
 const OPTIONS: CaptureOptions = CaptureOptions { cursor: true };
+const ENDED: &str = "Screen sharing was turned off";
 
 /// What a display's capture holds right now.
 #[derive(Debug, Clone, Default)]
@@ -127,6 +128,12 @@ struct Registry {
     live: Mutex<HashMap<String, Arc<Shared>>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     closed: AtomicBool,
+    /// Sharing's generation, moved under `live` by [`Captures::end_all`]:
+    /// a subscriber admitted before it is refused.
+    sharing: AtomicU64,
+    /// Held by a capture thread while it opens its capture, so ending
+    /// every capture can wait for one opening on the desktop.
+    opening: RwLock<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -269,18 +276,23 @@ impl Drop for Waiting<'_> {
 }
 
 impl Captures {
-    /// Subscribes to `display`'s capture, starting it if nobody watches it yet.
+    /// Subscribes to `display`'s capture, starting it if nobody watches it
+    /// yet, for a caller admitted under sharing generation `admitted`.
     pub fn subscribe(
         &self,
         backend: &Arc<dyn Backend>,
         display: &str,
         fps: u32,
+        admitted: u64,
     ) -> Result<Subscription, ScreenError> {
         let mut live = lock(&self.registry.live);
-        // Checked under the lock `close` sweeps with, so a capture started
-        // here is either swept or never started.
+        // Checked under the lock `close` and `end_all` sweep with, so a
+        // capture started here is either swept or never started.
         if self.registry.closed.load(Ordering::SeqCst) {
             return Err(ScreenError::Unavailable("Cogpit is shutting down".into()));
+        }
+        if self.registry.sharing.load(Ordering::SeqCst) != admitted {
+            return Err(ScreenError::Unavailable(ENDED.into()));
         }
         let shared = match live.get(display) {
             Some(shared) => shared.clone(),
@@ -349,6 +361,33 @@ impl Captures {
     /// backend is replaced.
     pub fn stop_all(&self) {
         let live = std::mem::take(&mut *lock(&self.registry.live));
+        Self::stop(live);
+    }
+
+    /// Sharing went off, moving its generation to `sharing`: every capture
+    /// ends, and a subscriber admitted before is refused.
+    pub fn end_all(&self, sharing: u64) {
+        let live = {
+            let mut live = lock(&self.registry.live);
+            self.registry.sharing.fetch_max(sharing, Ordering::SeqCst);
+            std::mem::take(&mut *live)
+        };
+        Self::stop(live);
+    }
+
+    /// Waits for a capture opening on the desktop now. After
+    /// [`Captures::end_all`], what it opens is ended, and no capture ended
+    /// there opens after this.
+    pub fn settle_opening(&self) {
+        drop(
+            self.registry
+                .opening
+                .write()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    fn stop(live: HashMap<String, Arc<Shared>>) {
         for shared in live.values() {
             shared.stop.store(true, Ordering::SeqCst);
             shared.wake();
@@ -375,14 +414,25 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
         }
         let mut look = None;
         let failure = match capture.as_mut() {
-            None => match backend.open_capture(&shared.display, &OPTIONS) {
-                Ok(new) => {
-                    capture = Some(new);
-                    opened = true;
-                    None
+            None => {
+                let _opening = retirement
+                    .registry
+                    .opening
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                // Once `end_all` has run, it is ended or never opens.
+                if shared.ended() {
+                    return;
                 }
-                Err(error) => Some(error),
-            },
+                match backend.open_capture(&shared.display, &OPTIONS) {
+                    Ok(new) => {
+                        capture = Some(new);
+                        opened = true;
+                        None
+                    }
+                    Err(error) => Some(error),
+                }
+            }
             Some(active) => {
                 if let Some(at) = last_frame {
                     let interval =
@@ -460,13 +510,13 @@ mod tests {
     async fn viewers_of_one_display_share_one_capture_until_the_last_leaves() {
         let (fake, backend) = fake();
         let captures = Captures::default();
-        let mut first = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        let mut second = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut first = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
+        let mut second = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
         first.fresh_frame(WAIT).await.unwrap();
         second.fresh_frame(WAIT).await.unwrap();
         assert_eq!(fake.active_captures(), 1);
 
-        let mut other = captures.subscribe(&backend, "fake-2", 30).unwrap();
+        let mut other = captures.subscribe(&backend, "fake-2", 30, 0).unwrap();
         assert_eq!(other.fresh_frame(WAIT).await.unwrap().width, 1920);
         until(|| fake.active_captures() == 2).await;
 
@@ -477,7 +527,7 @@ mod tests {
         until(|| fake.active_captures() == 0).await;
 
         // A new viewer starts it again.
-        let mut again = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut again = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
         again.fresh_frame(WAIT).await.unwrap();
         assert_eq!(fake.active_captures(), 1);
         captures.close(WAIT);
@@ -488,7 +538,7 @@ mod tests {
     async fn new_frames_reach_subscribers() {
         let (_fake, backend) = fake();
         let captures = Captures::default();
-        let mut viewer = captures.subscribe(&backend, "fake-1", 60).unwrap();
+        let mut viewer = captures.subscribe(&backend, "fake-1", 60, 0).unwrap();
         let first = viewer.fresh_frame(WAIT).await.unwrap();
         let seq = viewer.snapshot.borrow().seq;
         backend
@@ -510,13 +560,13 @@ mod tests {
     async fn a_screenshot_joining_a_capture_gets_a_frame_from_after_it_arrived() {
         let (_fake, backend) = fake();
         let captures = Captures::default();
-        let mut viewer = captures.subscribe(&backend, "fake-1", 1).unwrap();
+        let mut viewer = captures.subscribe(&backend, "fake-1", 1, 0).unwrap();
         let held = viewer.fresh_frame(WAIT).await.unwrap();
         // The capture paces itself to one frame a second, still holding `held`.
         backend
             .inject("fake-1", &InputEvent::Move { x: 0.5, y: 0.5 })
             .unwrap();
-        let mut screenshot = captures.subscribe(&backend, "fake-1", 1).unwrap();
+        let mut screenshot = captures.subscribe(&backend, "fake-1", 1, 0).unwrap();
         let taken = tokio::time::timeout(Duration::from_millis(800), screenshot.fresh_frame(WAIT))
             .await
             .expect("it did not wait out the pacing")
@@ -529,10 +579,10 @@ mod tests {
     async fn screenshots_of_an_unchanged_display_need_no_change() {
         let (_fake, backend) = fake();
         let captures = Captures::default();
-        let mut stream = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut stream = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
         let held = stream.fresh_frame(WAIT).await.unwrap();
         for _ in 0..2 {
-            let mut screenshot = captures.subscribe(&backend, "fake-1", 1).unwrap();
+            let mut screenshot = captures.subscribe(&backend, "fake-1", 1, 0).unwrap();
             let taken = tokio::time::timeout(Duration::from_secs(2), screenshot.fresh_frame(WAIT))
                 .await
                 .expect("an unchanged display still answers")
@@ -636,13 +686,13 @@ mod tests {
         pipeline.screen.store(1, Ordering::SeqCst);
         let backend: Arc<dyn Backend> = Arc::new(Pipelined(pipeline.clone()));
         let captures = Captures::default();
-        let mut stream = captures.subscribe(&backend, "one", 30).unwrap();
+        let mut stream = captures.subscribe(&backend, "one", 30, 0).unwrap();
         assert_eq!(stream.fresh_frame(WAIT).await.unwrap().data[0], 1);
         // The second look has sampled the screen and is held; the screen
         // changes, and a screenshot asks while that look is in flight.
         until(|| pipeline.calls.load(Ordering::SeqCst) == 2).await;
         pipeline.screen.store(2, Ordering::SeqCst);
-        let mut screenshot = captures.subscribe(&backend, "one", 1).unwrap();
+        let mut screenshot = captures.subscribe(&backend, "one", 1, 0).unwrap();
         let shared = screenshot.shared.clone();
         let taken =
             tokio::spawn(async move { screenshot.fresh_frame(WAIT).await.map(|f| f.data[0]) });
@@ -664,7 +714,7 @@ mod tests {
     async fn an_unknown_display_reports_its_error() {
         let (_fake, backend) = fake();
         let captures = Captures::default();
-        let mut viewer = captures.subscribe(&backend, "nope", 30).unwrap();
+        let mut viewer = captures.subscribe(&backend, "nope", 30, 0).unwrap();
         assert_eq!(
             viewer.fresh_frame(WAIT).await.unwrap_err(),
             ScreenError::DisplayNotFound("nope".into())
@@ -676,9 +726,9 @@ mod tests {
     async fn a_capture_the_person_stopped_ends_every_capture_and_none_reopens() {
         let (fake, backend) = fake();
         let captures = Captures::default();
-        let mut first = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        let mut second = captures.subscribe(&backend, "fake-1", 30).unwrap();
-        let mut other = captures.subscribe(&backend, "fake-2", 30).unwrap();
+        let mut first = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
+        let mut second = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
+        let mut other = captures.subscribe(&backend, "fake-2", 30, 0).unwrap();
         for viewer in [&mut first, &mut second, &mut other] {
             viewer.fresh_frame(WAIT).await.unwrap();
         }
@@ -703,7 +753,7 @@ mod tests {
         tokio::time::sleep(RETRY_FIRST * 2).await;
         assert_eq!(fake.active_captures(), 0);
 
-        let mut again = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut again = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
         again.fresh_frame(WAIT).await.unwrap();
         captures.close(WAIT);
     }
@@ -749,13 +799,34 @@ mod tests {
     async fn closing_tells_subscribers_and_refuses_new_ones() {
         let (_fake, backend) = fake();
         let captures = Captures::default();
-        let mut viewer = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut viewer = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
         viewer.fresh_frame(WAIT).await.unwrap();
         captures.close(WAIT);
         tokio::time::timeout(WAIT, viewer.snapshot.wait_for(|snapshot| snapshot.closed))
             .await
             .unwrap()
             .unwrap();
-        assert!(captures.subscribe(&backend, "fake-1", 30).is_err());
+        assert!(captures.subscribe(&backend, "fake-1", 30, 0).is_err());
+    }
+
+    #[tokio::test]
+    async fn sharing_going_off_ends_captures_and_refuses_subscribers_admitted_before() {
+        let (fake, backend) = fake();
+        let captures = Captures::default();
+        let mut viewer = captures.subscribe(&backend, "fake-1", 30, 0).unwrap();
+        viewer.fresh_frame(WAIT).await.unwrap();
+        captures.end_all(1);
+        tokio::time::timeout(WAIT, viewer.snapshot.wait_for(|snapshot| snapshot.closed))
+            .await
+            .unwrap()
+            .unwrap();
+        until(|| fake.active_captures() == 0).await;
+        assert!(captures.subscribe(&backend, "fake-1", 30, 0).is_err());
+        // A release that read its generation earlier never moves it back.
+        captures.end_all(2);
+        captures.end_all(1);
+        assert!(captures.subscribe(&backend, "fake-1", 30, 1).is_err());
+        let mut again = captures.subscribe(&backend, "fake-1", 30, 2).unwrap();
+        again.fresh_frame(WAIT).await.unwrap();
     }
 }

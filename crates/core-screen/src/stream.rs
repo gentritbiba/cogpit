@@ -14,15 +14,15 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::backend::Backend;
 use crate::error::{ApiError, ScreenError};
-use crate::input::{self, Held, RequestEvent, Step};
+use crate::input::{self, RequestEvent, Step};
 use crate::pipeline::capture::Subscription;
 use crate::pipeline::{self, EncodeOptions, ImageFormat};
 use crate::routes::{QUALITIES, SIZES, blocking, query, within};
-use crate::state::ScreenState;
+use crate::state::{Ran, ScreenState, Ticket};
 use crate::types::{DisplayInfo, Frame};
 
 pub const MAX_IN_FLIGHT: u64 = 2;
@@ -188,12 +188,19 @@ pub(crate) async fn upgrade(
         Ok(settings) => settings,
         Err(error) => return error.into_response(),
     };
-    upgrade.on_upgrade(move |socket| serve(state, socket, settings))
+    // Admitted here: sharing going off while the socket opens ends it.
+    let mut ends = state.ends();
+    let sharing = *ends.borrow_and_update();
+    upgrade.on_upgrade(move |socket| serve(state, socket, settings, ends, sharing))
 }
 
 struct Batch {
     display: String,
     steps: Vec<Step>,
+    /// The input generation it was queued under.
+    admitted: u64,
+    /// The sharing generation its stream was admitted under.
+    sharing: u64,
 }
 
 /// Set when the viewer leaves, however its socket loop ends.
@@ -207,7 +214,8 @@ impl Drop for CancelOnDrop {
 
 /// Runs a viewer's input in order, then lets go of what it still holds.
 /// Once `cancel` is set it stops the batch running at the next step and
-/// drops the ones still queued.
+/// drops the ones still queued; a release does the same to the batches
+/// queued before it, and lets go of what they held itself.
 async fn run_input(
     state: ScreenState,
     backend: Arc<dyn Backend>,
@@ -215,32 +223,34 @@ async fn run_input(
     errors: mpsc::UnboundedSender<ApiError>,
     cancel: Arc<AtomicBool>,
 ) {
-    let mut held = Held::default();
+    let source = state.input_source();
     while let Some(batch) = batches.recv().await {
-        if cancel.load(Ordering::SeqCst) {
-            continue;
-        }
         let (state, backend, cancel) = (state.clone(), backend.clone(), cancel.clone());
-        let outcome = blocking(move || {
-            let result = state.run_input(
+        let ran = blocking(move || {
+            // Dropped once sharing went off after the stream was admitted;
+            // after a release, it waits until what came before is ended.
+            let Ok(_working) = state.enter(Ticket::Sharing(batch.sharing)) else {
+                return Ok(Ran::Nothing);
+            };
+            state.run_input(
                 backend.as_ref(),
                 &batch.display,
                 &batch.steps,
-                &mut held,
-                &cancel,
-            );
-            (held, result)
+                source,
+                batch.admitted,
+                Some(&cancel),
+            )
         })
         .await;
-        let Ok((returned, result)) = outcome else {
-            return;
-        };
-        held = returned;
-        if let Err(error) = result {
-            let _ = errors.send(error.into());
+        match ran {
+            Ok(Err(error)) => {
+                let _ = errors.send(error.into());
+            }
+            Ok(Ok(_)) => {}
+            Err(_) => return,
         }
     }
-    let _ = blocking(move || state.release(backend.as_ref(), &mut held)).await;
+    let _ = blocking(move || state.let_go(backend.as_ref(), source)).await;
 }
 
 /// What a viewer is watching and what it was last sent.
@@ -342,10 +352,24 @@ async fn send_json(socket: &mut WebSocket, value: serde_json::Value) -> bool {
     send(socket, Message::Text(value.to_string().into())).await
 }
 
-async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings) {
+/// What a stream works with for its whole life.
+struct Viewer {
+    state: ScreenState,
+    backend: Arc<dyn Backend>,
+    /// The sharing generation it was admitted under.
+    sharing: u64,
+}
+
+async fn serve(
+    state: ScreenState,
+    mut socket: WebSocket,
+    mut settings: Settings,
+    mut ends: watch::Receiver<u64>,
+    sharing: u64,
+) {
     let status = {
         let state = state.clone();
-        match blocking(move || state.status()).await {
+        match blocking(move || state.status(Some(Ticket::Sharing(sharing)))).await {
             Ok(status) => status,
             Err(error) => {
                 let _ = send(&mut socket, error_message(&error)).await;
@@ -400,8 +424,13 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
     // cancelled before the queue closes.
     let _cancel = CancelOnDrop(cancel);
 
+    let viewer = Viewer {
+        state: state.clone(),
+        backend: backend.clone(),
+        sharing,
+    };
     let mut view = View::watching(None);
-    match watch(&state, &backend, &displays, &settings) {
+    match watch(&viewer, &displays, &settings) {
         Ok(subscription) => view = View::watching(Some(subscription)),
         Err(error) => {
             if !send(&mut socket, error_message(&error)).await {
@@ -413,6 +442,12 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
     displays_tick.reset();
 
     loop {
+        // Sharing went off, maybe while the stream set up: it closes
+        // before anything else is sent or queued.
+        if ends.has_changed().unwrap_or(true) {
+            let _ = socket.send(Message::Close(None)).await;
+            break;
+        }
         let due = view
             .pending()
             .and_then(|_| pacer.ready_at(Instant::now()))
@@ -444,18 +479,18 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
                         // A new display is looked up in a fresh list, and the
                         // viewer hears of any change in it first.
                         if (request.display.is_some() || view.subscription.is_none())
-                            && let Some(message) = refresh_displays(&backend, &mut displays).await
+                            && let Some(message) = refresh_displays(&viewer, &mut displays).await
                             && !send(&mut socket, message).await
                         {
                             break;
                         }
-                        let configured = configure(&state, &backend, &displays, &mut settings, &mut pacer, &mut view, &request);
+                        let configured = configure(&viewer, &displays, &mut settings, &mut pacer, &mut view, &request);
                         if !tell(&mut socket, view.take_change(true)).await {
                             break;
                         }
                         configured
                     }
-                    ClientMessage::Input { events } => queue_input(&input, &view, events),
+                    ClientMessage::Input { events } => queue_input(&viewer, &input, &view, events),
                 };
                 if let Err(error) = outcome
                     && !send(&mut socket, error_message(&error)).await
@@ -477,8 +512,10 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
                     break;
                 }
             }
+            // Sharing went off: the loop's next turn closes the socket.
+            Ok(()) = ends.changed() => ends.mark_changed(),
             _ = displays_tick.tick() => {
-                if let Some(message) = refresh_displays(&backend, &mut displays).await
+                if let Some(message) = refresh_displays(&viewer, &mut displays).await
                     && !send(&mut socket, message).await
                 {
                     break;
@@ -489,6 +526,7 @@ async fn serve(state: ScreenState, mut socket: WebSocket, mut settings: Settings
 }
 
 fn queue_input(
+    viewer: &Viewer,
     input: &mpsc::Sender<Batch>,
     view: &View,
     events: Vec<RequestEvent>,
@@ -502,6 +540,8 @@ fn queue_input(
         .try_send(Batch {
             display: subscription.display().into(),
             steps,
+            admitted: viewer.state.admit_input(),
+            sharing: viewer.sharing,
         })
         .map_err(|_| ApiError::Invalid("too much input at once; wait for it to apply".into()))
 }
@@ -546,8 +586,7 @@ async fn sleep_until(due: Option<tokio::time::Instant>) {
 
 /// Subscribes to the display `settings` name, or the primary one.
 fn watch(
-    state: &ScreenState,
-    backend: &Arc<dyn Backend>,
+    viewer: &Viewer,
     displays: &[DisplayInfo],
     settings: &Settings,
 ) -> Result<Subscription, ApiError> {
@@ -562,19 +601,22 @@ fn watch(
             .or(displays.first())
             .ok_or_else(|| ScreenError::Unavailable("This desktop reports no displays".into()))?,
     };
-    Ok(state
-        .captures()
-        .subscribe(backend, &display.id, settings.fps)?)
+    Ok(viewer.state.captures().subscribe(
+        &viewer.backend,
+        &display.id,
+        settings.fps,
+        viewer.sharing,
+    )?)
 }
 
 /// Asks the backend for its displays; when they differ from what the viewer
 /// was last told, records them and returns the `displays` message to send.
-async fn refresh_displays(
-    backend: &Arc<dyn Backend>,
-    displays: &mut Vec<DisplayInfo>,
-) -> Option<Message> {
-    let lister = backend.clone();
-    let current = blocking(move || lister.displays()).await.ok()?.ok()?;
+async fn refresh_displays(viewer: &Viewer, displays: &mut Vec<DisplayInfo>) -> Option<Message> {
+    let (state, lister, sharing) = (viewer.state.clone(), viewer.backend.clone(), viewer.sharing);
+    let current = blocking(move || state.opening(Ticket::Sharing(sharing), || lister.displays()))
+        .await
+        .ok()?
+        .ok()?;
     if current == *displays {
         return None;
     }
@@ -584,8 +626,7 @@ async fn refresh_displays(
 }
 
 fn configure(
-    state: &ScreenState,
-    backend: &Arc<dyn Backend>,
+    viewer: &Viewer,
     displays: &[DisplayInfo],
     settings: &mut Settings,
     pacer: &mut Pacer,
@@ -605,7 +646,7 @@ fn configure(
         if view.closed() {
             return Ok(());
         }
-        let switched = View::watching(Some(watch(state, backend, displays, &next)?));
+        let switched = View::watching(Some(watch(viewer, displays, &next)?));
         if view.closed() {
             return Ok(());
         }
@@ -714,7 +755,12 @@ mod tests {
         let displays = backend.displays().unwrap();
         let mut settings = Settings::new(&StreamQuery::default()).unwrap();
         let mut pacer = Pacer::new(settings.fps);
-        let subscription = watch(&state, &backend, &displays, &settings).unwrap();
+        let viewer = Viewer {
+            state: state.clone(),
+            backend,
+            sharing: state.admit_sharing(),
+        };
+        let subscription = watch(&viewer, &displays, &settings).unwrap();
         let mut view = View::watching(Some(subscription));
         let watched = view.subscription.as_mut().unwrap();
         watched.fresh_frame(wait).await.unwrap();
@@ -729,8 +775,7 @@ mod tests {
             ..StreamQuery::default()
         };
         configure(
-            &state,
-            &backend,
+            &viewer,
             &displays,
             &mut settings,
             &mut pacer,

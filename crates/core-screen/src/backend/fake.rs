@@ -74,6 +74,9 @@ struct Shared {
     state: Mutex<FakeState>,
     changed: Condvar,
     captures: AtomicUsize,
+    /// How long `release` takes, as a platform's close would.
+    release_takes: Mutex<Duration>,
+    releases: AtomicUsize,
 }
 
 impl Shared {
@@ -102,6 +105,20 @@ impl FakeBackend {
     /// Captures open right now.
     pub fn active_captures(&self) -> usize {
         self.shared.captures.load(Ordering::SeqCst)
+    }
+
+    /// Makes `release` take `takes`, as a slow platform close would.
+    pub fn slow_release(&self, takes: Duration) {
+        *self
+            .shared
+            .release_takes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = takes;
+    }
+
+    /// How many times sharing going off finished ending what it kept open.
+    pub fn releases(&self) -> usize {
+        self.shared.releases.load(Ordering::SeqCst)
     }
 
     /// What the person at a real computer does from the system's own control:
@@ -209,6 +226,16 @@ impl Backend for FakeBackend {
     fn clipboard_set(&self, text: &str) -> Result<(), ScreenError> {
         self.shared.lock().clipboard = Some(text.into());
         Ok(())
+    }
+
+    fn release(&self) {
+        let takes = *self
+            .shared
+            .release_takes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::thread::sleep(takes);
+        self.shared.releases.fetch_add(1, Ordering::SeqCst);
     }
 }
 

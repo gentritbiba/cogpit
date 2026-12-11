@@ -2,12 +2,14 @@
 //! machine, the running captures, and the lock that keeps one caller's input
 //! from interleaving with another's.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::backend::fake::FakeBackend;
 use crate::backend::{self, Backend, BackendContext, Selected};
@@ -19,7 +21,18 @@ use crate::types::{DisplayInfo, PermissionKind, PermissionState};
 /// Selection probes the desktop again at most this often while it is unavailable.
 const REPROBE_AFTER: Duration = Duration::from_secs(1);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+/// How long a stopping core gives input under way and the backend to let
+/// go of held keys and buttons.
+const LET_GO_LIMIT: Duration = Duration::from_millis(300);
 const STOPPING: &str = "Cogpit is stopping";
+/// How often a pause in input looks for a release.
+const PAUSE_SLICE: Duration = Duration::from_millis(10);
+/// HTTP input's source: keys it holds stay down between requests.
+const HTTP: Source = Source(0);
+const NOT_RUN: &str =
+    "Screen sharing was turned off or to view only before the input ran; none of it was typed";
+const ENDED: &str = "Screen sharing was turned off";
+const CUT_SHORT: &str = "Screen sharing was turned off or to view only before all of the input ran; some of it may already have been typed";
 
 #[derive(Debug, Clone, Default)]
 pub struct ScreenConfig {
@@ -69,7 +82,140 @@ struct Inner {
     /// Set by [`ScreenState::shutdown`]: nothing probes the desktop after.
     stopped: AtomicBool,
     pub(crate) captures: Captures,
-    input: Mutex<()>,
+    /// Taken for each run of input, so one caller's events never land in
+    /// the middle of another's; it guards what every source holds down.
+    input: Mutex<BTreeMap<Source, Held>>,
+    sources: AtomicU64,
+    /// Moves on whenever sharing drops ([`ScreenState::release`], or the
+    /// core stopping): input admitted before stops between steps.
+    released: watch::Sender<u64>,
+    /// Moves on when sharing goes off or the core stops: every stream ends.
+    ended: watch::Sender<u64>,
+    /// Work that may open something on the desktop for a request, and the
+    /// releases still ending what came before it.
+    gate: Gate,
+    /// Taken by a release's teardown: one at a time.
+    teardown: Mutex<()>,
+}
+
+/// The generation a request was admitted under, for work that may open
+/// something on the desktop for it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ticket {
+    /// Input, which any release ends.
+    Input(u64),
+    /// Anything else, which sharing going off ends.
+    Sharing(u64),
+}
+
+/// Where input comes from: HTTP, or one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Source(u64);
+
+fn next(generation: &mut u64) {
+    *generation += 1;
+}
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// Requests' work under way that may open something on the desktop.
+    working: usize,
+    /// Releases that answered and are still ending what came before them.
+    tearing_down: usize,
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        lock(&self.state)
+    }
+
+    fn wait<'a>(&self, state: MutexGuard<'a, GateState>) -> MutexGuard<'a, GateState> {
+        self.changed
+            .wait(state)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn change(&self, change: impl FnOnce(&mut GateState)) {
+        change(&mut self.lock());
+        self.changed.notify_all();
+    }
+}
+
+/// Work under way through the gate, done when dropped.
+pub(crate) struct Working<'a>(&'a Gate);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.change(|gate| gate.working -= 1);
+    }
+}
+
+/// What a release still ends after it answered: [`Teardown::run`] waits for
+/// the requests' work admitted before it, lets go of held input, waits for
+/// a capture opening, then calls the backend's `release` hook. Work
+/// admitted after the release waits for it, so nothing new races the old
+/// session's close.
+#[must_use = "a release is torn down by running it"]
+pub(crate) struct Teardown {
+    state: ScreenState,
+    scope: Release,
+}
+
+impl Teardown {
+    /// Blocks for as long as the platform takes to close.
+    pub(crate) fn run(self) {
+        let inner = &self.state.inner;
+        let _one = lock(&inner.teardown);
+        {
+            let mut gate = inner.gate.lock();
+            while gate.working > 0 {
+                gate = inner.gate.wait(gate);
+            }
+        }
+        let backend = self.state.selected();
+        if let Some(backend) = &backend {
+            self.state.let_go_all(backend.as_ref());
+        }
+        if self.scope == Release::All {
+            inner.captures.settle_opening();
+            if let Some(backend) = backend {
+                backend.release();
+            }
+        }
+    }
+}
+
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        self.state.inner.gate.change(|gate| gate.tearing_down -= 1);
+    }
+}
+
+/// How far a run of input got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ran {
+    All,
+    /// Stopped before any event reached the backend.
+    Nothing,
+    /// Stopped after some had.
+    Partly,
+}
+
+/// What `POST /release` lets go of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Release {
+    /// Control went to view: running and queued input.
+    Input,
+    /// Sharing went off: input, every stream and capture, and what the
+    /// backend keeps open on the desktop.
+    All,
 }
 
 /// `GET /status`, and the stream's `hello`.
@@ -107,7 +253,12 @@ impl ScreenState {
                 probing: Mutex::new(()),
                 stopped: AtomicBool::new(false),
                 captures: Captures::default(),
-                input: Mutex::new(()),
+                input: Mutex::default(),
+                sources: AtomicU64::new(HTTP.0 + 1),
+                released: watch::Sender::new(0),
+                ended: watch::Sender::new(0),
+                gate: Gate::default(),
+                teardown: Mutex::new(()),
             }),
         }
     }
@@ -118,6 +269,13 @@ impl ScreenState {
     /// backend's own bounded shutdown.
     pub fn shutdown(&self) {
         self.inner.stopped.store(true, Ordering::SeqCst);
+        // Waits for no request: the backend's shutdown refuses what is
+        // still under way.
+        self.inner.released.send_modify(next);
+        self.inner.ended.send_modify(next);
+        if let Some(backend) = self.selected() {
+            self.let_go_by(backend, Instant::now() + LET_GO_LIMIT);
+        }
         self.inner.captures.close(SHUTDOWN_GRACE);
         let selection = lock(&self.inner.selection).take();
         if let Some(Selection::Ready { backend, .. }) = selection {
@@ -125,9 +283,110 @@ impl ScreenState {
         }
     }
 
+    /// `POST /release`: sharing dropped to view (`Input`) or off (`All`).
+    /// At once, input under way stops at its next step and queued input
+    /// is dropped, and with `All` every stream and capture ends. Letting go
+    /// of held input and the backend's hook are left to the [`Teardown`].
+    /// Never probes: with no backend selected there is nothing to end.
+    pub(crate) fn release(&self, scope: Release) -> Teardown {
+        // Under the gate, so work is either admitted before (and waited
+        // for) or checks after and is refused.
+        self.inner.gate.change(|gate| {
+            self.inner.released.send_modify(next);
+            if scope == Release::All {
+                self.inner.ended.send_modify(next);
+            }
+            gate.tearing_down += 1;
+        });
+        if scope == Release::All {
+            self.inner.captures.end_all(self.admit_sharing());
+        }
+        Teardown {
+            state: self.clone(),
+            scope,
+        }
+    }
+
+    /// Runs `open`, a request's work that may open something on the
+    /// desktop (a platform session), unless sharing dropped after the
+    /// request's `ticket`; after a release, it first waits for the release
+    /// to end what came before. A release waits for it, then ends what it
+    /// opened. Blocks.
+    pub(crate) fn opening<T>(
+        &self,
+        ticket: Ticket,
+        open: impl FnOnce() -> Result<T, ScreenError>,
+    ) -> Result<T, ScreenError> {
+        let _working = self
+            .enter(ticket)
+            .map_err(|reason| ScreenError::Unavailable(reason.into()))?;
+        open()
+    }
+
+    /// Counts in work admitted under `ticket` until the guard drops: refused
+    /// (with why) once sharing dropped after it, and after a release it
+    /// first waits for the release to end what came before. Blocks.
+    pub(crate) fn enter(&self, ticket: Ticket) -> Result<Working<'_>, &'static str> {
+        let gate = &self.inner.gate;
+        let mut state = gate.lock();
+        loop {
+            if let Some(reason) = self.refusal(ticket) {
+                return Err(reason);
+            }
+            if state.tearing_down == 0 {
+                state.working += 1;
+                return Ok(Working(gate));
+            }
+            state = gate.wait(state);
+        }
+    }
+
+    /// Why work admitted under `ticket` may not open anything now.
+    fn refusal(&self, ticket: Ticket) -> Option<&'static str> {
+        match ticket {
+            Ticket::Input(admitted) => (self.admit_input() != admitted).then_some(NOT_RUN),
+            Ticket::Sharing(admitted) => (self.admit_sharing() != admitted).then_some(ENDED),
+        }
+    }
+
+    /// The input generation now: input admitted under it stops once a
+    /// release moves it on.
+    pub(crate) fn admit_input(&self) -> u64 {
+        *self.inner.released.borrow()
+    }
+
+    /// Sharing's generation now: what is admitted under it ends when
+    /// sharing goes off.
+    pub(crate) fn admit_sharing(&self) -> u64 {
+        *self.inner.ended.borrow()
+    }
+
+    /// A new stream's input source.
+    pub(crate) fn input_source(&self) -> Source {
+        Source(self.inner.sources.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Hears sharing go off, for a stream to end.
+    pub(crate) fn ends(&self) -> watch::Receiver<u64> {
+        self.inner.ended.subscribe()
+    }
+
+    /// The backend selected now, without probing.
+    fn selected(&self) -> Option<Arc<dyn Backend>> {
+        match lock(&self.inner.selection).as_ref() {
+            Some(Selection::Ready { backend, .. }) => Some(backend.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the config chose the fake backend.
+    pub(crate) fn runs_fake(&self) -> bool {
+        self.inner.config.backend.as_deref() == Some("fake")
+    }
+
     /// The fake backend, when the config chose it. Never probes the desktop.
     pub fn fake(&self) -> Option<Arc<FakeBackend>> {
-        if self.inner.config.backend.as_deref() != Some("fake") {
+        if !self.runs_fake() {
             return None;
         }
         let _ = self.select();
@@ -218,8 +477,13 @@ impl ScreenState {
         }
     }
 
-    /// What `GET /status` answers. Blocks.
-    pub(crate) fn status(&self) -> StatusBody {
+    /// What `GET /status` answers. Only `live` lists the displays the way
+    /// requests find them, which may start the portal's session; otherwise
+    /// it starts nothing. Blocks.
+    /// Lists the displays as requests find them when `live` (which may
+    /// open a platform session), for a request admitted under that ticket;
+    /// otherwise, or once sharing dropped after it, only what is known.
+    pub(crate) fn status(&self, live: Option<Ticket>) -> StatusBody {
         let mut backend = self.select();
         if let Ok(current) = &backend
             && !current.status().available
@@ -247,8 +511,14 @@ impl ScreenState {
         };
         let mut status = backend.status();
         let (displays, reason) = if status.available {
-            let displays = backend.displays();
-            // Listing displays can change the answer: the portal restores
+            let displays = match live {
+                Some(ticket) => match self.enter(ticket) {
+                    Ok(_working) => backend.displays(),
+                    Err(_) => backend.known_displays(),
+                },
+                None => backend.known_displays(),
+            };
+            // Listing them live can change the answer: the portal restores
             // its session to list them.
             status = backend.status();
             match displays {
@@ -273,12 +543,17 @@ impl ScreenState {
         }
     }
 
+    /// Asks the OS for `kind` for a request admitted under sharing
+    /// generation `sharing`, then answers the status it left. Blocks.
     pub(crate) fn request_permission(
         &self,
         kind: PermissionKind,
+        sharing: u64,
     ) -> Result<StatusBody, ScreenError> {
-        self.backend()?.request_permission(kind)?;
-        Ok(self.status())
+        let backend = self.backend()?;
+        let ticket = Ticket::Sharing(sharing);
+        self.opening(ticket, || backend.request_permission(kind))?;
+        Ok(self.status(Some(ticket)))
     }
 
     /// The display `requested` names, or the primary one. Blocks.
@@ -302,37 +577,135 @@ impl ScreenState {
         }
     }
 
-    /// Runs expanded input on `display`, holding the input lock so another
-    /// caller's events never land in the middle. `held` learns what stays
-    /// pressed. Stops between steps once `cancel` is set. Blocks.
+    /// One `POST /input` request's steps, admitted under `admitted`. Keys
+    /// it leaves down stay down for the next request, until a release. Cut
+    /// short by a release, which also lets go of what it pressed, it says
+    /// part of it may have run. Blocks.
+    pub(crate) fn run_request(
+        &self,
+        backend: &dyn Backend,
+        display: &str,
+        steps: &[Step],
+        admitted: u64,
+    ) -> Result<(), ScreenError> {
+        match self.run_input(backend, display, steps, HTTP, admitted, None)? {
+            Ran::All => Ok(()),
+            Ran::Nothing => Err(ScreenError::Unavailable(NOT_RUN.into())),
+            Ran::Partly => Err(ScreenError::Unavailable(CUT_SHORT.into())),
+        }
+    }
+
+    /// Runs expanded input admitted under `admitted` on `display`, holding
+    /// the input lock so another caller's events never land in the middle,
+    /// and noting what `source` leaves pressed. Stops between steps once a
+    /// release follows its admission or `cancel` is set; an event that
+    /// fails meanwhile counts as stopped. Blocks.
     pub(crate) fn run_input(
         &self,
         backend: &dyn Backend,
         display: &str,
         steps: &[Step],
-        held: &mut Held,
-        cancel: &AtomicBool,
-    ) -> Result<(), ScreenError> {
-        let _turn = lock(&self.inner.input);
+        source: Source,
+        admitted: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Ran, ScreenError> {
+        let stopped = || {
+            cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst))
+                || self.admit_input() != admitted
+        };
+        let mut holds = lock(&self.inner.input);
+        let mut sent = false;
+        let cut = |sent: bool| Ok(if sent { Ran::Partly } else { Ran::Nothing });
         for step in steps {
-            if cancel.load(Ordering::SeqCst) {
-                break;
+            if stopped() {
+                return cut(sent);
             }
             match step {
                 Step::Inject(event) => {
-                    backend.inject(display, event)?;
-                    held.record(display, event);
+                    sent = true;
+                    match backend.inject(display, event) {
+                        Ok(()) => holds.entry(source).or_default().record(display, event),
+                        Err(_) if stopped() => return cut(sent),
+                        Err(error) => return Err(error),
+                    }
                 }
-                Step::Wait(pause) => std::thread::sleep(*pause),
+                Step::Wait(pause) => {
+                    let until = Instant::now() + *pause;
+                    while !stopped() {
+                        let left = until.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        std::thread::sleep(left.min(PAUSE_SLICE));
+                    }
+                }
             }
         }
-        Ok(())
+        Ok(Ran::All)
     }
 
-    /// Lets go of whatever a departing source still holds, on the display
-    /// each went down on. Blocks.
-    pub(crate) fn release(&self, backend: &dyn Backend, held: &mut Held) {
-        let _turn = lock(&self.inner.input);
+    /// Lets go of whatever a stream still holds, on the display each went
+    /// down on, when it closes. Blocks.
+    pub(crate) fn let_go(&self, backend: &dyn Backend, source: Source) {
+        let mut holds = lock(&self.inner.input);
+        if let Some(held) = holds.remove(&source) {
+            Self::up(backend, held);
+        }
+    }
+
+    /// Lets go of everything any source holds. Blocks for the input under
+    /// way to reach its next step.
+    fn let_go_all(&self, backend: &dyn Backend) {
+        Self::up_all(backend, lock(&self.inner.input));
+    }
+
+    /// The core is stopping: lets go of everything any source holds, but
+    /// gives up at `deadline`, waiting neither for input under way nor for
+    /// a stalled backend, so the shutdown hook still runs in time.
+    fn let_go_by(&self, backend: Arc<dyn Backend>, deadline: Instant) {
+        let holds = loop {
+            match self.inner.input.try_lock() {
+                Ok(mut holds) => break std::mem::take(&mut *holds),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    break std::mem::take(&mut *poisoned.into_inner());
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(PAUSE_SLICE);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    tracing::warn!("input under way kept its keys down past the stop");
+                    return;
+                }
+            }
+        };
+        if holds.is_empty() {
+            return;
+        }
+        let (done, finished) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("screen-let-go".into())
+            .spawn(move || {
+                for held in holds.into_values() {
+                    Self::up(backend.as_ref(), held);
+                }
+                let _ = done.send(());
+            });
+        if spawned.is_ok()
+            && finished
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_err()
+        {
+            tracing::warn!("the desktop took too long to let go of held keys");
+        }
+    }
+
+    fn up_all(backend: &dyn Backend, mut holds: MutexGuard<'_, BTreeMap<Source, Held>>) {
+        for held in std::mem::take(&mut *holds).into_values() {
+            Self::up(backend, held);
+        }
+    }
+
+    fn up(backend: &dyn Backend, mut held: Held) {
         for (display, event) in held.release() {
             if let Err(error) = backend.inject(&display, &event) {
                 tracing::debug!(%error, "could not release a held key or button");
@@ -349,15 +722,19 @@ mod tests {
     use crate::backend::Capture;
     use crate::types::{BackendStatus, CaptureOptions};
 
-    /// Like the portal: it learns its grant while listing displays, and has
-    /// something to end when the core stops.
+    /// Like the portal: it restores its session to list displays, knows
+    /// none before, and has something to end when sharing goes off or the
+    /// core stops.
     #[derive(Default)]
     struct Stub {
         restored: AtomicBool,
         shutdowns: AtomicUsize,
+        releases: AtomicUsize,
+        /// When set, `release` waits for it, as a slow platform close.
+        slow_release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
-    fn with(config: ScreenConfig, backend: &Arc<Stub>) -> ScreenState {
+    fn with<B: Backend + 'static>(config: ScreenConfig, backend: &Arc<B>) -> ScreenState {
         let state = ScreenState::new(config);
         *lock(&state.inner.selection) = Some(Selection::Ready {
             backend: backend.clone(),
@@ -397,6 +774,13 @@ mod tests {
             }])
         }
 
+        fn known_displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
+            if self.restored.load(Ordering::SeqCst) {
+                return self.displays();
+            }
+            Ok(Vec::new())
+        }
+
         fn open_capture(
             &self,
             _display: &str,
@@ -416,12 +800,23 @@ mod tests {
         fn shutdown(&self) {
             self.shutdowns.fetch_add(1, Ordering::SeqCst);
         }
+
+        fn release(&self) {
+            if let Some(closed) = lock(&self.slow_release).take() {
+                closed.recv().unwrap();
+            }
+            self.releases.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
-    fn the_status_says_what_listing_the_displays_changed() {
-        let state = with(ScreenConfig::default(), &Arc::default());
-        let status = state.status();
+    fn a_status_starts_nothing_and_a_live_one_says_what_listing_changed() {
+        let backend: Arc<Stub> = Arc::default();
+        let state = with(ScreenConfig::default(), &backend);
+        let status = state.status(None);
+        assert!(status.displays.is_empty());
+        assert!(!backend.restored.load(Ordering::SeqCst));
+        let status = state.status(Some(Ticket::Sharing(state.admit_sharing())));
         assert_eq!(status.displays.len(), 1);
         assert_eq!(status.permissions.capture, PermissionState::Granted);
         assert_eq!(status.reason, None);
@@ -429,7 +824,7 @@ mod tests {
 
     #[test]
     fn stopping_shuts_the_backend_down_once_and_probes_nothing_after() {
-        let backend = Arc::default();
+        let backend: Arc<Stub> = Arc::default();
         // A probe would open a fresh fake, never the desktop.
         let config = ScreenConfig {
             backend: Some("fake".into()),
@@ -439,10 +834,353 @@ mod tests {
         state.shutdown();
         state.shutdown();
         assert_eq!(backend.shutdowns.load(Ordering::SeqCst), 1);
-        let status = state.status();
+        let status = state.status(None);
         assert!(!status.available);
         assert_eq!(status.reason.as_deref(), Some(STOPPING));
         assert!(state.fake().is_none());
+    }
+
+    /// Records what it is sent, holding the first event until let through.
+    #[derive(Default)]
+    struct Typist {
+        typed: Mutex<Vec<String>>,
+        first: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+        /// Set: the event let through fails, as one cut off by a close.
+        fail: AtomicBool,
+    }
+
+    impl Backend for Typist {
+        fn name(&self) -> &'static str {
+            "typist"
+        }
+
+        fn status(&self) -> BackendStatus {
+            BackendStatus::ready(false)
+        }
+
+        fn displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
+            Ok(Vec::new())
+        }
+
+        fn open_capture(
+            &self,
+            _display: &str,
+            _options: &CaptureOptions,
+        ) -> Result<Box<dyn Capture>, ScreenError> {
+            Err(ScreenError::Unsupported)
+        }
+
+        fn inject(
+            &self,
+            _display: &str,
+            event: &crate::input::InputEvent,
+        ) -> Result<(), ScreenError> {
+            lock(&self.typed).push(match event {
+                crate::input::InputEvent::Text { text } => text.clone(),
+                other => format!("{other:?}"),
+            });
+            if let Some((entered, go)) = lock(&self.first).take() {
+                entered.send(()).unwrap();
+                go.recv().unwrap();
+            }
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(ScreenError::Unavailable("the session closed".into()));
+            }
+            Ok(())
+        }
+    }
+
+    /// Runs `steps` as one HTTP request while a release lands during its
+    /// first event: what the request answered, and what reached `typist`.
+    fn released_during(
+        state: &ScreenState,
+        typist: &Arc<Typist>,
+        steps: &[Step],
+    ) -> (Result<(), ScreenError>, Vec<String>) {
+        lock(&typist.typed).clear();
+        let (entered, typing) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *lock(&typist.first) = Some((entered, wait));
+        let admitted = state.admit_input();
+        let runner = {
+            let (state, typist, steps) = (state.clone(), typist.clone(), steps.to_vec());
+            std::thread::spawn(move || state.run_request(typist.as_ref(), "d", &steps, admitted))
+        };
+        typing.recv().unwrap();
+        // The release waits for the event under way before letting go.
+        let release = {
+            let state = state.clone();
+            std::thread::spawn(move || state.release(Release::Input).run())
+        };
+        while state.admit_input() == admitted {
+            std::thread::yield_now();
+        }
+        go.send(()).unwrap();
+        let answer = runner.join().unwrap();
+        release.join().unwrap();
+        (answer, lock(&typist.typed).clone())
+    }
+
+    #[test]
+    fn a_release_stops_input_between_steps_lets_go_of_every_held_key_and_says_so() {
+        use crate::input::{Action, InputEvent};
+        use crate::keys::Key;
+        let typist = Arc::new(Typist::default());
+        let state = with(ScreenConfig::default(), &typist);
+        let shift = |action| {
+            Step::Inject(InputEvent::Key {
+                code: Key::ShiftLeft,
+                action,
+            })
+        };
+        let named = |step: &Step| match step {
+            Step::Inject(event) => format!("{event:?}"),
+            Step::Wait(_) => unreachable!(),
+        };
+        let (down, up) = (shift(Action::Down), shift(Action::Up));
+        let text = Step::Inject(InputEvent::Text {
+            text: "typed".into(),
+        });
+
+        // Cut short after its first event: the rest never runs, the key it
+        // pressed goes up, and it says part of it may have run.
+        let (answer, typed) =
+            released_during(&state, &typist, &[down.clone(), text.clone(), up.clone()]);
+        assert!(matches!(answer, Err(ScreenError::Unavailable(ref reason)) if reason == CUT_SHORT));
+        assert_eq!(typed, [named(&down), named(&up)]);
+
+        // Released during its last event: it all ran, and the key it left
+        // down still goes up.
+        let (answer, typed) = released_during(&state, &typist, std::slice::from_ref(&down));
+        answer.unwrap();
+        assert_eq!(typed, [named(&down), named(&up)]);
+
+        // A key one request leaves down stays down for the next, until a
+        // release; input admitted after a release runs whole.
+        lock(&typist.typed).clear();
+        let admitted = state.admit_input();
+        state
+            .run_request(
+                typist.as_ref(),
+                "d",
+                &[down.clone(), text.clone()],
+                admitted,
+            )
+            .unwrap();
+        state.release(Release::Input).run();
+        assert_eq!(
+            *lock(&typist.typed),
+            [named(&down), "typed".into(), named(&up)]
+        );
+
+        // Released before it reached the backend: it says none of it ran.
+        lock(&typist.typed).clear();
+        let admitted = state.admit_input();
+        state.release(Release::Input).run();
+        assert!(matches!(
+            state.run_request(typist.as_ref(), "d", std::slice::from_ref(&down), admitted),
+            Err(ScreenError::Unavailable(reason)) if reason == NOT_RUN
+        ));
+        assert!(lock(&typist.typed).is_empty());
+
+        // An event that fails as the release cuts it off may have landed.
+        typist.fail.store(true, Ordering::SeqCst);
+        let (answer, _) = released_during(&state, &typist, &[text, up]);
+        assert!(matches!(answer, Err(ScreenError::Unavailable(ref reason)) if reason == CUT_SHORT));
+    }
+
+    #[test]
+    fn shutdown_gives_a_stalled_backend_only_so_long_to_let_go() {
+        use crate::input::{Action, InputEvent};
+        use crate::keys::Key;
+        let typist = Arc::new(Typist::default());
+        let state = with(ScreenConfig::default(), &typist);
+        let admitted = state.admit_input();
+        let down = InputEvent::Key {
+            code: Key::ShiftLeft,
+            action: Action::Down,
+        };
+        state
+            .run_request(typist.as_ref(), "d", &[Step::Inject(down)], admitted)
+            .unwrap();
+        // The key-up stalls in the backend.
+        let (entered, letting_go) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *lock(&typist.first) = Some((entered, wait));
+        let started = Instant::now();
+        state.shutdown();
+        assert!(started.elapsed() < LET_GO_LIMIT + Duration::from_millis(500));
+        letting_go.recv().unwrap();
+        go.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_pause_in_input_ends_at_a_release() {
+        let typist = Arc::new(Typist::default());
+        let state = with(ScreenConfig::default(), &typist);
+        let steps = [Step::Wait(Duration::from_secs(5))];
+        let admitted = state.admit_input();
+        let runner = {
+            let (state, typist) = (state.clone(), typist.clone());
+            std::thread::spawn(move || state.run_request(typist.as_ref(), "d", &steps, admitted))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        state.release(Release::Input).run();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        runner.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn shutdown_lets_go_of_what_http_input_holds() {
+        use crate::input::{Action, InputEvent};
+        use crate::keys::Key;
+        let typist = Arc::new(Typist::default());
+        let state = with(ScreenConfig::default(), &typist);
+        let shift = |action| InputEvent::Key {
+            code: Key::ShiftLeft,
+            action,
+        };
+        let admitted = state.admit_input();
+        state
+            .run_request(
+                typist.as_ref(),
+                "d",
+                &[Step::Inject(shift(Action::Down))],
+                admitted,
+            )
+            .unwrap();
+        state.shutdown();
+        assert_eq!(
+            *lock(&typist.typed),
+            [
+                format!("{:?}", shift(Action::Down)),
+                format!("{:?}", shift(Action::Up))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_refuses_work_admitted_before_waits_for_it_and_holds_work_admitted_after() {
+        let backend: Arc<Stub> = Arc::default();
+        let state = with(ScreenConfig::default(), &backend);
+        let (input, sharing) = (
+            Ticket::Input(state.admit_input()),
+            Ticket::Sharing(state.admit_sharing()),
+        );
+        state.release(Release::Input).run();
+        assert!(matches!(
+            state.opening(input, || Ok(())),
+            Err(ScreenError::Unavailable(reason)) if reason == NOT_RUN
+        ));
+        state.opening(sharing, || Ok(())).unwrap();
+        let Ticket::Sharing(admitted) = sharing else {
+            unreachable!()
+        };
+        state
+            .request_permission(PermissionKind::Capture, admitted)
+            .unwrap();
+
+        // Under way when sharing goes off.
+        let (entered, opening) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let worker = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                state.opening(sharing, || {
+                    entered.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(())
+                })
+            })
+        };
+        opening.recv().unwrap();
+        let (closed, closing) = std::sync::mpsc::channel();
+        *lock(&backend.slow_release) = Some(closing);
+        // Answers at once: what was admitted before is refused from now.
+        let teardown = state.release(Release::All);
+        assert!(matches!(
+            state.opening(sharing, || Ok(())),
+            Err(ScreenError::Unavailable(reason)) if reason == ENDED
+        ));
+        let tearing = std::thread::spawn(move || teardown.run());
+        // Work admitted after waits until the old session's close is done.
+        let after = Ticket::Sharing(state.admit_sharing());
+        let (done, later) = std::sync::mpsc::channel();
+        let admitted_after = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                state.opening(after, || Ok(())).unwrap();
+                done.send(()).unwrap();
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        // The teardown waits for the work under way.
+        assert_eq!(backend.releases.load(Ordering::SeqCst), 0);
+        go.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(later.try_recv().is_err());
+        closed.send(()).unwrap();
+        tearing.join().unwrap();
+        assert_eq!(backend.releases.load(Ordering::SeqCst), 1);
+        later.recv_timeout(Duration::from_secs(5)).unwrap();
+        admitted_after.join().unwrap();
+        // Nor does a person's request admitted before ask after.
+        assert!(matches!(
+            state.request_permission(PermissionKind::Capture, admitted),
+            Err(ScreenError::Unavailable(reason)) if reason == ENDED
+        ));
+    }
+
+    #[test]
+    fn shutdown_lets_go_only_as_long_as_input_under_way_allows() {
+        let typist = Arc::new(Typist::default());
+        let state = with(ScreenConfig::default(), &typist);
+        let (entered, typing) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *lock(&typist.first) = Some((entered, wait));
+        let admitted = state.admit_input();
+        let runner = {
+            let (state, typist) = (state.clone(), typist.clone());
+            let steps = [Step::Inject(crate::input::InputEvent::Text {
+                text: "stuck".into(),
+            })];
+            std::thread::spawn(move || state.run_request(typist.as_ref(), "d", &steps, admitted))
+        };
+        typing.recv().unwrap();
+        let started = Instant::now();
+        state.shutdown();
+        assert!(started.elapsed() < LET_GO_LIMIT + Duration::from_millis(500));
+        go.send(()).unwrap();
+        runner.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn releasing_everything_ends_streams_and_the_backends_session_and_probes_nothing() {
+        // Nothing selected: nothing to end, and no probe for one.
+        let state = ScreenState::new(ScreenConfig {
+            backend: Some("fake".into()),
+            ..ScreenConfig::default()
+        });
+        state.release(Release::All).run();
+        assert!(lock(&state.inner.selection).is_none());
+
+        let backend: Arc<Stub> = Arc::default();
+        let state = with(ScreenConfig::default(), &backend);
+        let ends = state.ends();
+        let admitted = state.admit_input();
+        state.release(Release::Input).run();
+        assert_ne!(state.admit_input(), admitted);
+        assert!(!ends.has_changed().unwrap());
+        assert_eq!(backend.releases.load(Ordering::SeqCst), 0);
+        let admitted = state.admit_input();
+        state.release(Release::All).run();
+        assert_ne!(state.admit_input(), admitted);
+        assert!(ends.has_changed().unwrap());
+        assert_eq!(backend.releases.load(Ordering::SeqCst), 1);
+        // The backend stays selected: the next request opens again.
+        assert!(state.selected().is_some());
     }
 
     #[test]
@@ -461,7 +1199,7 @@ mod tests {
 
     #[test]
     fn stopping_does_not_wait_for_a_probe_under_way() {
-        let backend = Arc::default();
+        let backend: Arc<Stub> = Arc::default();
         let state = with(ScreenConfig::default(), &backend);
         let probing = state.clone();
         let (held, wait) = std::sync::mpsc::channel();

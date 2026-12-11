@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -62,16 +64,92 @@ async fn an_unknown_backend_is_unavailable_everywhere() {
         "SCREEN_UNAVAILABLE",
     );
     assert_error(&get(&state, "/clipboard").await, 503, "SCREEN_UNAVAILABLE");
+    // Releasing never needs a backend.
+    for scope in ["input", "all"] {
+        let release = post(&state, "/release", json!({ "scope": scope })).await;
+        assert_eq!(release.status, 204);
+    }
+    // The fake's test routes exist only where the fake runs.
+    assert_eq!(get(&state, "/fake/events").await.status, 404);
+    assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 404);
+}
+
+#[tokio::test]
+async fn status_lists_live_displays_only_when_asked_and_refuses_other_values() {
+    let (state, _data) = state("fake");
+    let live = get(&state, "/status?live=1").await;
+    assert_eq!(live.status, StatusCode::OK);
+    assert_eq!(live.json()["displays"][1]["id"], "fake-2");
+    let known = get(&state, "/status?live=0").await;
+    assert_eq!(known.json()["displays"], live.json()["displays"]);
     assert_error(
-        &get(&state, "/fake/events").await,
-        501,
-        "SCREEN_UNSUPPORTED",
+        &get(&state, "/status?live=yes").await,
+        400,
+        "INVALID_REQUEST",
     );
+}
+
+#[tokio::test]
+async fn a_release_answers_at_once_and_the_screen_opens_again_after() {
+    let (state, _data) = state("fake");
+    assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+    for scope in ["input", "all"] {
+        let release = post(&state, "/release", json!({ "scope": scope })).await;
+        assert_eq!(release.status, 204);
+    }
     assert_error(
-        &post(&state, "/fake/stop", json!({})).await,
-        501,
-        "SCREEN_UNSUPPORTED",
+        &post(&state, "/release", json!({ "scope": "everything" })).await,
+        400,
+        "INVALID_REQUEST",
     );
+    assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+    let click = json!({ "events": [{ "type": "click", "x": 0.5, "y": 0.5 }] });
+    assert_eq!(post(&state, "/input", click).await.status, 204);
+}
+
+#[tokio::test]
+async fn a_slow_platform_close_never_holds_the_answer_and_work_after_waits_for_it() {
+    let (state, _data) = state("fake");
+    assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+    let fake = state.fake().unwrap();
+    let takes = Duration::from_millis(1500);
+    fake.slow_release(takes);
+    let started = Instant::now();
+    let release = post(&state, "/release", json!({ "scope": "all" })).await;
+    assert_eq!(release.status, 204);
+    assert!(started.elapsed() < Duration::from_millis(1200));
+    assert_eq!(fake.releases(), 0);
+    // Status opens nothing, so it answers meanwhile.
+    assert_eq!(get(&state, "/status").await.status, StatusCode::OK);
+    assert_eq!(fake.releases(), 0);
+    // A screenshot needs the backend: it waits for the close.
+    assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+    assert_eq!(fake.releases(), 1);
+    assert!(started.elapsed() >= takes);
+}
+
+#[test]
+fn a_release_answers_while_every_blocking_thread_is_busy() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (state, _data) = state("fake");
+        let (started, busy) = tokio::sync::oneshot::channel();
+        let hold = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        busy.await.unwrap();
+        let asked = Instant::now();
+        let release = post(&state, "/release", json!({ "scope": "all" })).await;
+        assert_eq!(release.status, 204);
+        assert!(asked.elapsed() < Duration::from_millis(1200));
+        hold.await.unwrap();
+    });
 }
 
 #[tokio::test]

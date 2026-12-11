@@ -54,6 +54,11 @@ pub trait Backend: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn status(&self) -> BackendStatus;
     fn displays(&self) -> Result<Vec<DisplayInfo>, ScreenError>;
+    /// The displays known now, without starting a platform session, opening
+    /// a capture or prompting; `/status` uses it unless asked for `live`.
+    fn known_displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
+        self.displays()
+    }
     fn open_capture(
         &self,
         display: &str,
@@ -75,6 +80,11 @@ pub trait Backend: Send + Sync + 'static {
     /// stops normally and its captures have closed. Bounded. A killed core
     /// never calls it.
     fn shutdown(&self) {}
+    /// Sharing went off (`POST /release`, scope `all`) and its captures have
+    /// closed: end every platform session the desktop shows as shared and
+    /// forget a stop the platform reported, which has been honoured. The
+    /// next request opens again. Bounded.
+    fn release(&self) {}
 }
 
 pub trait Capture: Send {

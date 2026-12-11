@@ -34,7 +34,7 @@ use self::token::TokenStore;
 use super::session::GraphicalSession;
 use super::{Backend, BackendContext, Capture, OpenError, Opened};
 use crate::error::ScreenError;
-use crate::input::InputEvent;
+use crate::input::{Action, InputEvent};
 use crate::types::{BackendStatus, CaptureOptions, DisplayInfo, PermissionKind, PermissionState};
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -45,12 +45,19 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_WAIT: Duration = Duration::from_secs(3);
 /// How long the compositor has to list its outputs.
 const OUTPUTS_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long a stopping core waits for the session to close and a screenshot
-/// in flight to land.
-const SHUTDOWN_LIMIT: Duration = Duration::from_millis(600);
+/// How long a stopping core waits for the session to close and a
+/// screenshot in flight to land.
+const CLOSE_LIMIT: Duration = Duration::from_millis(600);
+/// How long a release waits for the old sessions' tasks, which work after
+/// it waits for: past the longest chain of the portal's bounded calls a
+/// retiring one makes (request, `Start`, request, withdrawal, `Close`), so
+/// it only guards against a task that never ends.
+const RELEASE_LIMIT: Duration = Duration::from_secs(6 * CALL_TIMEOUT.as_secs());
 
 const LOST: &str = "The connection to the desktop portal was lost";
 const STOPPING: &str = "Cogpit is stopping";
+/// Why a session or screenshot cut short by a release or a stop has no answer.
+const CLOSING: &str = "screen sharing ended";
 const ASK: &str = "Someone at this computer must allow remote control once: ask for permission, then approve the remote desktop dialog on its screen";
 const WAITING: &str =
     "Waiting for someone at this computer to approve the remote desktop dialog on its screen";
@@ -136,10 +143,12 @@ struct Portal {
     changed: Condvar,
     shots: Shots,
     offer: clipboard::Offer,
-    /// Set when the core stops: the session closes and nothing starts.
-    stop: watch::Sender<bool>,
-    /// Session tasks still running.
-    sessions: watch::Sender<usize>,
+    /// Moves on when every session must end: sharing went off (release) or
+    /// the core is stopping. A session ends when it moves past the one it
+    /// started under.
+    close: watch::Sender<u64>,
+    /// The generation each session task still running started under.
+    sessions: watch::Sender<Vec<u64>>,
 }
 
 struct State {
@@ -389,34 +398,68 @@ impl Portal {
             changed: Condvar::new(),
             shots: Shots::default(),
             offer: clipboard::Offer::default(),
-            stop: watch::Sender::new(false),
-            sessions: watch::Sender::new(0),
+            close: watch::Sender::new(0),
+            sessions: watch::Sender::new(Vec::new()),
         })
     }
 
-    fn stopping(&self) -> bool {
-        *self.stop.borrow()
+    /// The sessions' generation now.
+    fn generation(&self) -> u64 {
+        *self.close.borrow()
     }
 
-    async fn stopped(&self) {
-        let _ = self.stop.subscribe().wait_for(|stop| *stop).await;
+    /// Whether what started under `generation` must end.
+    fn ending(&self, generation: u64) -> bool {
+        self.generation() != generation
     }
 
-    /// The core is stopping: nothing starts, the session closes (and takes
-    /// down a dialog its start still shows), and a screenshot in flight
-    /// lands, so the desktop does not go on serving a client that is gone.
-    fn shutdown(&self) {
-        let deadline = Instant::now() + SHUTDOWN_LIMIT;
-        self.update(|state| state.lost = Some(STOPPING.into()));
-        self.stop.send_replace(true);
+    async fn ended(&self, generation: u64) {
+        let _ = self
+            .close
+            .subscribe()
+            .wait_for(|now| *now != generation)
+            .await;
+    }
+
+    /// Ends every session and screenshot demand so far, making `change`
+    /// in the same step, under the lock sessions start and screenshots are
+    /// wanted under: a session running closes, a start still waiting
+    /// withdraws (taking its dialog down), and a later one is untouched.
+    /// Waits until `deadline` for the ended sessions.
+    fn end_sessions(&self, deadline: Instant, change: impl FnOnce(&mut State)) {
+        let ended = {
+            let mut state = self.lock();
+            change(&mut state);
+            self.next_generation()
+        };
+        self.changed.notify_all();
         let mut sessions = self.sessions.subscribe();
         let closed = self.handle.block_on(async {
-            tokio::time::timeout_at(deadline.into(), sessions.wait_for(|running| *running == 0))
-                .await
+            let gone = sessions.wait_for(|running| running.iter().all(|&started| started > ended));
+            tokio::time::timeout_at(deadline.into(), gone).await
         });
         if closed.is_err() {
-            tracing::warn!("the portal session was still closing when the core stopped");
+            tracing::warn!("the portal session was still closing");
         }
+    }
+
+    /// Sharing went off: the session ends, so GNOME stops showing it as
+    /// shared, and a stop from the desktop, which sharing going off has
+    /// honoured, is forgotten. The layout goes with the session, so the
+    /// next request restores one from the token.
+    fn release(&self) {
+        self.end_sessions(Instant::now() + RELEASE_LIMIT, |state| {
+            state.clear_stop();
+            state.layout = Layout::default();
+        });
+    }
+
+    /// The core is stopping: nothing starts, the session ends, and a
+    /// screenshot in flight lands, so the desktop does not go on serving a
+    /// client that is gone.
+    fn shutdown(&self) {
+        let deadline = Instant::now() + CLOSE_LIMIT;
+        self.end_sessions(deadline, |state| state.lost = Some(STOPPING.into()));
         self.shots.settle(deadline);
     }
 
@@ -487,14 +530,20 @@ impl Portal {
     }
 
     /// Runs `work` while watching the outputs: the outputs it ran under, or
-    /// why they are not known. A stopping core does not wait for them.
-    async fn steady<T>(&self, work: impl Future<Output = T>) -> (T, Result<Vec<Output>, Unsteady>) {
+    /// why they are not known. What `generation` started does not wait for
+    /// them once it must end.
+    async fn steady<T>(
+        &self,
+        work: impl Future<Output = T>,
+        generation: u64,
+    ) -> (T, Result<Vec<Output>, Unsteady>) {
         let socket = self.wayland.clone();
         let watch = match socket {
             Some(socket) => {
-                self.unless_stopped(off_worker(move || {
-                    outputs::Watch::start(&socket, OUTPUTS_TIMEOUT)
-                }))
+                self.unless_ended(
+                    generation,
+                    off_worker(move || outputs::Watch::start(&socket, OUTPUTS_TIMEOUT)),
+                )
                 .await
             }
             None => Err(Unsteady::Unread("no Wayland compositor was found".into())),
@@ -502,22 +551,26 @@ impl Portal {
         let done = work.await;
         let outputs = match watch {
             Ok(watch) => {
-                self.unless_stopped(off_worker(move || watch.finish(OUTPUTS_TIMEOUT)))
-                    .await
+                self.unless_ended(
+                    generation,
+                    off_worker(move || watch.finish(OUTPUTS_TIMEOUT)),
+                )
+                .await
             }
             Err(unsteady) => Err(unsteady),
         };
         (done, outputs)
     }
 
-    /// `read`, unless the core is stopping first.
-    async fn unless_stopped<T>(
+    /// `read`, unless what `generation` started must end first.
+    async fn unless_ended<T>(
         &self,
+        generation: u64,
         read: impl Future<Output = Result<T, Unsteady>>,
     ) -> Result<T, Unsteady> {
         tokio::select! {
             biased;
-            () = self.stopped() => Err(Unsteady::Unread(STOPPING.into())),
+            () = self.ended(generation) => Err(Unsteady::Unread(CLOSING.into())),
             read = read => read,
         }
     }
@@ -576,9 +629,15 @@ impl Portal {
         let deadline = Instant::now() + wait;
         let mut started = false;
         let mut state = self.lock();
+        // Read under the lock sharing ends under: a caller that was waiting
+        // when it ended starts nothing after.
+        let generation = self.generation();
         loop {
             if let Some(reason) = &state.lost {
                 return Err(ScreenError::Unavailable(reason.clone()));
+            }
+            if self.ending(generation) {
+                return Err(ScreenError::Unavailable(CLOSING.into()));
             }
             match &state.phase {
                 Phase::Active(active) => {
@@ -629,7 +688,7 @@ impl Portal {
                 match state.phase {
                     Phase::Active(_) => {
                         drop(state);
-                        self.want_shots();
+                        self.want_shots(self.generation());
                     }
                     Phase::Idle => self.start_session(&mut state.phase, true),
                     Phase::Starting { .. } => state.asked = true,
@@ -653,13 +712,18 @@ impl Portal {
         self.status()
     }
 
+    /// The displays requests find: with no layout kept, a session is
+    /// restored from the token to learn them.
     fn displays(self: &Arc<Self>) -> Result<Vec<DisplayInfo>, ScreenError> {
-        let mut layout = self.layout();
-        if layout.is_empty() {
+        if self.layout().is_empty() {
             self.session(SESSION_WAIT, false)?;
-            layout = self.layout();
         }
-        Ok(layout.displays(self.shots.scale().unwrap_or(1.0)))
+        Ok(self.known_displays())
+    }
+
+    /// The kept layout's displays, starting nothing: none before a session.
+    fn known_displays(&self) -> Vec<DisplayInfo> {
+        self.layout().displays(self.shots.scale().unwrap_or(1.0))
     }
 
     /// The running session for input or the clipboard, unless a screenshot
@@ -671,6 +735,21 @@ impl Portal {
     }
 
     fn inject(self: &Arc<Self>, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
+        // A session's devices let go of everything when it ends: with none
+        // running, letting go opens nothing and reports no stop.
+        let lets_go = matches!(
+            event,
+            InputEvent::Key {
+                action: Action::Up,
+                ..
+            } | InputEvent::Button {
+                action: Action::Up,
+                ..
+            }
+        );
+        if lets_go && !matches!(self.lock().phase, Phase::Active(_)) {
+            return Ok(());
+        }
         let active = self.ready_session()?;
         let monitor = self
             .layout()
@@ -755,6 +834,10 @@ impl Backend for PortalBackend {
         self.portal.displays()
     }
 
+    fn known_displays(&self) -> Result<Vec<DisplayInfo>, ScreenError> {
+        Ok(self.portal.known_displays())
+    }
+
     fn open_capture(
         &self,
         display: &str,
@@ -768,8 +851,19 @@ impl Backend for PortalBackend {
         {
             return Err(ScreenError::DisplayNotFound(display.into()));
         }
-        let grant = self.portal.lock().admit(self.portal.tokens.exists())?;
-        Ok(Box::new(PortalCapture::new(&self.portal, display, grant)))
+        let (grant, generation) = {
+            let mut state = self.portal.lock();
+            (
+                state.admit(self.portal.tokens.exists())?,
+                self.portal.generation(),
+            )
+        };
+        Ok(Box::new(PortalCapture::new(
+            &self.portal,
+            display,
+            grant,
+            generation,
+        )))
     }
 
     fn inject(&self, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
@@ -790,6 +884,10 @@ impl Backend for PortalBackend {
 
     fn shutdown(&self) {
         self.portal.shutdown();
+    }
+
+    fn release(&self) {
+        self.portal.release();
     }
 }
 

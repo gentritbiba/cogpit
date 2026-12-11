@@ -104,6 +104,9 @@ pub enum RequestEvent {
 
 pub const MAX_EVENTS: usize = 1000;
 pub const MAX_TEXT_CHARS: usize = 10_000;
+/// Text is typed in steps of at most this many characters, so a cancel
+/// lands between them.
+const TEXT_STEP: usize = 32;
 const MAX_SCROLL: i32 = 100;
 const MAX_CHORD: usize = 8;
 const MAX_CLICKS: u32 = 3;
@@ -171,8 +174,16 @@ fn expand_one(event: RequestEvent, steps: &mut Vec<Step>) -> Result<(), String> 
                 return Err(format!("text is longer than {MAX_TEXT_CHARS} characters"));
             }
             // Every line break reaches backends as `\n`, which they type as Enter.
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            inject(InputEvent::Text { text });
+            let text: Vec<char> = text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .chars()
+                .collect();
+            for step in text.chunks(TEXT_STEP) {
+                inject(InputEvent::Text {
+                    text: step.iter().collect(),
+                });
+            }
         }
         RequestEvent::Click {
             x,
@@ -387,6 +398,22 @@ mod tests {
                 text: "a\nb\nc\nd".into()
             }]
         );
+    }
+
+    #[test]
+    fn long_text_is_typed_in_steps_a_cancel_can_land_between() {
+        let text: String = "漢字かな".repeat(17);
+        let steps = parse(json!([{ "type": "text", "text": text }])).unwrap();
+        let typed: Vec<String> = injected(&steps)
+            .into_iter()
+            .map(|event| match event {
+                InputEvent::Text { text } => text,
+                other => panic!("not text: {other:?}"),
+            })
+            .collect();
+        let sizes: Vec<usize> = typed.iter().map(|step| step.chars().count()).collect();
+        assert_eq!(sizes, [32, 32, 4]);
+        assert_eq!(typed.concat(), text);
     }
 
     #[test]
