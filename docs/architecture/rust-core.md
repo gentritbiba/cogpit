@@ -242,6 +242,14 @@ to it after deciding access and the sharing mode, which core never sees.
   their runtime directory and `/tmp/.X11-unix`. Selection runs on first use and
   again while nothing is available. `fake` (two synthetic displays that record
   input) is chosen only by the boot config.
+- **X11** (`backend/x11/`, `x11rb` over the X socket): RandR 1.5 monitors,
+  frames through MIT-SHM `GetImage` (plain `GetImage` without it) woken by
+  DAMAGE, the pointer drawn in from XFixes, input through XTest, text the
+  active layout lacks typed by giving an unused keycode its keysym until the
+  backend closes, and the `CLIPBOARD` selection. A server that leaves a
+  request unanswered for 10 seconds counts as lost rather than blocking. `crates/core-screen/scripts/x11-container-test.sh`
+  runs its tests (`tests/x11.rs`, ignored by default) against Xvfb in a
+  container, once with and once without MIT-SHM and DAMAGE.
 - **Captures** (`src/pipeline/capture.rs`): one thread per display, shared by
   every stream and screenshot watching it, stopped once the last leaves.
   Viewers see only the latest frame; each encodes it at its own size

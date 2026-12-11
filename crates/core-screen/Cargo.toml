@@ -21,9 +21,10 @@ tracing.workspace = true
 # protocol crates only, nothing that links or dlopens a C library.
 [target.'cfg(target_os = "linux")'.dependencies]
 # -- shared: session discovery and any Linux backend (add features here, not a second line) --
-rustix = { version = "1", features = ["net"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net"] }
 
 # -- x11 --
+x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
 
 # -- wlr --
 

@@ -202,32 +202,41 @@ fn find_x11_display(sockets: &Path, cookies: &[String]) -> Option<String> {
         .map(|(number, _)| format!(":{number}"))
 }
 
-const FAMILY_LOCAL: u16 = 256;
-const FAMILY_WILD: u16 = 65535;
+pub const FAMILY_LOCAL: u16 = 256;
+pub const FAMILY_WILD: u16 = 65535;
 
-/// The display numbers an Xauthority file holds a cookie for that a local
-/// connection would use: records for this host (`FamilyLocal`) or any
-/// (`FamilyWild`). Each record is a big-endian `u16` family, then address,
-/// display number, auth name and auth data, each a big-endian `u16` length
-/// and its bytes.
-fn local_cookie_displays(path: &Path, hostname: Option<&str>) -> Vec<String> {
+/// One record of an Xauthority file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XauthEntry {
+    pub family: u16,
+    pub address: Vec<u8>,
+    /// The display number in ASCII; empty matches every display.
+    pub number: Vec<u8>,
+    pub name: Vec<u8>,
+    pub data: Vec<u8>,
+}
+
+/// The records of an Xauthority file, up to the first damaged one. Each is
+/// a big-endian `u16` family, then address, display number, auth name and
+/// auth data, each a big-endian `u16` length and its bytes.
+pub fn read_xauthority(path: &Path) -> Vec<XauthEntry> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
-    let field = |at: &mut usize| -> Option<&[u8]> {
+    let field = |at: &mut usize| -> Option<Vec<u8>> {
         let length = usize::from(u16::from_be_bytes(
             bytes.get(*at..*at + 2)?.try_into().ok()?,
         ));
-        let value = bytes.get(*at + 2..*at + 2 + length)?;
+        let value = bytes.get(*at + 2..*at + 2 + length)?.to_vec();
         *at += 2 + length;
         Some(value)
     };
-    let mut displays = Vec::new();
+    let mut entries = Vec::new();
     let mut at = 0;
     while let Some(family) = bytes.get(at..at + 2) {
         let family = u16::from_be_bytes([family[0], family[1]]);
         at += 2;
-        let (Some(address), Some(number), Some(_name), Some(_data)) = (
+        let (Some(address), Some(number), Some(name), Some(data)) = (
             field(&mut at),
             field(&mut at),
             field(&mut at),
@@ -235,13 +244,30 @@ fn local_cookie_displays(path: &Path, hostname: Option<&str>) -> Vec<String> {
         ) else {
             break;
         };
-        let local = family == FAMILY_WILD
-            || (family == FAMILY_LOCAL && hostname.is_some_and(|host| host.as_bytes() == address));
-        if local {
-            displays.push(String::from_utf8_lossy(number).into_owned());
-        }
+        entries.push(XauthEntry {
+            family,
+            address,
+            number,
+            name,
+            data,
+        });
     }
-    displays
+    entries
+}
+
+/// The display numbers an Xauthority file holds a cookie for that a local
+/// connection would use: records for this host (`FamilyLocal`) or any
+/// (`FamilyWild`).
+fn local_cookie_displays(path: &Path, hostname: Option<&str>) -> Vec<String> {
+    read_xauthority(path)
+        .into_iter()
+        .filter(|entry| {
+            entry.family == FAMILY_WILD
+                || (entry.family == FAMILY_LOCAL
+                    && hostname.is_some_and(|host| host.as_bytes() == entry.address))
+        })
+        .map(|entry| String::from_utf8_lossy(&entry.number).into_owned())
+        .collect()
 }
 
 /// `~/.Xauthority`, then what GNOME (Xwayland), SDDM and GDM leave in the
