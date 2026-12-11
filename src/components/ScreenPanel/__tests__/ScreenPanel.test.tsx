@@ -13,10 +13,12 @@ const refresh = vi.fn()
 const input = vi.fn()
 const send = vi.fn()
 const retry = vi.fn()
+const reconnect = vi.fn()
 const api = vi.hoisted(() => ({
   setScreenMode: vi.fn(),
   requestScreenPermission: vi.fn(),
   readRemoteClipboard: vi.fn(),
+  wakeScreenDisplay: vi.fn(),
 }))
 const copied = vi.hoisted(() => vi.fn(async (_text: string) => true))
 const socketDevices: Array<string | null> = []
@@ -48,6 +50,7 @@ vi.mock("@/hooks/useScreenSocket", () => ({
       send,
       input,
       retry,
+      reconnect,
       ...socket,
     }
   },
@@ -563,6 +566,42 @@ describe("ScreenPanel", () => {
         </DevicePaneProvider>,
       )
       expect(screen.getByText(reason)).toBeInTheDocument()
+    })
+
+    describe("on a display asleep to save power", () => {
+      const asleep = { code: "SCREEN_DISPLAY_ASLEEP" as const, message: "The display fake-1 is switched off to save power." }
+
+      it.each(["view", "control"] as const)("offers to wake it in %s mode, instead of an error strip", (mode) => {
+        ready({ mode })
+        socket = { ...socket, frame: null, error: asleep }
+        renderPanel()
+        expect(screen.getByText("The display is asleep")).toBeInTheDocument()
+        expect(screen.getByText(/switched off to save power/)).toBeInTheDocument()
+        expect(screen.getByRole("button", { name: "Wake display" })).toBeEnabled()
+        expect(screen.queryByRole("alert")).toBeNull()
+      })
+
+      it("wakes the display on show, then reconnects", async () => {
+        localStorage.setItem("screen-panel-display", JSON.stringify("fake-1"))
+        socket = { ...socket, error: asleep }
+        api.wakeScreenDisplay.mockResolvedValue({ ok: true, value: undefined })
+        renderPanel()
+        fireEvent.click(screen.getByRole("button", { name: "Wake display" }))
+        await waitFor(() => expect(reconnect).toHaveBeenCalledTimes(1))
+        expect(api.wakeScreenDisplay).toHaveBeenCalledWith("local", "fake-1")
+        expect(retry).not.toHaveBeenCalled()
+      })
+
+      it("says why the display did not wake, and stays", async () => {
+        socket = { ...socket, error: asleep }
+        api.wakeScreenDisplay.mockResolvedValue({ ok: false, status: 501, code: "SCREEN_UNSUPPORTED", error: "This desktop cannot turn displays on" })
+        renderPanel()
+        fireEvent.click(screen.getByRole("button", { name: "Wake display" }))
+        expect(await screen.findByRole("alert")).toHaveTextContent("This desktop cannot turn displays on")
+        expect(api.wakeScreenDisplay).toHaveBeenCalledWith("local", "fake-0")
+        expect(reconnect).not.toHaveBeenCalled()
+        expect(screen.getByRole("button", { name: "Wake display" })).toBeEnabled()
+      })
     })
 
     it("shows a socket error above the screen until dismissed", () => {

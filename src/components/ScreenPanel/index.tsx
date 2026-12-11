@@ -8,7 +8,7 @@ import { useScreenSocket } from "@/hooks/useScreenSocket"
 import { useScreenStatus } from "@/hooks/useScreenStatus"
 import { isRemoteClient } from "@/lib/auth"
 import { LOCAL_DEVICE_ID } from "@/lib/device"
-import { readRemoteClipboard, requestScreenPermission, setScreenMode } from "@/lib/screenApi"
+import { readRemoteClipboard, requestScreenPermission, setScreenMode, wakeScreenDisplay } from "@/lib/screenApi"
 import { shownDeviceTheme, subscribeDeviceThemes } from "@/lib/deviceThemes"
 import { themeMode } from "@/lib/themes"
 import { copyToClipboard } from "@/lib/utils"
@@ -20,6 +20,7 @@ import { ScreenShareBanner } from "@/components/ScreenShareBanner"
 import type { ScreenAgentActivity, ScreenDisplay, ScreenMode, ScreenPermissionKind } from "../../../shared/screen/types"
 import {
   permissionMissing,
+  ScreenAsleep,
   ScreenConnectionLost,
   ScreenForbidden,
   ScreenLoading,
@@ -138,7 +139,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const waiting = active && status !== null && (!status.available || (mode !== "off" && (captureMissing || inputMissing)))
   if (waiting !== rechecking) setRechecking(waiting)
 
-  const { send, input, hello, retry: reconnect } = socket
+  const { send, input, hello, retry: reconnect, reconnect: freshSocket } = socket
   const connected = socket.status === "connected"
   // Input is aimed at the picture, so it waits for one from this connection of the display chosen.
   const aimed = connected && socket.frame !== null && socket.frame.connection === socket.connection
@@ -203,14 +204,22 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     reconnect()
     refresh()
   }, [reconnect, refresh])
+  // The stream of a display that was asleep may have ended, so the picture comes back on a new one.
+  const wake = useCallback(async () => {
+    const result = await wakeScreenDisplay(deviceId, displayId)
+    if (!result.ok) return result.error
+    freshSocket()
+    return null
+  }, [deviceId, displayId, freshSocket])
 
   const activity = useMemo(() => freshActivity(host?.agentActivity ?? null), [host?.agentActivity])
   const caption = useMemo(() => agentCaption(activity), [activity])
   const shownDisplay = socket.frame?.header.display
   const ping = useMemo(() => (aimed ? agentPing(activity, shownDisplay) : null), [aimed, activity, shownDisplay])
   const failure = socket.error?.message ?? null
-  const problem = failure !== null && failure !== dismissed ? failure : null
   const lost = streaming && socket.status === "disconnected" && socket.failures >= GIVE_UP_AFTER
+  const asleep = !lost && socket.error?.code === "SCREEN_DISPLAY_ASLEEP" ? socket.error.message : null
+  const problem = failure !== null && failure !== dismissed && asleep === null ? failure : null
   const reconnecting = streaming && !lost && socket.frame !== null && socket.status !== "connected"
 
   function body() {
@@ -259,6 +268,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
           </div>
         )}
         <AgentCaption caption={caption} />
+        {asleep !== null && <div className="absolute inset-0 flex bg-background"><ScreenAsleep message={asleep} onWake={wake} /></div>}
         {/* Over the screen rather than instead of it: the viewport keeps the last picture it owns. */}
         {lost && <div className="absolute inset-0 flex bg-background"><ScreenConnectionLost message={failure} onRetry={retry} /></div>}
       </ScreenViewport>

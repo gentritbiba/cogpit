@@ -133,6 +133,25 @@ describe("useScreenSocket", () => {
     vi.useRealTimers()
   })
 
+  it("opens a fresh socket on reconnect, even while connected, and forgets the asleep error", () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => {
+      MockWebSocket.latest().open()
+      emit({ type: "hello", status: STATUS })
+      emit({ type: "error", code: "SCREEN_DISPLAY_ASLEEP", message: "The display fake-0 is switched off to save power" })
+    })
+    const first = MockWebSocket.latest()
+    expect(result.current.error?.code).toBe("SCREEN_DISPLAY_ASLEEP")
+
+    act(() => result.current.retry())
+    expect(MockWebSocket.instances).toHaveLength(1)
+    act(() => result.current.reconnect())
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(first.readyState).toBe(MockWebSocket.CLOSED)
+    expect(result.current.error).toBeNull()
+    expect(result.current.hello).toBeNull()
+  })
+
   it("takes a frame after an error as recovery", async () => {
     const { result } = renderHook(() => useScreenSocket("local"))
     act(() => {

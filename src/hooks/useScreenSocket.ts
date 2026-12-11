@@ -50,6 +50,8 @@ export interface UseScreenSocket {
   send: (message: ScreenClientMessage) => void
   input: (events: ScreenInputEvent[]) => void
   retry: () => void
+  /** Open a fresh socket, even while this one is connected. */
+  reconnect: () => void
 }
 
 const NO_DISPLAYS: ScreenDisplay[] = []
@@ -75,7 +77,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const [error, setError] = useState<ScreenSocketError | null>(null)
   const socketRef = useRef<ReconnectingSocket | null>(null)
   const stoppedRef = useRef(false)
-  /** Bumped by `retry` after a stop, which opens a fresh socket. */
+  /** Bumped by `reconnect`, and by `retry` after a stop, which opens a fresh socket. */
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
@@ -180,10 +182,11 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const input = useCallback((events: ScreenInputEvent[]) => {
     if (events.length > 0) socketRef.current?.send(JSON.stringify({ type: "input", events } satisfies ScreenClientMessage))
   }, [])
+  const reconnect = useCallback(() => setAttempt((value) => value + 1), [])
   const retry = useCallback(() => {
-    if (stoppedRef.current) setAttempt((value) => value + 1)
+    if (stoppedRef.current) reconnect()
     else socketRef.current?.retry()
-  }, [])
+  }, [reconnect])
 
-  return { status, connection, failures, hello, displays, hostState, frame, error, send, input, retry }
+  return { status, connection, failures, hello, displays, hostState, frame, error, send, input, retry, reconnect }
 }

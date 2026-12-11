@@ -97,6 +97,7 @@ describe("share allowlist — denied surfaces", () => {
     ["GET", "/__screen"],
     ["GET", "/api/screen/status"],
     ["POST", "/api/screen/input"],
+    ["POST", "/api/screen/wake"],
     ["GET", "/api/auth/session"],
     ["POST", "/api/auth/verify"],
     ["GET", "/api/usage"],
