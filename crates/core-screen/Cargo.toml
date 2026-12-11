@@ -39,6 +39,18 @@ wayland-protocols-wlr = { version = "0.3", default-features = false, features = 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # -- macos --
+# ScreenCaptureKit is opened with dlopen at runtime and driven through the
+# Objective-C runtime, so the core links nothing that macOS 12.0-12.2 lacks.
+block2 = "0.6"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFArray"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "objc2", "CGColorSpace", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGSession", "CGWindow"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMBase", "CMSampleBuffer", "CMTime"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "objc2", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSObject", "NSString", "NSValue"] }
 
 [target.'cfg(windows)'.dependencies]
 # -- windows: windows-sys 0.61, the generation core-pty uses --
