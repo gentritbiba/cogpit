@@ -221,6 +221,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tracing",
+ "windows-sys",
  "x11rb",
 ]
 
