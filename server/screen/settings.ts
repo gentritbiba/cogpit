@@ -17,6 +17,8 @@ export function isScreenMode(value: unknown): value is ScreenMode {
  * rather than `AppConfig`, whose loader and save route rebuild it from field lists.
  */
 let mode: ScreenMode | null = null
+/** What the file is known to hold. A failed write leaves it as it was, or unreadable, which reads as off. */
+let onDisk: ScreenMode = "off"
 /** Counts the times sharing was turned on, so a report from an earlier sharing session can be told apart. */
 let generation = 0
 let writes: Promise<unknown> = Promise.resolve()
@@ -33,6 +35,7 @@ export function screenMode(): ScreenMode {
     } catch {
       mode = "off"
     }
+    onDisk = mode
   }
   return mode
 }
@@ -43,12 +46,10 @@ export function sharingGeneration(): number {
   return generation
 }
 
-/** The request whose "off" failed to save every way it was tried, until a later save lands. */
-let unsavedOff: number | null = null
-/** A step down (or off) in effect that could not be saved, until a later save lands. */
-let unsavedLowering: ScreenMode | null = null
 /** Counts change requests, so a slow write cannot apply over a later change. */
 let requests = 0
+/** Requests whose write has not finished. */
+let pending = 0
 
 /**
  * Save a mode in effect so that a restart cannot bring back more than a
@@ -57,27 +58,26 @@ let requests = 0
  * which reads as off. Each fallback grants no more than the one before.
  */
 async function persistAccepted(path: string, accepted: ScreenMode): Promise<void> {
-  try {
-    await writeOwnerOnlyJson(path, { mode: accepted })
-    return
-  } catch (error) {
-    const fallbacks = [
-      () => writeFile(path, JSON.stringify({ mode: accepted }), { mode: 0o600 }),
-      ...(accepted === "off" ? [] : [() => writeFile(path, JSON.stringify({ mode: "off" }), { mode: 0o600 })]),
-      () => unlink(path).catch((unlinkError: NodeJS.ErrnoException) => {
-        if (unlinkError.code !== "ENOENT") throw unlinkError
-      }),
-    ]
-    for (const fallback of fallbacks) {
-      try {
-        await fallback()
-        return
-      } catch {
-        // Try the next, more cautious, way.
-      }
+  const attempts: [ScreenMode, () => Promise<unknown>][] = [
+    [accepted, () => writeOwnerOnlyJson(path, { mode: accepted })],
+    [accepted, () => writeFile(path, JSON.stringify({ mode: accepted }), { mode: 0o600 })],
+    ...(accepted === "off" ? [] : [["off", () => writeFile(path, JSON.stringify({ mode: "off" }), { mode: 0o600 })] as [ScreenMode, () => Promise<unknown>]]),
+    ["off", () => unlink(path).catch((unlinkError: NodeJS.ErrnoException) => {
+      if (unlinkError.code !== "ENOENT") throw unlinkError
+    })],
+  ]
+  let first: unknown
+  for (const [written, attempt] of attempts) {
+    try {
+      await attempt()
+      onDisk = written
+      return
+    } catch (error) {
+      first ??= error
     }
-    throw error
   }
+  console.error(`[screen] Could not save that screen sharing is ${accepted} (${path}); a restart may bring back the earlier setting:`, first)
+  throw first
 }
 
 /**
@@ -87,23 +87,13 @@ async function persistAccepted(path: string, accepted: ScreenMode): Promise<void
  */
 export function changeScreenMode(next: ScreenMode): Promise<void> {
   const request = ++requests
+  pending++
   const current = screenMode()
   const lowers = MODES.indexOf(next) < MODES.indexOf(current)
   if (lowers) mode = next
   const path = settingsPath()
   const write = writes.then(async () => {
-    if (lowers || next === "off") {
-      try {
-        await persistAccepted(path, next)
-      } catch (error) {
-        if (next === "off") unsavedOff = request
-        unsavedLowering = next
-        console.error(`[screen] Could not save that screen sharing is ${next} (${path}); a restart may bring back the earlier setting:`, error)
-        throw error
-      }
-      saved()
-      return
-    }
+    if (lowers || next === "off") return persistAccepted(path, next)
     // A raise someone has since changed their mind about is not saved either.
     if (request !== requests) return
     try {
@@ -113,41 +103,36 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
       await persistAccepted(path, screenMode()).catch(() => undefined)
       throw error
     }
-    saved()
+    onDisk = next
     if (request !== requests) return
     if (screenMode() === "off") generation++
     mode = next
-  })
+  }).finally(() => pending--)
   writes = write.catch(() => undefined)
   return write
 }
 
-function saved(): void {
-  unsavedOff = null
-  unsavedLowering = null
-}
-
-/** The mode in effect when saving it failed and no save has landed since; null when the file matches. */
+/**
+ * The mode in effect when the file may hold more than it (saving it failed),
+ * so a restart could bring back more than a person allows; null otherwise.
+ */
 export function unsavedScreenSetting(): ScreenMode | null {
-  return unsavedLowering
+  const live = screenMode()
+  return MODES.indexOf(onDisk) > MODES.indexOf(live) ? live : null
 }
 
 /**
- * Sharing is off but saving that failed: save it again, so a restart does not
- * bring it back. Not a change of its own, and skipped once anything newer was asked.
+ * Sharing is off but the file may still hold more: save it again, so a
+ * restart does not bring it back. Not a change of its own, and skipped while
+ * any change is still being saved, or once anything newer was asked.
  */
 export function retryUnsavedRevocation(): Promise<void> | null {
-  if (screenMode() !== "off" || unsavedOff === null || unsavedOff !== requests) return null
+  if (screenMode() !== "off" || onDisk === "off" || pending > 0) return null
   const path = settingsPath()
+  const asked = requests
   const retry = writes.then(async () => {
-    if (unsavedOff !== requests) return
-    try {
-      await persistAccepted(path, "off")
-    } catch (error) {
-      console.error(`[screen] Still could not save that screen sharing is off (${path}):`, error)
-      throw error
-    }
-    saved()
+    if (asked !== requests) return
+    await persistAccepted(path, "off")
   })
   writes = retry.catch(() => undefined)
   return retry
@@ -155,7 +140,7 @@ export function retryUnsavedRevocation(): Promise<void> | null {
 
 export function __resetScreenSettingsForTest(): void {
   mode = null
+  onDisk = "off"
   writes = Promise.resolve()
-  unsavedOff = null
-  unsavedLowering = null
+  pending = 0
 }

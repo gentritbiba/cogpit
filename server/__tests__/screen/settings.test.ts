@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const write = vi.hoisted(() => ({ fail: false, gate: null as Promise<void> | null, calls: 0, failCall: 0 }))
+const write = vi.hoisted(() => ({ fail: false, gate: null as Promise<void> | null, calls: 0, failCall: 0, failFrom: 0 }))
 vi.mock("../../atomicJsonFile", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../atomicJsonFile")>()
   return {
@@ -12,22 +12,24 @@ vi.mock("../../atomicJsonFile", async (importOriginal) => {
     writeOwnerOnlyJson: async (...args: Parameters<typeof actual.writeOwnerOnlyJson>) => {
       const call = ++write.calls
       if (write.gate) await write.gate
-      if (write.fail || call === write.failCall) throw new Error("disk full")
+      if (write.fail || call === write.failCall || (write.failFrom > 0 && call >= write.failFrom)) throw new Error("disk full")
       return actual.writeOwnerOnlyJson(...args)
     },
   }
 })
-const fsWrites = vi.hoisted(() => ({ fail: false, failWrite: false }))
+// `inPlace` fails only the fallbacks, which name the settings file itself; the atomic write goes through a temporary file.
+const fsWrites = vi.hoisted(() => ({ fail: false, failWrite: false, inPlace: false }))
+const inPlace = (target: unknown) => fsWrites.inPlace && String(target).endsWith("screen.json")
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>()
   return {
     ...actual,
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
-      if (fsWrites.fail || fsWrites.failWrite) throw new Error("read-only")
+      if (fsWrites.fail || fsWrites.failWrite || inPlace(args[0])) throw new Error("read-only")
       return actual.writeFile(...args)
     },
     unlink: async (...args: Parameters<typeof actual.unlink>) => {
-      if (fsWrites.fail) throw Object.assign(new Error("read-only"), { code: "EROFS" })
+      if (fsWrites.fail || inPlace(args[0])) throw Object.assign(new Error("read-only"), { code: "EROFS" })
       return actual.unlink(...args)
     },
   }
@@ -50,8 +52,10 @@ beforeEach(async () => {
   write.gate = null
   write.calls = 0
   write.failCall = 0
+  write.failFrom = 0
   fsWrites.fail = false
   fsWrites.failWrite = false
+  fsWrites.inPlace = false
   logged.mockClear()
 })
 afterEach(() => rm(dir, { recursive: true, force: true }))
@@ -194,6 +198,63 @@ describe("screen sharing settings", () => {
     await first
     await expect(second).rejects.toThrow("disk full")
     expect(screenMode()).toBe("off")
+    expect(reload()).toBe("off")
+  })
+
+  it("drops the warning once restoring after a failed raise saves off", async () => {
+    await writeFile(file(), JSON.stringify({ mode: "control" }))
+    expect(reload()).toBe("control")
+    write.fail = true
+    fsWrites.fail = true
+    await expect(changeScreenMode("off")).rejects.toThrow()
+    expect(unsavedScreenSetting()).toBe("off")
+    fsWrites.fail = false
+    // The raise's atomic write fails; putting back "off" in place works.
+    await expect(changeScreenMode("view")).rejects.toThrow("disk full")
+    expect(unsavedScreenSetting()).toBeNull()
+    expect(reload()).toBe("off")
+  })
+
+  it("warns and logs when a superseded raise was saved and putting back the mode in effect fails", async () => {
+    let release!: () => void
+    write.gate = new Promise<void>((resolve) => { release = resolve })
+    const first = changeScreenMode("control")
+    await vi.waitFor(() => expect(write.calls).toBe(1))
+    const second = changeScreenMode("view")
+    write.failFrom = 2
+    fsWrites.inPlace = true
+    release()
+    await first
+    await expect(second).rejects.toThrow("disk full")
+    expect(screenMode()).toBe("off")
+    expect(unsavedScreenSetting()).toBe("off")
+    expect(logged).toHaveBeenCalledTimes(1)
+    expect(reload()).toBe("control")
+  })
+
+  it("keeps the warning while a raise that landed is waiting on a newer Stop's save", async () => {
+    await writeFile(file(), JSON.stringify({ mode: "control" }))
+    expect(reload()).toBe("control")
+    write.fail = true
+    fsWrites.fail = true
+    await expect(changeScreenMode("off")).rejects.toThrow()
+    write.fail = false
+    fsWrites.fail = false
+    let releaseRaise!: () => void
+    write.gate = new Promise<void>((resolve) => { releaseRaise = resolve })
+    const raising = changeScreenMode("control")
+    await vi.waitFor(() => expect(write.calls).toBe(2))
+    const stopping = changeScreenMode("off")
+    let releaseStop!: () => void
+    write.gate = new Promise<void>((resolve) => { releaseStop = resolve })
+    releaseRaise()
+    await raising
+    // The file says control, sharing is off, and the Stop is not saved yet.
+    expect(screenMode()).toBe("off")
+    expect(unsavedScreenSetting()).toBe("off")
+    releaseStop()
+    await stopping
+    expect(unsavedScreenSetting()).toBeNull()
     expect(reload()).toBe("off")
   })
 
