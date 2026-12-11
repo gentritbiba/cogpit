@@ -138,6 +138,8 @@ fn a_release_answers_while_every_blocking_thread_is_busy() {
         .unwrap();
     runtime.block_on(async {
         let (state, _data) = state("fake");
+        assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+        let fake = state.fake().unwrap();
         let (started, busy) = tokio::sync::oneshot::channel();
         let hold = tokio::task::spawn_blocking(move || {
             let _ = started.send(());
@@ -148,6 +150,9 @@ fn a_release_answers_while_every_blocking_thread_is_busy() {
         let release = post(&state, "/release", json!({ "scope": "all" })).await;
         assert_eq!(release.status, 204);
         assert!(asked.elapsed() < Duration::from_millis(1200));
+        // The release worker closed it without a blocking-pool thread.
+        assert_eq!(fake.releases(), 1);
+        assert!(!hold.is_finished());
         hold.await.unwrap();
     });
 }

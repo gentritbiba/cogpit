@@ -303,24 +303,30 @@ to it after deciding access and the sharing mode, which core never sees.
   (`ScreenError::Stopped`), every capture ends at once and none reopens for
   the viewers it had: their screenshots answer and their streams close with
   `SCREEN_STOPPED` (409), and the TS server turns sharing off.
-- **Releasing**: the TS server posts `/release` on every turn to off
-  (`scope: "all"`) and from control to view (`"input"`), in order, and
-  holds every later screen request until it is answered. At once, `input`
-  stops running input between steps (a pause too) and drops what is
-  queued, over HTTP and on every stream; an HTTP request it cut short
-  answers 503 saying part of it may have run. `all` also ends every stream
-  and capture. What is left runs on its own thread: once the requests'
-  work admitted before the release that may open something on the desktop
-  (resolving a display, a capture, the clipboard, a live status) is done,
-  every key and button any source holds goes up (including what HTTP input
-  left down between requests), and with `all` the backend's `release` hook
-  runs. The portal's ends the sessions and screenshot demand that came
-  before it and waits for their close, drops its kept layout and forgets a
-  reported stop, so the next request restores from the token. The answer waits for that at most
-  0.9 s; work admitted after the release that needs the backend waits until
-  it is done, so a new session never races the old one's close, and work
-  admitted before that gets there after is refused with 503. It never
-  probes for a backend.
+- **Releasing**: the TS server posts `/release` on every turn to off (`scope:
+  "all"`) and from control to view (`"input"`), in order, and holds every
+  later screen request until it is answered. At once, `input` stops running
+  input between steps (a pause too) and drops what is queued, over HTTP and on
+  every stream; an HTTP request it cut short answers 503 saying part of it may
+  have run. `all` also ends every stream and capture. What is left runs on the
+  release worker, a thread started with the core, one release at a time; a
+  release it cannot finish (a panic) leaves nothing able to open on the
+  desktop (503) until a later `all` finishes. Once the requests' work admitted
+  before the release that may open something on the desktop (resolving a
+  display, a capture, the clipboard, a live status) is done, every key and
+  button any source holds goes up (including what HTTP input left down between
+  requests), and with `all` the backend's `release` hook runs. The portal's
+  ends the sessions and screenshot demand that came before it and waits for
+  their close, drops its kept layout and forgets a reported stop, so the next
+  request restores from the token. A session taken out of use is kept until
+  the portal confirms its close, by answering it or by having no such session
+  (on a broken connection, closing the connection ends it, and only then loses
+  the backend): none starts beside it (a request waits for a close under way,
+  then gets 503, the previous session is still closing), and a refused start
+  closes it again. The answer waits for the worker at most 0.9 s; work
+  admitted after the release that needs the backend waits until it is done, so
+  a new session never races the old one's close, and work admitted before that
+  gets there after is refused with 503. It never probes for a backend.
 - **Status** starts nothing: it lists `Backend::known_displays` (the
   portal's kept layout, empty without a session) unless asked for
   `/status?live=1`, which lists the displays as requests find them and may

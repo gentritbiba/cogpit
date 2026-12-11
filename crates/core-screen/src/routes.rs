@@ -231,29 +231,6 @@ async fn input(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Runs a release's teardown on its own thread, so a slow platform close
-/// never holds the answer past RELEASE_WAIT, nor the core's exit; on the
-/// blocking pool when the OS refuses a thread.
-fn tear_down(job: impl FnOnce() + Send + 'static) {
-    let job = Arc::new(std::sync::Mutex::new(Some(job)));
-    let mine = job.clone();
-    let spawned = std::thread::Builder::new()
-        .name("screen-release".into())
-        .spawn(move || take(&mine).map(|job| job()));
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "no thread for a release; it waits for the blocking pool");
-        if let Some(job) = take(&job) {
-            tokio::task::spawn_blocking(job);
-        }
-    }
-}
-
-fn take<T>(slot: &std::sync::Mutex<Option<T>>) -> Option<T> {
-    slot.lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
-}
-
 #[derive(Deserialize)]
 struct ReleaseRequest {
     scope: Release,
@@ -268,13 +245,8 @@ async fn release(
     let ReleaseRequest { scope } = json_body(body)?;
     // Inline: short critical sections only, so a busy blocking pool never
     // delays the cancels or the answer.
-    let teardown = state.release(scope);
-    let (done, finished) = tokio::sync::oneshot::channel();
-    tear_down(move || {
-        teardown.run();
-        let _ = done.send(());
-    });
-    let _ = tokio::time::timeout(RELEASE_WAIT, finished).await;
+    let torn_down = state.release(scope);
+    let _ = tokio::time::timeout(RELEASE_WAIT, torn_down).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

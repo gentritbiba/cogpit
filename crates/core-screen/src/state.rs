@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::backend::fake::FakeBackend;
 use crate::backend::{self, Backend, BackendContext, Selected};
@@ -32,6 +32,7 @@ const HTTP: Source = Source(0);
 const NOT_RUN: &str =
     "Screen sharing was turned off or to view only before the input ran; none of it was typed";
 const ENDED: &str = "Screen sharing was turned off";
+const UNFINISHED: &str = "Cogpit could not finish ending the last screen sharing session; turn screen sharing off and on again";
 const CUT_SHORT: &str = "Screen sharing was turned off or to view only before all of the input ran; some of it may already have been typed";
 
 #[derive(Debug, Clone, Default)]
@@ -94,8 +95,8 @@ struct Inner {
     /// Work that may open something on the desktop for a request, and the
     /// releases still ending what came before it.
     gate: Gate,
-    /// Taken by a release's teardown: one at a time.
-    teardown: Mutex<()>,
+    /// The release worker's queue: one teardown at a time, in order.
+    teardowns: std::sync::mpsc::Sender<(Teardown, oneshot::Sender<()>)>,
 }
 
 /// The generation a request was admitted under, for work that may open
@@ -128,6 +129,9 @@ struct GateState {
     working: usize,
     /// Releases that answered and are still ending what came before them.
     tearing_down: usize,
+    /// A release failed to end what came before it: nothing opens until a
+    /// release of everything finishes.
+    unfinished: bool,
 }
 
 impl Gate {
@@ -156,22 +160,21 @@ impl Drop for Working<'_> {
     }
 }
 
-/// What a release still ends after it answered: [`Teardown::run`] waits for
-/// the requests' work admitted before it, lets go of held input, waits for
-/// a capture opening, then calls the backend's `release` hook. Work
-/// admitted after the release waits for it, so nothing new races the old
-/// session's close.
-#[must_use = "a release is torn down by running it"]
-pub(crate) struct Teardown {
+/// What a release still ends after it answered, on the release worker:
+/// [`Teardown::run`] waits for the requests' work admitted before it, lets
+/// go of held input, waits for a capture opening, then calls the backend's
+/// `release` hook. Work admitted after the release waits for it, so nothing
+/// new races the old session's close.
+struct Teardown {
     state: ScreenState,
     scope: Release,
+    finished: bool,
 }
 
 impl Teardown {
     /// Blocks for as long as the platform takes to close.
-    pub(crate) fn run(self) {
+    fn run(mut self) {
         let inner = &self.state.inner;
-        let _one = lock(&inner.teardown);
         {
             let mut gate = inner.gate.lock();
             while gate.working > 0 {
@@ -188,12 +191,21 @@ impl Teardown {
                 backend.release();
             }
         }
+        self.finished = true;
     }
 }
 
 impl Drop for Teardown {
     fn drop(&mut self) {
-        self.state.inner.gate.change(|gate| gate.tearing_down -= 1);
+        let (finished, all) = (self.finished, self.scope == Release::All);
+        self.state.inner.gate.change(|gate| {
+            gate.tearing_down -= 1;
+            if !finished {
+                gate.unfinished = true;
+            } else if all {
+                gate.unfinished = false;
+            }
+        });
     }
 }
 
@@ -246,6 +258,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ScreenState {
     /// Nothing probes the desktop until the first request needs it.
     pub fn new(config: ScreenConfig) -> Self {
+        let (teardowns, queued) = std::sync::mpsc::channel::<(Teardown, oneshot::Sender<()>)>();
+        // Started with the core: a release never depends on getting a
+        // thread, or a blocking-pool thread, when it is asked for.
+        std::thread::Builder::new()
+            .name("screen-release".into())
+            .spawn(move || {
+                for (teardown, done) in queued {
+                    let run = std::panic::AssertUnwindSafe(|| teardown.run());
+                    if std::panic::catch_unwind(run).is_err() {
+                        tracing::error!("a screen release failed to end what came before it");
+                    }
+                    let _ = done.send(());
+                }
+            })
+            .expect("the core starts the screen release worker");
         Self {
             inner: Arc::new(Inner {
                 config,
@@ -258,7 +285,7 @@ impl ScreenState {
                 released: watch::Sender::new(0),
                 ended: watch::Sender::new(0),
                 gate: Gate::default(),
-                teardown: Mutex::new(()),
+                teardowns,
             }),
         }
     }
@@ -286,9 +313,10 @@ impl ScreenState {
     /// `POST /release`: sharing dropped to view (`Input`) or off (`All`).
     /// At once, input under way stops at its next step and queued input
     /// is dropped, and with `All` every stream and capture ends. Letting go
-    /// of held input and the backend's hook are left to the [`Teardown`].
-    /// Never probes: with no backend selected there is nothing to end.
-    pub(crate) fn release(&self, scope: Release) -> Teardown {
+    /// of held input and the backend's hook are queued for the release
+    /// worker; the answer resolves when they are done. Never probes: with
+    /// no backend selected there is nothing to end.
+    pub(crate) fn release(&self, scope: Release) -> oneshot::Receiver<()> {
         // Under the gate, so work is either admitted before (and waited
         // for) or checks after and is refused.
         self.inner.gate.change(|gate| {
@@ -301,10 +329,16 @@ impl ScreenState {
         if scope == Release::All {
             self.inner.captures.end_all(self.admit_sharing());
         }
-        Teardown {
+        let teardown = Teardown {
             state: self.clone(),
             scope,
+            finished: false,
+        };
+        let (done, finished) = oneshot::channel();
+        if self.inner.teardowns.send((teardown, done)).is_err() {
+            tracing::error!("the screen release worker is gone");
         }
+        finished
     }
 
     /// Runs `open`, a request's work that may open something on the
@@ -324,8 +358,9 @@ impl ScreenState {
     }
 
     /// Counts in work admitted under `ticket` until the guard drops: refused
-    /// (with why) once sharing dropped after it, and after a release it
-    /// first waits for the release to end what came before. Blocks.
+    /// (with why) once sharing dropped after it or while a release could
+    /// not finish, and after a release it first waits for the release to
+    /// end what came before. Blocks.
     pub(crate) fn enter(&self, ticket: Ticket) -> Result<Working<'_>, &'static str> {
         let gate = &self.inner.gate;
         let mut state = gate.lock();
@@ -334,6 +369,9 @@ impl ScreenState {
                 return Err(reason);
             }
             if state.tearing_down == 0 {
+                if state.unfinished {
+                    return Err(UNFINISHED);
+                }
                 state.working += 1;
                 return Ok(Working(gate));
             }
@@ -529,11 +567,16 @@ impl ScreenState {
         } else {
             (Vec::new(), status.reason)
         };
+        let unfinished = self.inner.gate.lock().unfinished;
         StatusBody {
             platform: std::env::consts::OS,
             backend: Some(backend.name()),
-            available: status.available,
-            reason,
+            available: status.available && !unfinished,
+            reason: if unfinished {
+                Some(UNFINISHED.into())
+            } else {
+                reason
+            },
             displays,
             permissions: Permissions {
                 capture: status.capture,
@@ -648,8 +691,9 @@ impl ScreenState {
     /// down on, when it closes. Blocks.
     pub(crate) fn let_go(&self, backend: &dyn Backend, source: Source) {
         let mut holds = lock(&self.inner.input);
-        if let Some(held) = holds.remove(&source) {
+        if let Some(held) = holds.get_mut(&source) {
             Self::up(backend, held);
+            holds.remove(&source);
         }
     }
 
@@ -685,8 +729,8 @@ impl ScreenState {
         let spawned = std::thread::Builder::new()
             .name("screen-let-go".into())
             .spawn(move || {
-                for held in holds.into_values() {
-                    Self::up(backend.as_ref(), held);
+                for mut held in holds.into_values() {
+                    Self::up(backend.as_ref(), &mut held);
                 }
                 let _ = done.send(());
             });
@@ -700,16 +744,20 @@ impl ScreenState {
     }
 
     fn up_all(backend: &dyn Backend, mut holds: MutexGuard<'_, BTreeMap<Source, Held>>) {
-        for held in std::mem::take(&mut *holds).into_values() {
+        for held in holds.values_mut() {
             Self::up(backend, held);
         }
+        holds.clear();
     }
 
-    fn up(backend: &dyn Backend, mut held: Held) {
-        for (display, event) in held.release() {
-            if let Err(error) = backend.inject(&display, &event) {
+    /// Each key or button stays held until its up event was sent, so a
+    /// let-go cut off midway leaves the rest for the next.
+    fn up(backend: &dyn Backend, held: &mut Held) {
+        while let Some((display, up)) = held.next_up() {
+            if let Err(error) = backend.inject(&display, &up) {
                 tracing::debug!(%error, "could not release a held key or button");
             }
+            held.record(&display, &up);
         }
     }
 }
@@ -732,6 +780,8 @@ mod tests {
         releases: AtomicUsize,
         /// When set, `release` waits for it, as a slow platform close.
         slow_release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        /// When set, the next `release` panics.
+        broken_release: AtomicBool,
     }
 
     fn with<B: Backend + 'static>(config: ScreenConfig, backend: &Arc<B>) -> ScreenState {
@@ -805,6 +855,10 @@ mod tests {
             if let Some(closed) = lock(&self.slow_release).take() {
                 closed.recv().unwrap();
             }
+            assert!(
+                !self.broken_release.swap(false, Ordering::SeqCst),
+                "the close broke"
+            );
             self.releases.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -847,6 +901,8 @@ mod tests {
         first: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
         /// Set: the event let through fails, as one cut off by a close.
         fail: AtomicBool,
+        /// Set: the next event panics before it is sent.
+        broken: AtomicBool,
     }
 
     impl Backend for Typist {
@@ -875,6 +931,10 @@ mod tests {
             _display: &str,
             event: &crate::input::InputEvent,
         ) -> Result<(), ScreenError> {
+            assert!(
+                !self.broken.swap(false, Ordering::SeqCst),
+                "the event broke"
+            );
             lock(&self.typed).push(match event {
                 crate::input::InputEvent::Text { text } => text.clone(),
                 other => format!("{other:?}"),
@@ -910,7 +970,7 @@ mod tests {
         // The release waits for the event under way before letting go.
         let release = {
             let state = state.clone();
-            std::thread::spawn(move || state.release(Release::Input).run())
+            std::thread::spawn(move || state.release(Release::Input).blocking_recv().unwrap())
         };
         while state.admit_input() == admitted {
             std::thread::yield_now();
@@ -967,7 +1027,7 @@ mod tests {
                 admitted,
             )
             .unwrap();
-        state.release(Release::Input).run();
+        state.release(Release::Input).blocking_recv().unwrap();
         assert_eq!(
             *lock(&typist.typed),
             [named(&down), "typed".into(), named(&up)]
@@ -976,7 +1036,7 @@ mod tests {
         // Released before it reached the backend: it says none of it ran.
         lock(&typist.typed).clear();
         let admitted = state.admit_input();
-        state.release(Release::Input).run();
+        state.release(Release::Input).blocking_recv().unwrap();
         assert!(matches!(
             state.run_request(typist.as_ref(), "d", std::slice::from_ref(&down), admitted),
             Err(ScreenError::Unavailable(reason)) if reason == NOT_RUN
@@ -987,6 +1047,35 @@ mod tests {
         typist.fail.store(true, Ordering::SeqCst);
         let (answer, _) = released_during(&state, &typist, &[text, up]);
         assert!(matches!(answer, Err(ScreenError::Unavailable(ref reason)) if reason == CUT_SHORT));
+    }
+
+    #[test]
+    fn a_let_go_cut_off_midway_leaves_the_rest_for_the_next_release() {
+        use crate::input::{Action, InputEvent};
+        use crate::keys::Key;
+        // No `release` hook of its own, like X11, macOS and Windows.
+        let typist = Arc::new(Typist::default());
+        let state = with(ScreenConfig::default(), &typist);
+        let key = |code, action| InputEvent::Key { code, action };
+        let downs =
+            [Key::ShiftLeft, Key::ControlLeft].map(|code| Step::Inject(key(code, Action::Down)));
+        state
+            .run_request(typist.as_ref(), "d", &downs, state.admit_input())
+            .unwrap();
+        lock(&typist.typed).clear();
+        typist.broken.store(true, Ordering::SeqCst);
+        state.release(Release::All).blocking_recv().unwrap();
+        assert!(lock(&typist.typed).is_empty());
+        let open = state.opening(Ticket::Sharing(state.admit_sharing()), || Ok(()));
+        assert!(matches!(open, Err(ScreenError::Unavailable(reason)) if reason == UNFINISHED));
+        // Both keys are still held: the next release lets go of them.
+        state.release(Release::All).blocking_recv().unwrap();
+        let ups =
+            [Key::ShiftLeft, Key::ControlLeft].map(|code| format!("{:?}", key(code, Action::Up)));
+        assert_eq!(*lock(&typist.typed), ups);
+        state
+            .opening(Ticket::Sharing(state.admit_sharing()), || Ok(()))
+            .unwrap();
     }
 
     #[test]
@@ -1026,7 +1115,7 @@ mod tests {
         };
         std::thread::sleep(Duration::from_millis(50));
         let started = Instant::now();
-        state.release(Release::Input).run();
+        state.release(Release::Input).blocking_recv().unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
         runner.join().unwrap().unwrap();
     }
@@ -1068,7 +1157,7 @@ mod tests {
             Ticket::Input(state.admit_input()),
             Ticket::Sharing(state.admit_sharing()),
         );
-        state.release(Release::Input).run();
+        state.release(Release::Input).blocking_recv().unwrap();
         assert!(matches!(
             state.opening(input, || Ok(())),
             Err(ScreenError::Unavailable(reason)) if reason == NOT_RUN
@@ -1098,12 +1187,11 @@ mod tests {
         let (closed, closing) = std::sync::mpsc::channel();
         *lock(&backend.slow_release) = Some(closing);
         // Answers at once: what was admitted before is refused from now.
-        let teardown = state.release(Release::All);
+        let torn_down = state.release(Release::All);
         assert!(matches!(
             state.opening(sharing, || Ok(())),
             Err(ScreenError::Unavailable(reason)) if reason == ENDED
         ));
-        let tearing = std::thread::spawn(move || teardown.run());
         // Work admitted after waits until the old session's close is done.
         let after = Ticket::Sharing(state.admit_sharing());
         let (done, later) = std::sync::mpsc::channel();
@@ -1122,7 +1210,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(later.try_recv().is_err());
         closed.send(()).unwrap();
-        tearing.join().unwrap();
+        torn_down.blocking_recv().unwrap();
         assert_eq!(backend.releases.load(Ordering::SeqCst), 1);
         later.recv_timeout(Duration::from_secs(5)).unwrap();
         admitted_after.join().unwrap();
@@ -1131,6 +1219,32 @@ mod tests {
             state.request_permission(PermissionKind::Capture, admitted),
             Err(ScreenError::Unavailable(reason)) if reason == ENDED
         ));
+    }
+
+    #[test]
+    fn a_release_that_cannot_finish_holds_everything_until_sharing_goes_off_again() {
+        let backend: Arc<Stub> = Arc::default();
+        let state = with(ScreenConfig::default(), &backend);
+        let open =
+            |state: &ScreenState| state.opening(Ticket::Sharing(state.admit_sharing()), || Ok(()));
+        backend.broken_release.store(true, Ordering::SeqCst);
+        state.release(Release::All).blocking_recv().unwrap();
+        assert_eq!(backend.releases.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            open(&state),
+            Err(ScreenError::Unavailable(reason)) if reason == UNFINISHED
+        ));
+        let status = state.status(None);
+        assert!(!status.available);
+        assert_eq!(status.reason.as_deref(), Some(UNFINISHED));
+        // Control to view ends no session.
+        state.release(Release::Input).blocking_recv().unwrap();
+        assert!(open(&state).is_err());
+        // The worker lives on: sharing going off again ends the session.
+        state.release(Release::All).blocking_recv().unwrap();
+        assert_eq!(backend.releases.load(Ordering::SeqCst), 1);
+        open(&state).unwrap();
+        assert_ne!(state.status(None).reason.as_deref(), Some(UNFINISHED));
     }
 
     #[test]
@@ -1163,19 +1277,19 @@ mod tests {
             backend: Some("fake".into()),
             ..ScreenConfig::default()
         });
-        state.release(Release::All).run();
+        state.release(Release::All).blocking_recv().unwrap();
         assert!(lock(&state.inner.selection).is_none());
 
         let backend: Arc<Stub> = Arc::default();
         let state = with(ScreenConfig::default(), &backend);
         let ends = state.ends();
         let admitted = state.admit_input();
-        state.release(Release::Input).run();
+        state.release(Release::Input).blocking_recv().unwrap();
         assert_ne!(state.admit_input(), admitted);
         assert!(!ends.has_changed().unwrap());
         assert_eq!(backend.releases.load(Ordering::SeqCst), 0);
         let admitted = state.admit_input();
-        state.release(Release::All).run();
+        state.release(Release::All).blocking_recv().unwrap();
         assert_ne!(state.admit_input(), admitted);
         assert!(ends.has_changed().unwrap());
         assert_eq!(backend.releases.load(Ordering::SeqCst), 1);

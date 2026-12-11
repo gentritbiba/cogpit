@@ -310,29 +310,22 @@ impl Held {
         }
     }
 
-    /// Up events for everything still held, buttons first, each with the
-    /// display it went down on.
-    pub fn release(&mut self) -> Vec<(String, InputEvent)> {
-        let buttons = std::mem::take(&mut self.buttons)
-            .into_iter()
-            .map(|(button, display)| {
-                let up = InputEvent::Button {
-                    button,
-                    action: Action::Up,
-                };
-                (display, up)
-            });
-        let keys = std::mem::take(&mut self.keys)
-            .into_iter()
-            .rev()
-            .map(|(code, display)| {
-                let up = InputEvent::Key {
-                    code,
-                    action: Action::Up,
-                };
-                (display, up)
-            });
-        buttons.chain(keys).collect()
+    /// The next up event for something still held, buttons first, with the
+    /// display it went down on. It stays held until [`Held::record`]ed.
+    pub fn next_up(&self) -> Option<(String, InputEvent)> {
+        if let Some((&button, display)) = self.buttons.first_key_value() {
+            let up = InputEvent::Button {
+                button,
+                action: Action::Up,
+            };
+            return Some((display.clone(), up));
+        }
+        let (&code, display) = self.keys.last_key_value()?;
+        let up = InputEvent::Key {
+            code,
+            action: Action::Up,
+        };
+        Some((display.clone(), up))
     }
 }
 
@@ -541,13 +534,18 @@ mod tests {
         held.record("a", &key(Key::KeyA, Action::Up));
         held.record("b", &button(Button::Left, Action::Down));
         held.record("b", &InputEvent::Move { x: 0.0, y: 0.0 });
+        let mut ups = Vec::new();
+        while let Some((display, up)) = held.next_up() {
+            assert_eq!(held.next_up(), Some((display.clone(), up.clone())));
+            held.record(&display, &up);
+            ups.push((display, up));
+        }
         assert_eq!(
-            held.release(),
+            ups,
             vec![
                 ("b".to_owned(), button(Button::Left, Action::Up)),
                 ("a".to_owned(), key(Key::ShiftLeft, Action::Up)),
             ]
         );
-        assert!(held.release().is_empty());
     }
 }

@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use ashpd::desktop::Session;
 use ashpd::desktop::clipboard::Clipboard;
 use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop};
 use ashpd::desktop::screencast::{CursorMode, Screencast};
@@ -56,6 +57,8 @@ const RELEASE_LIMIT: Duration = Duration::from_secs(6 * CALL_TIMEOUT.as_secs());
 
 const LOST: &str = "The connection to the desktop portal was lost";
 const STOPPING: &str = "Cogpit is stopping";
+const PREVIOUS_CLOSING: &str =
+    "The desktop's previous screen sharing session is still closing; try again in a moment";
 /// Why a session or screenshot cut short by a release or a stop has no answer.
 const CLOSING: &str = "screen sharing ended";
 const ASK: &str = "Someone at this computer must allow remote control once: ask for permission, then approve the remote desktop dialog on its screen";
@@ -122,6 +125,16 @@ impl Drop for Runtime {
     }
 }
 
+/// Whether `error` says our connection to the bus is gone, and with it
+/// every session it opened.
+fn broken(error: &ashpd::Error) -> bool {
+    matches!(
+        error,
+        ashpd::Error::Zbus(zbus::Error::InputOutput(_))
+            | ashpd::Error::Portal(ashpd::PortalError::ZBus(zbus::Error::InputOutput(_)))
+    )
+}
+
 struct PortalBackend {
     portal: Arc<Portal>,
     _runtime: Runtime,
@@ -167,6 +180,11 @@ struct State {
     grant: u64,
     /// Someone asked for permission while a session was starting.
     asked: bool,
+    /// Sessions taken out of use and being closed: none starts beside them.
+    closing: Vec<Arc<Session<RemoteDesktop>>>,
+    /// Sessions whose close the portal did not confirm: none starts while
+    /// one stays open, and a start refused for it closes them again.
+    unclosed: Vec<Arc<Session<RemoteDesktop>>>,
 }
 
 impl State {
@@ -236,6 +254,19 @@ impl State {
     fn admit(&mut self, token: bool) -> Result<u64, ScreenError> {
         self.report_stop()?;
         self.allowed(token)
+    }
+
+    /// A previous session is still being closed, or its close went
+    /// unconfirmed.
+    fn closing_previous(&self) -> bool {
+        !self.closing.is_empty() || !self.unclosed.is_empty()
+    }
+
+    /// Takes `active` out of use under the lock it ends under, so nothing
+    /// starts beside it before its close is confirmed.
+    fn retire(&mut self, active: &Active) {
+        self.phase = Phase::Idle;
+        self.closing.push(Arc::clone(&active.session));
     }
 
     /// Clears the desktop's stop; true when there was one.
@@ -394,6 +425,8 @@ impl Portal {
                 used: Instant::now(),
                 grant: 0,
                 asked: false,
+                closing: Vec::new(),
+                unclosed: Vec::new(),
             }),
             changed: Condvar::new(),
             shots: Shots::default(),
@@ -496,12 +529,7 @@ impl Portal {
     /// An error from the portal as the crate reports it. A broken connection
     /// also marks the backend lost.
     fn failed(&self, error: ashpd::Error) -> ScreenError {
-        let broken = matches!(
-            &error,
-            ashpd::Error::Zbus(zbus::Error::InputOutput(_))
-                | ashpd::Error::Portal(ashpd::PortalError::ZBus(zbus::Error::InputOutput(_)))
-        );
-        if broken {
+        if broken(&error) {
             self.update(|state| state.lost = Some(LOST.into()));
             return ScreenError::Unavailable(LOST.into());
         }
@@ -599,23 +627,27 @@ impl Portal {
             Phase::Active(active) => active.clipboard,
             _ => self.clipboard.is_some(),
         };
+        // Nothing starts until it closes, whatever else holds sharing up.
+        let closing = state
+            .closing_previous()
+            .then(|| PREVIOUS_CLOSING.to_string());
         if !state.granted(self.tokens.exists()) {
             return BackendStatus {
                 available: true,
-                reason: Some(Self::prompt_reason(&state)),
+                reason: closing.or_else(|| Some(Self::prompt_reason(&state))),
                 capture: PermissionState::Prompt,
                 input: PermissionState::Prompt,
                 clipboard,
             };
         }
-        let stopped = (state.note == Some(Note::Stopped)).then(|| STOPPED.into());
-        let (capture, reason) = match self.shots.blocked() {
+        let stopped = (state.note == Some(Note::Stopped)).then(|| STOPPED.to_string());
+        let (capture, blocked) = match self.shots.blocked() {
             Some((capture, reason)) => (capture, Some(reason.into())),
-            None => (PermissionState::Granted, stopped),
+            None => (PermissionState::Granted, None),
         };
         BackendStatus {
             available: true,
-            reason,
+            reason: closing.or(blocked).or(stopped),
             capture,
             input: PermissionState::Granted,
             clipboard,
@@ -652,6 +684,9 @@ impl Portal {
                 }
                 Phase::Starting { asking: false } => {}
                 Phase::Idle => {
+                    if started && state.closing_previous() {
+                        return Err(ScreenError::Unavailable(PREVIOUS_CLOSING.into()));
+                    }
                     if started {
                         return Err(ScreenError::Permission(Self::prompt_reason(&state)));
                     }
@@ -661,12 +696,18 @@ impl Portal {
                         state.report_stop()?;
                     }
                     state.may_start(self.tokens.exists())?;
-                    started = true;
-                    self.start_session(&mut state.phase, false);
+                    // One being closed now usually is in a moment.
+                    if state.closing.is_empty() {
+                        self.start_session(&mut state, false)?;
+                        started = true;
+                    }
                 }
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                if state.closing_previous() {
+                    return Err(ScreenError::Unavailable(PREVIOUS_CLOSING.into()));
+                }
                 return Err(ScreenError::Permission(WAITING.into()));
             }
             state = self
@@ -690,7 +731,11 @@ impl Portal {
                         drop(state);
                         self.want_shots(self.generation());
                     }
-                    Phase::Idle => self.start_session(&mut state.phase, true),
+                    // Refused while a previous close is unanswered: the
+                    // status after says so.
+                    Phase::Idle => {
+                        let _ = self.start_session(&mut state, true);
+                    }
                     Phase::Starting { .. } => state.asked = true,
                 }
             }
@@ -904,6 +949,8 @@ mod tests {
             used: Instant::now(),
             grant: 0,
             asked: false,
+            closing: Vec::new(),
+            unclosed: Vec::new(),
         }
     }
 
