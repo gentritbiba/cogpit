@@ -14,10 +14,10 @@ desktop apps a browser cannot reach. For web pages, use the
   the computer see a banner naming your session by its title while you watch or
   act, and can press Stop, which turns sharing off.
 - They can also stop it with the system's own control (the macOS menu bar,
-  GNOME's sharing indicator). Sharing turns off as soon as Cogpit hears of it:
-  at once while someone is watching, otherwise at your next command, which then
-  fails with "sharing is off" or "stopped screen sharing from the system". Stop
-  using the screen and tell the user; never try to turn it back on.
+  GNOME's sharing indicator). Once Cogpit hears of that (at once while someone
+  is watching), sharing turns off and commands fail with "sharing is off" or
+  "stopped screen sharing from the system". Stop using the screen and tell the
+  user; never try to turn it back on.
 - Only an admin of that computer may use its screen.
 
 ## Look, then act
@@ -50,8 +50,9 @@ Keys: `ctrl`, `shift`, `alt`/`option`, `cmd`/`super`/`win`/`meta`, `enter`, `esc
 
 ## GNOME
 
-- The first use needs a person at that computer to approve the system's dialog
-  on its screen; until then commands say they are waiting for it. Ask the user.
+- Before the first use, a person must choose "Ask for …" in Cogpit's Screen
+  panel and approve the system's dialog on that computer's screen. Until then
+  commands fail with a permission message; ask the user.
 - The view is a series of screenshots, a few per second, with no pointer drawn.
   Take a fresh shot after acting instead of looking for the pointer.
 
