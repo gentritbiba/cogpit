@@ -39,26 +39,29 @@ function asciiJson(value: unknown): string {
 }
 
 /**
+ * Room for the device label. It keys the agent's presence on the device, so
+ * it must come out the same whatever the title.
+ */
+const DEVICE_BUDGET = 400
+
+/**
  * The header as a device reads it: ASCII, the labels cleaned as the device
- * will show them, and the whole within `MAX_ACTOR_HEADER`, trimming whichever
- * label is longer once escaped, so a short title survives a long device name
- * and the session id always arrives.
+ * will show them, the device label within its own budget, and the title
+ * shortened only as far as the whole must fit `MAX_ACTOR_HEADER`.
  */
 export function screenActorHeader(actor: ScreenActor): string {
-  const labels = [cleanActorLabel(actor.name), cleanActorLabel(actor.device)].map((label) => {
-    const chars = [...(label ?? "")]
-    return { chars, cost: chars.reduce((sum, char) => sum + escapedLength(char), 0) }
-  })
-  const [name, device] = labels
+  const device = [...(cleanActorLabel(actor.device) ?? "")]
+  let deviceCost = device.reduce((sum, char) => sum + escapedLength(char), 0)
+  while (deviceCost > DEVICE_BUDGET) deviceCost -= escapedLength(device.pop()!)
+  const name = [...(cleanActorLabel(actor.name) ?? "")]
   for (;;) {
     const value = asciiJson({
       ...(actor.sessionId ? { sessionId: actor.sessionId } : {}),
-      ...(device.chars.length > 0 ? { device: device.chars.join("") } : {}),
-      ...(name.chars.length > 0 ? { name: name.chars.join("") } : {}),
+      ...(device.length > 0 ? { device: device.join("") } : {}),
+      ...(name.length > 0 ? { name: name.join("") } : {}),
     })
-    if (value.length <= MAX_ACTOR_HEADER || labels.every((label) => label.chars.length === 0)) return value
-    const longer = name.cost >= device.cost ? name : device
-    longer.cost -= escapedLength(longer.chars.pop()!)
+    if (value.length <= MAX_ACTOR_HEADER || name.length === 0) return value
+    name.pop()
   }
 }
 

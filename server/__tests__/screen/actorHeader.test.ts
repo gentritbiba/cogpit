@@ -56,8 +56,9 @@ describe("the actor header", () => {
   })
 
   it("keeps a usable title beside a long device name, and one behind characters that clean away", () => {
-    expect(read(screenActorHeader({ sessionId, device: "デ".repeat(200), name: "Fix the login bug" })))
-      .toEqual({ sessionId, device: `${"デ".repeat(79)}…`, name: "Fix the login bug" })
+    const beside = read(screenActorHeader({ sessionId, device: "デ".repeat(200), name: "Fix the login bug" }))
+    expect(beside).toMatchObject({ sessionId, name: "Fix the login bug" })
+    expect("デ".repeat(200).startsWith(beside.device!)).toBe(true)
     expect(read(screenActorHeader({ sessionId, device: "desk", name: `${"\u061c".repeat(200)}Valid title` })))
       .toEqual({ sessionId, device: "desk", name: "Valid title" })
   })
@@ -69,6 +70,11 @@ describe("the actor header", () => {
     const both = read(screenActorHeader({ sessionId, device: "💻".repeat(80), name: "🚀".repeat(80) }))
     expect([...both.device!].length).toBeGreaterThan(30)
     expect([...both.name!].length).toBeGreaterThan(30)
+  })
+
+  it("gives the device the same label whatever the title, since it keys the agent's presence", () => {
+    const device = (name: string) => read(screenActorHeader({ sessionId, device: "💻".repeat(80), name })).device
+    expect(new Set(["", "Fix the login bug", "🚀".repeat(80), "名".repeat(200)].map(device)).size).toBe(1)
   })
 
   it("encodes a title as long as a whole first prompt without stalling", () => {

@@ -33,6 +33,7 @@ vi.mock("../../telemetry", async (importOriginal) => ({
 
 import { getDataRoot, setDataRoot } from "../../config"
 import { registerScreenRoutes } from "../../routes/screen"
+import { screenActorHeader } from "../../screen/actorHeader"
 import { __resetScreenServiceForTest, screenStoppedBySystem } from "../../screen/service"
 import { __resetScreenSettingsForTest, sharingGeneration } from "../../screen/settings"
 import { __expireScreenAgentsForTest, __resetScreenStateForTest, AGENT_PRESENCE_MS, noteAgent, screenHostState, setScreenMode } from "../../screen/state"
@@ -275,6 +276,16 @@ describe("agent presence and activity", () => {
     expect(label("agent-a")).toBe("Renamed on laptop")
     await shot("agent-a", "\u0000", "laptop")
     expect(label("agent-a")).toBe("Renamed on laptop")
+  })
+
+  it("keeps one entry for an agent on another device whose title changes", async () => {
+    await setScreenMode("view")
+    for (const name of ["Fix the login bug", "🚀".repeat(80)]) {
+      await api("/screenshot", { headers: { [SCREEN_ACTOR_HEADER]: screenActorHeader({ sessionId: "agent-r", device: "💻".repeat(80), name }) } })
+    }
+    const agents = screenHostState().presence.filter((each) => each.kind === "agent")
+    expect(agents).toHaveLength(1)
+    expect(agents[0]!.label.startsWith("🚀")).toBe(true)
   })
 
   it("records nothing for a call that names no agent", async () => {
