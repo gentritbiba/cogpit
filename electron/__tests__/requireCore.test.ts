@@ -24,6 +24,11 @@ function writeCore(name: string, mode: number): void {
   chmodSync(join(appOutDir, "resources", "bin", name), mode)
 }
 
+function writeNotice(): void {
+  mkdirSync(join(appOutDir, "resources"), { recursive: true })
+  writeFileSync(join(appOutDir, "resources", "NOTICE"), "notice")
+}
+
 beforeEach(() => { appOutDir = mkdtempSync(join(tmpdir(), "cogpit-require-core-")) })
 afterEach(() => rmSync(appOutDir, { recursive: true, force: true }))
 
@@ -33,12 +38,19 @@ describe("electron-builder's afterPack core check", () => {
     expect(() => pack("win32")).toThrow("cogpit-core is missing")
   })
 
-  it("accepts the executable core in resources/bin", () => {
+  it("accepts the executable core in resources/bin with the NOTICE beside it", () => {
     writeCore("cogpit-core", 0o755)
+    writeNotice()
     expect(() => pack("linux")).not.toThrow()
   })
 
+  it("refuses a core without the NOTICE", () => {
+    writeCore("cogpit-core", 0o755)
+    expect(() => pack("linux")).toThrow("NOTICE is missing")
+  })
+
   it("looks for cogpit-core.exe on Windows", () => {
+    writeNotice()
     writeCore("cogpit-core", 0o755)
     expect(() => pack("win32")).toThrow("cogpit-core.exe")
     writeCore("cogpit-core.exe", 0o644)

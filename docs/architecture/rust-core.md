@@ -77,6 +77,13 @@ asar (`extraResources`), and `build/requireCore.mjs` fails a package that
 lacks it. The macOS updater and `electron:update` refuse a new bundle without
 an executable core (`validateUpdate` in `scripts/lib/localUpdate.ts`).
 
+The repository's `NOTICE` travels with every binary package of the core,
+because the JPEG encoder in `core-screen` carries the Independent JPEG
+Group's attribution term: `resources/NOTICE` in the desktop app (afterPack
+refuses a package without it), `dist/NOTICE` in npm `cogpit` (its package
+contract test checks it), and `/usr/share/licenses/<package>/NOTICE` in both
+AUR packages.
+
 ## The sidecar
 
 `crates/cogpit-core` is the binary; `crates/core-protocol` is the contract both
