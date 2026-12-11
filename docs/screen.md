@@ -63,7 +63,9 @@ of the machine the window is on: this computer, or the device you switched to.
     yours, where the platform offers its clipboard.
 - **Who is on the screen.** A row under the toolbar lists everyone watching or
   controlling it right now: people with the panel open (and the device they came
-  from) and agents that took a screenshot or sent input in the last 30 seconds.
+  from), and anything that took a screenshot, sent input or used the clipboard
+  in the last 30 seconds: an agent by its session's title, any other caller by
+  the device, user or computer it came from.
 - **What the agent did.** An agent's latest action on the screen shows as a
   caption over the picture for a few seconds.
 

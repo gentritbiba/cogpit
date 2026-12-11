@@ -22,7 +22,7 @@ import type { NextFn } from "../http"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER, type MintFailureCode } from "../../shared/contracts/hub"
 import { SCREEN_ACTOR_HEADER } from "../../shared/screen/types"
 import { getDeviceName } from "../routes/hello"
-import { screenActorHeader } from "../screen/actorHeader"
+import { screenActorFrom, screenActorHeader } from "../screen/actorHeader"
 import { editionModule } from "../edition"
 import { getHubPluginRelay, isPluginRelayHeader, isPluginRelayPath } from "./pluginRelay"
 
@@ -142,7 +142,8 @@ function stripHubToken(rawQuery: string): string {
     .join("&")
 }
 
-function buildOutboundHeaders(incoming: IncomingHttpHeaders, body: Buffer, token: string | null, device: HubDevice): OutgoingHttpHeaders {
+function buildOutboundHeaders(req: IncomingMessage, path: string, body: Buffer, token: string | null, device: HubDevice): OutgoingHttpHeaders {
+  const incoming = req.headers
   const headers: OutgoingHttpHeaders = {}
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined) continue
@@ -152,6 +153,8 @@ function buildOutboundHeaders(incoming: IncomingHttpHeaders, body: Buffer, token
   }
   headers["content-length"] = String(body.length)
   headers[HUB_FORWARDED_HEADER] = "1"
+  // The device shows every screen request it is sent, as coming from this hub.
+  if (path.startsWith("/api/screen/")) headers[SCREEN_ACTOR_HEADER] = screenActorHeader({ ...screenActorFrom(req), device: getDeviceName() })
   if (device.auth === "password" && token) {
     headers["Authorization"] = `Bearer ${token}`
   }
@@ -380,7 +383,7 @@ function dispatch(
       port: device.port,
       method,
       path: outboundPath,
-      headers: buildOutboundHeaders(req.headers, body, lease.token, device),
+      headers: buildOutboundHeaders(req, rest, body, lease.token, device),
     })
     currentProxyReq = proxyReq
     // No idle timeout: send-message holds the response open for minutes.

@@ -10,12 +10,11 @@ import {
   type ScreenInputEvent,
   type ScreenStatus,
 } from "../../shared/screen/types"
-import { callDevice, DeviceRequestError, deviceJson } from "../hub/deviceRequest"
+import { callDevice, DeviceRequestError, deviceJson, DeviceResponseTooLargeError } from "../hub/deviceRequest"
 import { getDeviceName } from "../routes/hello"
 import {
   readScreenClipboard,
-  SCREEN_DISABLED_MESSAGE,
-  SCREEN_VIEW_ONLY_MESSAGE,
+  requireScreenMode,
   ScreenRefusal,
   screenShotFrom,
   screenShotQuery,
@@ -28,13 +27,14 @@ import {
   type ScreenShotOptions,
 } from "../screen/service"
 import { screenActorHeader, type ScreenActor } from "../screen/actorHeader"
+import { LOCAL_CALLER } from "../screen/caller"
 import { hostNamed } from "../sessionHosts"
 import { sessionTitleById } from "../sessionPaths"
 import { json, parseArgs, UsageError, type CliInvocation, type CliOutput, type ParsedArgs } from "./args"
 import { chordCodes } from "./screenKeys"
 
 /** The long edge `shot` scales to unless `--max` says otherwise. */
-export const DEFAULT_SHOT_MAX = 1568
+const DEFAULT_SHOT_MAX = 1568
 
 export const SCREEN_USAGE = `  screen status [--device NAME]
         Whether this computer (or a device) shares its screen: the mode a person
@@ -58,7 +58,6 @@ export const SCREEN_USAGE = `  screen status [--device NAME]
         Screen control needs a person to turn sharing on at that computer; never
         act on a screen a person is using unless they asked you to.`
 
-const LOCAL_WHERE = "this computer"
 const MAX_SHOTS_KEPT = 50
 const SHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
@@ -78,14 +77,15 @@ interface ScreenTarget {
   clipboardSet(text: string): Promise<void>
 }
 
-function localTarget(actor: ScreenActor & { sessionId: string }): ScreenTarget {
+function localTarget(actor: ScreenActor): ScreenTarget {
+  const caller = { ...actor, label: LOCAL_CALLER }
   return {
-    where: LOCAL_WHERE,
+    where: LOCAL_CALLER,
     status: screenStatus,
-    shot: (options) => takeScreenshot(screenShotQuery(options), actor),
-    input: (input) => sendScreenInput(input, actor),
-    clipboardGet: readScreenClipboard,
-    clipboardSet: writeScreenClipboard,
+    shot: (options) => takeScreenshot(screenShotQuery(options), caller),
+    input: (input) => sendScreenInput(input, caller),
+    clipboardGet: () => readScreenClipboard(caller),
+    clipboardSet: (text) => writeScreenClipboard(text, caller),
   }
 }
 
@@ -98,7 +98,7 @@ async function requireScreenApi(deviceId: string, name: string): Promise<void> {
   screenApiChecked.add(deviceId)
 }
 
-function deviceTarget(id: string, name: string, actor: ScreenActor & { sessionId: string }): ScreenTarget {
+function deviceTarget(id: string, name: string, actor: ScreenActor): ScreenTarget {
   const headers = { [SCREEN_ACTOR_HEADER]: screenActorHeader({ ...actor, device: getDeviceName() }) }
   const call = async (method: string, path: string, body?: unknown) => {
     await requireScreenApi(id, name)
@@ -114,7 +114,16 @@ function deviceTarget(id: string, name: string, actor: ScreenActor & { sessionId
     device: name,
     where: `device "${name}"`,
     status: async () => parsed<ScreenStatus>(await call("GET", "/status")),
-    shot: async (options) => screenShotFrom(await call("GET", `/screenshot${screenShotQuery(options)}`)),
+    shot: async (options) => {
+      try {
+        return screenShotFrom(await call("GET", `/screenshot${screenShotQuery(options)}`))
+      } catch (error) {
+        const cause = error instanceof Error && error.cause instanceof DeviceResponseTooLargeError ? error.cause : error
+        if (!(cause instanceof DeviceResponseTooLargeError)) throw error
+        const mib = Math.round(cause.limit / (1024 * 1024))
+        throw new Error(`The screenshot from device "${name}" is larger than the hub passes on (${mib} MiB). Take it as JPEG, or with a smaller --max.`)
+      }
+    },
     input: async (input) => {
       await call("POST", "/input", input)
     },
@@ -147,12 +156,6 @@ export function normalize(x: number, y: number, size: { width: number; height: n
   return { x: x / size.width, y: y / size.height }
 }
 
-/** The mode the target reported, checked before anything else can fail; its route checks again. */
-function requireMode(status: ScreenStatus, needed: "view" | "control"): void {
-  if (status.mode === "off") throw new ScreenRefusal(403, "SCREEN_DISABLED", SCREEN_DISABLED_MESSAGE)
-  if (needed === "control" && status.mode !== "control") throw new ScreenRefusal(403, "SCREEN_VIEW_ONLY", SCREEN_VIEW_ONLY_MESSAGE)
-}
-
 function chosenDisplay(status: ScreenStatus, id: string | undefined, where: string): ScreenDisplay {
   const display = id === undefined ? status.displays.find((candidate) => candidate.primary) ?? status.displays[0] : status.displays.find((candidate) => candidate.id === id)
   if (!display) {
@@ -181,7 +184,8 @@ async function pointerCommand(target: ScreenTarget, verb: string, args: ParsedAr
   }
   const numbers = args.positionals.map((value, index) => pixel(value, index % 2 === 0 ? "X" : "Y"))
   const status = await target.status()
-  requireMode(status, "control")
+  // The mode the target reported, checked before anything else can fail.
+  requireScreenMode("control", status.mode)
   const display = chosenDisplay(status, args.values.get("display"), target.where)
   const size = fittedSize(display.width, display.height, maxArg(args))
   const at = normalize(numbers[0], numbers[1], size)
@@ -243,7 +247,7 @@ function explain(error: unknown, where: string): Error {
   const code = error instanceof ScreenRefusal || error instanceof DeviceRequestError ? error.code : undefined
   switch (code) {
     case "SCREEN_DISABLED":
-      return new Error(`Screen sharing is off on ${where}. Only a person at ${where === LOCAL_WHERE ? "this" : "that"} computer can turn it on (Settings → Screen sharing); ask the user.`)
+      return new Error(`Screen sharing is off on ${where}. Only a person at ${where === LOCAL_CALLER ? "this" : "that"} computer can turn it on (Settings → Screen sharing); ask the user.`)
     case "SCREEN_VIEW_ONLY":
       return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
     case "SCREEN_STOPPED":
@@ -260,7 +264,7 @@ export async function screenCommand(inv: CliInvocation, rest: string[]): Promise
   const args = parseArgs(more, [...POINTER_FLAGS, "dx", "dy"], ["right", "middle", "double", "png"])
   if (!inv.admin) throw new Error("Only an admin can use a computer's screen")
   const name = inv.callerSessionId ? await sessionTitleById(inv.callerSessionId).catch(() => null) : null
-  const actor = { sessionId: inv.callerSessionId ?? "cli", ...(name ? { name } : {}) }
+  const actor = { ...(inv.callerSessionId ? { sessionId: inv.callerSessionId } : {}), ...(name ? { name } : {}) }
   const deviceName = args.values.get("device")
   const host = deviceName === undefined ? null : hostNamed(deviceName)
   const target = host?.remote ? deviceTarget(host.id, host.name, actor) : localTarget(actor)

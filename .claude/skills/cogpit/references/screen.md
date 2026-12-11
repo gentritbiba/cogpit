@@ -8,8 +8,8 @@ desktop apps a browser cannot reach. For web pages, use the
 ## Rules
 
 - A person turns sharing on, at that computer, in Settings → Screen sharing:
-  `off`, `view` (screenshots only) or `control`. You cannot change it; when a
-  command says sharing is off or view only, ask the user.
+  `off`, `view` (screenshots only) or `control`. Never change it, and never ask
+  a tool to; when a command says sharing is off or view only, ask the user.
 - Never act on a screen a person is using unless they asked you to. People at
   the computer see a banner naming your session by its title while you watch or
   act, and can press Stop, which turns sharing off.
@@ -72,7 +72,7 @@ session.
 | only an admin | Your account may not use that computer's screen; ask the user. |
 | runs a Cogpit without screen control | The device needs a newer Cogpit. |
 | permission | The OS has not allowed capture or input (macOS: Screen Recording and Accessibility for Cogpit). A person must grant it. |
-| outside your desktop session | Cogpit runs as a system service without the desktop; start it from the desktop or as a user service of that session. |
+| outside your desktop session | Cogpit runs as a user with no desktop session on that computer. It shares the screen of the user it runs as, while they are logged in to a desktop there. |
 | unavailable | `status` gives the reason, such as a desktop without screen-copy support. |
 
 The mode is consent, not a sandbox: it does not stop code already running on that

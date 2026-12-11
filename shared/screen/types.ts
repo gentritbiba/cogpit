@@ -27,13 +27,14 @@ export interface ScreenDisplay {
 
 /**
  * Someone watching or driving the screen right now. People count while their
- * `/__screen` socket is open; agents for 30 s after a screenshot (`control: false`)
- * or an input (`control: true`).
+ * `/__screen` socket is open. Every screenshot, input and clipboard request
+ * counts as an agent for 30 s: a screenshot or clipboard read as watching
+ * (`control: false`), input or a clipboard write as controlling (`control: true`).
  */
 export interface ScreenPresence {
   kind: "person" | "agent"
   label: string
-  /** The agent's Cogpit session. */
+  /** The agent's Cogpit session, when it named one. */
   sessionId?: string
   /** The device the viewer connected from, when it came through the hub. */
   device?: string
@@ -43,7 +44,8 @@ export interface ScreenPresence {
 
 /** The latest input an agent sent, for the panel's caption. */
 export interface ScreenAgentActivity {
-  sessionId: string
+  /** Absent for a caller that named no session. */
+  sessionId?: string
   summary: string
   at: string
   /** Where the input landed, for the panel's pointer ping: set for move, click, drag (its end) and scroll. */

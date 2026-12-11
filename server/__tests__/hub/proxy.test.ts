@@ -24,7 +24,8 @@ import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
 import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
-import { screenActorFrom } from "../../screen/actorHeader"
+import { screenActorFrom, screenActorHeader } from "../../screen/actorHeader"
+import { screenCallerFrom } from "../../screen/caller"
 import type { SessionPrincipal } from "../../sessionConstants"
 
 // TLS devices must route through node:https. A real https upstream would need
@@ -438,6 +439,32 @@ describe("createHubProxyHandler — routing guards", () => {
       body: "{}",
     })
     expect(target.requests.at(-1)!.headers[HUB_FORWARDED_HEADER]).toBe("1")
+  })
+
+  it("names this hub on every screen request it forwards, so the device shows a caller that named nobody", async () => {
+    const previousName = process.env.COGPIT_DEVICE_NAME
+    process.env.COGPIT_DEVICE_NAME = "Omarchy 💻"
+    try {
+      const target = track(await makeTarget((_req, res) => res.end("ok")))
+      const device = await passwordDevice(target.port)
+      const hub = track(await makeHub())
+      const callerAt = async (path: string, headers: Record<string, string> = {}) => {
+        await fetch(base(hub.port, device.id, path), { headers: { "x-cogpit-client": "1", ...headers } })
+        const forwarded = target.requests.at(-1)!
+        return screenCallerFrom({ headers: forwarded.headers } as IncomingMessage)
+      }
+      expect(await callerAt("/api/screen/screenshot?maxWidth=640")).toEqual({ device: "Omarchy 💻", label: "Omarchy 💻" })
+      expect(await callerAt("/api/screen/clipboard")).toEqual({ device: "Omarchy 💻", label: "Omarchy 💻" })
+      // The session and its title still label it; the device is this hub's, whatever the caller said.
+      const named = screenActorHeader({ sessionId: "s-1", name: "Fix the bug", device: "Elsewhere" })
+      expect(await callerAt("/api/screen/input", { [SCREEN_ACTOR_HEADER]: named }))
+        .toEqual({ sessionId: "s-1", name: "Fix the bug", device: "Omarchy 💻", label: "Omarchy 💻" })
+      await fetch(base(hub.port, device.id, "/api/hello"), { headers: { "x-cogpit-client": "1" } })
+      expect(target.requests.at(-1)!.headers[SCREEN_ACTOR_HEADER]).toBeUndefined()
+    } finally {
+      if (previousName === undefined) delete process.env.COGPIT_DEVICE_NAME
+      else process.env.COGPIT_DEVICE_NAME = previousName
+    }
   })
 
   it("refuses a request that expected another revision of the device before forwarding any of it", async () => {
