@@ -99,7 +99,7 @@ function postInput(body: unknown, headers: Record<string, string> = {}) {
   return api("/input", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
 }
 
-const agentHeader = (sessionId: string, device?: string, name?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}), ...(name !== undefined ? { name } : {}) }) })
+const agentHeader = (sessionId: string, device?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}) }) })
 
 describe("/api/screen settings", () => {
   it("is off until a person at this computer turns it on, and keeps the mode in an owner-only file", async () => {
@@ -250,17 +250,31 @@ describe("agent presence and activity", () => {
 
   it("labels an agent by its session's title where the caller sent one, else by its short id", async () => {
     await setScreenMode("view")
-    const long = `Port the ${"very ".repeat(20)}long title`
-    await api("/screenshot", { headers: agentHeader("agent-a", "laptop", "Fix  the\nlogin bug") })
-    await api("/screenshot", { headers: agentHeader("agent-b", undefined, long) })
-    await api("/screenshot", { headers: agentHeader("agent-c-0123456789", undefined, "   ") })
-    const labels = Object.fromEntries(screenHostState().presence.map((each) => [each.sessionId, each.label]))
-    expect(labels["agent-a"]).toBe("Fix the login bug on laptop")
-    expect(labels["agent-b"]).toBe(`${long.slice(0, 59).trimEnd()}…`)
-    expect(labels["agent-c-0123456789"]).toBe("Agent agent-c-")
-    // A later call with a new title relabels it.
-    await api("/screenshot", { headers: agentHeader("agent-a", "laptop", "Renamed") })
-    expect(screenHostState().presence.find((each) => each.sessionId === "agent-a")?.label).toBe("Renamed on laptop")
+    const shot = (sessionId: string, name: unknown, device?: string) =>
+      api("/screenshot", { headers: { [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, name, ...(device ? { device } : {}) })
+        // As the CLI sends it: a header carries ASCII only.
+        .replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`) } })
+    const label = (sessionId: string) => screenHostState().presence.find((each) => each.sessionId === sessionId)?.label
+    const long = `Port the ${"very ".repeat(100)}long title`
+
+    await shot("agent-a", "Fix  the\nlogin bug", "laptop")
+    expect(label("agent-a")).toBe("Fix the login bug on laptop")
+    // A name from another machine: no control or text-direction characters, at most 80 characters.
+    await shot("agent-b", "Fix\u0007 the\u202e bug\u0000\u2066", undefined)
+    expect(label("agent-b")).toBe("Fix the bug")
+    await shot("agent-c", long)
+    expect(label("agent-c")).toBe(`${[...long].slice(0, 79).join("").trimEnd()}…`)
+    expect([...label("agent-c")!].length).toBeLessThanOrEqual(80)
+    // Missing, not a string, or nothing left once cleaned: no name.
+    for (const [sessionId, name] of [["agent-d-0123", undefined], ["agent-e-0123", 42], ["agent-f-0123", { evil: true }], ["agent-g-0123", " \u0007\u202e "]] as const) {
+      await shot(sessionId, name)
+      expect(label(sessionId)).toBe(`Agent ${sessionId.slice(0, 8)}`)
+    }
+    // A later good name relabels it; a later bad one leaves the label alone.
+    await shot("agent-a", "Renamed", "laptop")
+    expect(label("agent-a")).toBe("Renamed on laptop")
+    await shot("agent-a", "\u0000", "laptop")
+    expect(label("agent-a")).toBe("Renamed on laptop")
   })
 
   it("records nothing for a call that names no agent", async () => {

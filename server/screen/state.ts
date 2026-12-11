@@ -53,13 +53,26 @@ function agentKey(sessionId: string, device: string | undefined): string {
   return device ? `${device}\u0000${sessionId}` : sessionId
 }
 
-const MAX_LABEL_NAME = 60
+const MAX_AGENT_NAME = 80
+
+/**
+ * A session title from any caller, another machine's included, made fit to
+ * show: one line, no control or text-direction characters, at most 80
+ * characters. Anything else, or nothing left, is no name.
+ */
+export function cleanAgentName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const chars = [...value
+    .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()]
+  if (chars.length === 0) return undefined
+  return chars.length > MAX_AGENT_NAME ? `${chars.slice(0, MAX_AGENT_NAME - 1).join("").trimEnd()}…` : chars.join("")
+}
 
 function agentLabel(agent: AgentPresence): string {
-  const title = [...(agent.name?.replace(/\s+/g, " ").trim() ?? "")]
-  const name = title.length === 0
-    ? `Agent ${agent.sessionId.slice(0, 8)}`
-    : title.length > MAX_LABEL_NAME ? `${title.slice(0, MAX_LABEL_NAME - 1).join("").trimEnd()}…` : title.join("")
+  const name = agent.name ?? `Agent ${agent.sessionId.slice(0, 8)}`
   return agent.device ? `${name} on ${agent.device}` : name
 }
 
@@ -171,7 +184,8 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
     agents.set(key, agent)
     recordScreenStart("agent", Boolean(actor.device))
   }
-  if (actor.name) agent.name = actor.name
+  const name = cleanAgentName(actor.name)
+  if (name) agent.name = name
   if (input) {
     agent.inputAt = at
     activity = {
