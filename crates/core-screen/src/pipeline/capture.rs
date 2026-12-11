@@ -30,7 +30,8 @@ pub(crate) struct Snapshot {
     pub frame: Option<Arc<Frame>>,
     /// Set while capturing fails; cleared by the next frame.
     pub error: Option<ScreenError>,
-    /// The capture ended for good (shutdown, or it crashed).
+    /// The capture ended for good: shutdown, a crash, or the person stopped
+    /// it from the system (`error` says which).
     pub closed: bool,
 }
 
@@ -43,17 +44,58 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(display: &str) -> Self {
+        Self {
+            display: display.into(),
+            snapshot: watch::Sender::new(Snapshot::default()),
+            fps: AtomicU32::new(1),
+            stop: AtomicBool::new(false),
+            thread: OnceLock::new(),
+        }
+    }
+
     fn wake(&self) {
         if let Some(thread) = self.thread.get() {
             thread.unpark();
         }
     }
 
+    /// Publishes a change, unless the capture already closed: nothing taken
+    /// after that reaches anyone.
     fn publish(&self, update: impl FnOnce(&mut Snapshot)) {
-        self.snapshot.send_modify(|snapshot| {
+        self.snapshot.send_if_modified(|snapshot| {
+            if snapshot.closed {
+                return false;
+            }
             snapshot.seq += 1;
             update(snapshot);
+            true
         });
+    }
+
+    /// Closes the capture as its thread ends, keeping the error that ended
+    /// it, if any.
+    fn close(&self) {
+        self.publish(|snapshot| {
+            snapshot.closed = true;
+            snapshot.error.get_or_insert_with(|| {
+                ScreenError::Unavailable("The screen capture stopped".into())
+            });
+        });
+    }
+
+    /// Ends this capture now with `error`. Its thread learns of it from the
+    /// closed snapshot itself, so it cannot close it with a vaguer error.
+    fn end(&self, error: ScreenError) {
+        self.publish(|snapshot| {
+            snapshot.closed = true;
+            snapshot.error = Some(error);
+        });
+        self.wake();
+    }
+
+    fn ended(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.snapshot.borrow().closed
     }
 }
 
@@ -87,6 +129,25 @@ impl Registry {
         shared.stop.store(true, Ordering::SeqCst);
         true
     }
+
+    /// The person withdrew consent on `from`'s display: every capture ends
+    /// with `error` at once, so a viewer that just switched displays hears it
+    /// too. Subscribing takes the same lock, so a capture started meanwhile
+    /// is either ended here or started after `from` had closed. A report
+    /// from a capture an earlier sweep already ended changes nothing: the
+    /// captures live now belong to a later sharing session.
+    fn end_all(&self, from: &Arc<Shared>, error: &ScreenError) {
+        let mut live = lock(&self.live);
+        if !live
+            .get(&from.display)
+            .is_some_and(|current| Arc::ptr_eq(current, from))
+        {
+            return;
+        }
+        for shared in std::mem::take(&mut *live).values() {
+            shared.end(error.clone());
+        }
+    }
 }
 
 /// Takes a capture thread's display out of the live set however it ends,
@@ -100,12 +161,7 @@ impl Drop for Retirement {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.registry.retire(&self.shared);
-        self.shared.publish(|snapshot| {
-            snapshot.closed = true;
-            snapshot.error.get_or_insert_with(|| {
-                ScreenError::Unavailable("The screen capture stopped".into())
-            });
-        });
+        self.shared.close();
     }
 }
 
@@ -204,13 +260,7 @@ impl Captures {
     }
 
     fn start(&self, backend: Arc<dyn Backend>, display: &str) -> Result<Arc<Shared>, ScreenError> {
-        let shared = Arc::new(Shared {
-            display: display.into(),
-            snapshot: watch::Sender::new(Snapshot::default()),
-            fps: AtomicU32::new(1),
-            stop: AtomicBool::new(false),
-            thread: OnceLock::new(),
-        });
+        let shared = Arc::new(Shared::new(display));
         let (registry, thread_shared) = (self.registry.clone(), shared.clone());
         // The thread builds its own Retirement: one dropped with a closure
         // that never ran would retire under the lock `subscribe` holds.
@@ -263,7 +313,7 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
     let mut retry = RETRY_FIRST;
     let mut last_frame: Option<Instant> = None;
     loop {
-        if shared.stop.load(Ordering::SeqCst) {
+        if shared.ended() {
             return;
         }
         if shared.snapshot.receiver_count() == 0 {
@@ -308,6 +358,11 @@ fn run(backend: &dyn Backend, retirement: Retirement) {
         if let Some(error) = failure {
             tracing::debug!(display = %shared.display, %error, "screen capture failed");
             capture = None;
+            if matches!(error, ScreenError::Stopped(_)) {
+                shared.end(error.clone());
+                retirement.registry.end_all(shared, &error);
+                return;
+            }
             shared.publish(|snapshot| snapshot.error = Some(error));
             std::thread::park_timeout(retry);
             retry = (retry * 2).min(RETRY_MAX);
@@ -397,6 +452,79 @@ mod tests {
             ScreenError::DisplayNotFound("nope".into())
         );
         captures.close(WAIT);
+    }
+
+    #[tokio::test]
+    async fn a_capture_the_person_stopped_ends_every_capture_and_none_reopens() {
+        let (fake, backend) = fake();
+        let captures = Captures::default();
+        let mut first = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut second = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        let mut other = captures.subscribe(&backend, "fake-2", 30).unwrap();
+        for viewer in [&mut first, &mut second, &mut other] {
+            viewer.first_frame(WAIT).await.unwrap();
+        }
+
+        // The person stops one display; every capture ends.
+        fake.stop_captures(Some("fake-1")).unwrap();
+        for viewer in [&mut first, &mut second, &mut other] {
+            let error = tokio::time::timeout(WAIT, viewer.snapshot.wait_for(|s| s.closed))
+                .await
+                .unwrap()
+                .unwrap()
+                .error
+                .clone();
+            assert!(matches!(error, Some(ScreenError::Stopped(_))), "{error:?}");
+            assert!(matches!(
+                viewer.first_frame(WAIT).await,
+                Err(ScreenError::Stopped(_))
+            ));
+        }
+        // Its viewers are still there, and it does not open again for them.
+        until(|| fake.active_captures() == 0).await;
+        tokio::time::sleep(RETRY_FIRST * 2).await;
+        assert_eq!(fake.active_captures(), 0);
+
+        let mut again = captures.subscribe(&backend, "fake-1", 30).unwrap();
+        again.first_frame(WAIT).await.unwrap();
+        captures.close(WAIT);
+    }
+
+    #[test]
+    fn a_capture_the_person_ended_keeps_that_reason_as_its_thread_closes() {
+        let shared = Shared::new("fake-1");
+        shared.end(ScreenError::Stopped("stopped".into()));
+        assert!(shared.ended());
+        shared.close();
+        assert!(matches!(
+            shared.snapshot.borrow().error,
+            Some(ScreenError::Stopped(_))
+        ));
+    }
+
+    #[test]
+    fn a_late_report_from_an_ended_capture_leaves_a_new_session_alone() {
+        let registry = Registry::default();
+        let stopped = ScreenError::Stopped("stopped".into());
+        let (first, second) = (
+            Arc::new(Shared::new("fake-1")),
+            Arc::new(Shared::new("fake-2")),
+        );
+        lock(&registry.live).extend([
+            ("fake-1".to_owned(), first.clone()),
+            ("fake-2".to_owned(), second.clone()),
+        ]);
+        registry.end_all(&first, &stopped);
+        assert!(second.snapshot.borrow().closed);
+        assert!(lock(&registry.live).is_empty());
+
+        // Sharing is turned on again; then the second capture's own report
+        // of the same stop arrives.
+        let fresh = Arc::new(Shared::new("fake-1"));
+        lock(&registry.live).insert("fake-1".into(), fresh.clone());
+        registry.end_all(&second, &stopped);
+        assert!(!fresh.snapshot.borrow().closed);
+        assert_eq!(lock(&registry.live).len(), 1);
     }
 
     #[tokio::test]

@@ -22,7 +22,9 @@ import { catalogVersion, markCatalogChanged } from "../../sessionCatalog"
 import { handleSessionListEvents } from "../../sessionList/events"
 import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
-import { EXPECTED_DEVICE_REVISION_HEADER } from "../../../shared/contracts/hub"
+import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
+import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
+import { getDeviceName } from "../../routes/hello"
 import type { SessionPrincipal } from "../../sessionConstants"
 
 // TLS devices must route through node:https. A real https upstream would need
@@ -426,6 +428,18 @@ describe("createHubProxyHandler — routing guards", () => {
     expect(await res.json()).toMatchObject({ code: "BAD_HUB_PATH" })
   })
 
+  it("marks every request it forwards as coming through a hub, whatever the client sent", async () => {
+    const target = track(await makeTarget((_req, res) => res.end("ok")))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub())
+    await fetch(base(hub.port, device.id, "/api/screen/settings"), {
+      method: "PUT",
+      headers: { "x-cogpit-client": "1", [HUB_FORWARDED_HEADER]: "" },
+      body: "{}",
+    })
+    expect(target.requests.at(-1)!.headers[HUB_FORWARDED_HEADER]).toBe("1")
+  })
+
   it("refuses a request that expected another revision of the device before forwarding any of it", async () => {
     const target = track(await makeTarget((_req, res, r) => res.end(r.body)))
     const device = await passwordDevice(target.port)
@@ -793,6 +807,41 @@ describe("handleHubUpgrade", () => {
       expect(forwarded.pathname).toBe("/__browser")
       expect(forwarded.searchParams.get("session")).toBe("work")
       expect(forwarded.searchParams.get("token")).toBe("device-token-1")
+    } finally {
+      ws.close()
+      wss.close()
+    }
+  })
+
+  it("proxies a /__screen upgrade, naming this hub as the viewer's device", async () => {
+    const wss = new WebSocketServer({ noServer: true })
+    wss.on("connection", (ws) => ws.on("message", (m) => ws.send(`echo:${m}`)))
+    let upgrade: IncomingMessage | null = null
+    const targetServer = http.createServer((_req, res) => res.end())
+    targetServer.on("upgrade", (req, socket, head) => {
+      upgrade = req
+      if (new URL(req.url || "/", "http://localhost").pathname === "/__screen") wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req))
+      else socket.destroy()
+    })
+    openServers.push(targetServer)
+    const device = await addDevice({ name: "Desk", host: "127.0.0.1", port: await listen(targetServer), auth: "none" })
+    const hub = track(await makeHub())
+
+    const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/hub/${device.id}/__screen?maxWidth=800`)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve())
+        ws.once("error", reject)
+      })
+      const reply = await new Promise<string>((resolve) => {
+        ws.once("message", (d) => resolve(d.toString()))
+        ws.send("ping")
+      })
+      expect(reply).toBe("echo:ping")
+      const forwarded = upgrade as unknown as IncomingMessage
+      expect(forwarded.url).toBe("/__screen?maxWidth=800")
+      expect(forwarded.headers[HUB_FORWARDED_HEADER]).toBe("1")
+      expect(JSON.parse(String(forwarded.headers[SCREEN_ACTOR_HEADER]))).toEqual({ device: getDeviceName() })
     } finally {
       ws.close()
       wss.close()

@@ -76,4 +76,6 @@ if (prebuilt) {
   if (!newest) throw new Error(`No cogpit-core build under ${targetDir}. Run \`bun run build:core\` first.`)
   shipCore(`${process.platform}-${process.arch}`, newest)
 }
+// The core's third-party notices have to travel with it.
+cpSync(join(repoRoot, "NOTICE"), join(outputDir, "NOTICE"))
 console.log("Built install-free Cogpit CLI, server, and web app")
