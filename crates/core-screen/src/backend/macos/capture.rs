@@ -483,6 +483,15 @@ mod tests {
 
     #[test]
     fn the_error_domain_is_the_frameworks_own() {
+        let version = macos_version().unwrap_or_default();
+        let mut parts = version
+            .split('.')
+            .map(|part| part.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if (major, minor) < (12, 3) {
+            println!("macOS {version} has no ScreenCaptureKit; nothing to compare");
+            return;
+        }
         // SAFETY: as in `ScreenCaptureKit::load`; the symbol is an `NSString *const`.
         let domain = unsafe {
             let handle = libc::dlopen(FRAMEWORK.as_ptr(), libc::RTLD_NOW);
