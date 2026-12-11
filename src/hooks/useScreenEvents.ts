@@ -3,8 +3,24 @@ import { usePageShown } from "@/hooks/usePageShown"
 import { isScreenHostState, screenEventsUrl } from "@/lib/screenApi"
 import type { ScreenHostState } from "../../shared/screen/types"
 
-/** A machine that refuses or lacks the stream is asked again this often. */
+/** A machine that lacks the stream, or could not be reached, is asked again this often. */
 export const SCREEN_EVENTS_RETRY_MS = 60_000
+/** How long the question of why the stream ended may take before the answer counts as "unreachable". */
+export const SCREEN_EVENTS_PROBE_MS = 10_000
+
+/**
+ * An EventSource does not say why it gave up, so ask once in plain HTTP. A
+ * caller the machine refuses (401, or 403 for anyone without host-wide access)
+ * would be refused again; it is not asked again.
+ */
+async function refusesUs(url: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const response = await fetch(url, { signal })
+    return response.status === 401 || response.status === 403
+  } catch {
+    return false
+  }
+}
 
 function parseState(raw: unknown): ScreenHostState | null {
   if (typeof raw !== "string") return null
@@ -30,6 +46,8 @@ export function useScreenEvents(deviceId: string, enabled = true): ScreenHostSta
     if (!enabled || !pageShown || typeof EventSource === "undefined") return
     let source: EventSource | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
+    let live = true
+    let probe: AbortController | null = null
 
     function connect(): void {
       const current = new EventSource(screenEventsUrl(deviceId))
@@ -43,12 +61,22 @@ export function useScreenEvents(deviceId: string, enabled = true): ScreenHostSta
         if (current.readyState !== EventSource.CLOSED) return
         current.close()
         setState(null)
-        timer = setTimeout(connect, SCREEN_EVENTS_RETRY_MS)
+        const controller = new AbortController()
+        probe = controller
+        const deadline = setTimeout(() => controller.abort(), SCREEN_EVENTS_PROBE_MS)
+        void refusesUs(current.url, controller.signal).then((refused) => {
+          clearTimeout(deadline)
+          // A stream that was allowed is still open; only its headers were wanted.
+          controller.abort()
+          if (live && !refused) timer = setTimeout(connect, SCREEN_EVENTS_RETRY_MS)
+        })
       }
     }
 
     connect()
     return () => {
+      live = false
+      probe?.abort()
       if (timer) clearTimeout(timer)
       source?.close()
     }

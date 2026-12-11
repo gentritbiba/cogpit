@@ -16,13 +16,17 @@ Screen sharing is off until the computer's administrator turns it on, in
 | View only | You, and agents you start, can see the screen, from this computer or your other devices. |
 | View and control | They can also move the mouse, click, scroll and type. |
 
-The setting belongs to each computer and changes only there: a hub that shows
-another device can see that device's setting but cannot change it, and neither
-can an agent. The Screen panel on that computer offers the same choice while
-sharing is off.
+The setting belongs to each computer and changes only there: in Cogpit on that
+computer, or in a browser signed in to it directly. Cogpit gives agents and the
+hub no way to change it. A hub that shows another device can see that device's
+setting but not change it, and the iOS app, which signs in with a token, cannot
+change it either. The Screen panel for that computer offers the same choice
+while sharing is off.
 
-The setting is consent, not a sandbox. Programs that already run as you on
-that computer could capture the screen and send input without Cogpit.
+The setting is consent, not a sandbox. Anything that can run commands on that
+computer, agents and hub admins included, can still get around it, and programs
+that already run as you could capture the screen and send input without
+Cogpit.
 
 **Who can use it.** In the personal edition, the owner. Where Cogpit signs in
 accounts, only administrators: everyone else sees "Only the administrator can
@@ -58,7 +62,8 @@ of the machine the window is on: this computer, or the device you switched to.
     keeps for itself: Ctrl+Alt+Delete, Super/Windows/Command, Alt+Tab,
     Command+Tab, Command+Space, Alt+F4, Ctrl+W/T/N and Print Screen;
   - pasting while the screen has the keyboard types the pasted text on the
-    other computer, whatever its keyboard layout;
+    other computer, whatever its keyboard layout, up to 100,000 characters at a
+    time;
   - **Copy the screen's clipboard** puts the other computer's clipboard text on
     yours, where the platform offers its clipboard.
 - **Who is on the screen.** A row under the toolbar lists everyone watching or

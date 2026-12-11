@@ -1,5 +1,5 @@
 import type { FitRect } from "@/components/BrowserPanel/pointerMath"
-import type { ScreenButton, ScreenDisplay, ScreenPoint } from "../../../shared/screen/types"
+import type { ScreenButton, ScreenDisplay, ScreenInputEvent, ScreenPoint } from "../../../shared/screen/types"
 
 /**
  * Pure mapping from the panel's DOM events to the screen protocol. Points are
@@ -131,4 +131,21 @@ export function streamBounds(
 /** The core takes frame bounds from 16 to 8192 pixels. */
 function streamSize(pixels: number): number {
   return Math.min(Math.max(Math.round(pixels), 16), 8192)
+}
+
+/** The core's longest text event, in characters (code points). */
+const TEXT_EVENT_CHARS = 10_000
+/** A longer paste is refused: typing it would take minutes. */
+export const MAX_PASTE_CHARS = 100_000
+
+/** A paste as text events the core accepts, or null when it is too long to type. */
+export function pasteEvents(text: string): ScreenInputEvent[] | null {
+  // As the core does, before a split could part a CRLF and type two Enters.
+  const characters = [...text.replace(/\r\n?/g, "\n")]
+  if (characters.length > MAX_PASTE_CHARS) return null
+  const events: ScreenInputEvent[] = []
+  for (let start = 0; start < characters.length; start += TEXT_EVENT_CHARS) {
+    events.push({ type: "text", text: characters.slice(start, start + TEXT_EVENT_CHARS).join("") })
+  }
+  return events
 }

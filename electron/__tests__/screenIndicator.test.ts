@@ -104,7 +104,7 @@ describe("screen indicator", () => {
 
       indicator.update(stateWith(WATCHER))
       const [win] = windows
-      expect(win.options).toMatchObject({ alwaysOnTop: true, focusable: false, frame: false, skipTaskbar: true, show: false })
+      expect(win.options).toMatchObject({ alwaysOnTop: true, focusable: false, acceptFirstMouse: true, frame: false, skipTaskbar: true, show: false })
       expect(win.options).toMatchObject({ x: 100 + Math.round((1920 - 460) / 2), y: 38 })
       expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, "screen-saver")
       expect(win.setVisibleOnAllWorkspaces).toHaveBeenCalledTimes(platform === "darwin" ? 1 : 0)

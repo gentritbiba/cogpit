@@ -35,7 +35,7 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
 }
 
-export function indicatorPage(sentence: string, controlled: boolean): string {
+function indicatorPage(sentence: string, controlled: boolean): string {
   const accent = controlled ? "#f59e0b" : "#a1a1aa"
   const html = `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -68,8 +68,10 @@ function windowIndicator(stop: () => void, platform: NodeJS.Platform): ScreenInd
       fullscreenable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
-      // Clicking Stop must not take focus from whatever is being driven.
+      // Clicking Stop must not take focus from whatever is being driven,
+      // and on macOS the first click on a window that never becomes active must still reach it.
       focusable: false,
+      acceptFirstMouse: true,
       show: false,
       title: "Cogpit screen sharing",
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },

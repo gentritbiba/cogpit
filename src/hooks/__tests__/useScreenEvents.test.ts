@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
-import { SCREEN_EVENTS_RETRY_MS, useScreenEvents } from "@/hooks/useScreenEvents"
+import { SCREEN_EVENTS_PROBE_MS, SCREEN_EVENTS_RETRY_MS, useScreenEvents } from "@/hooks/useScreenEvents"
 import type { ScreenHostState } from "../../../shared/screen/types"
 
 class MockEventSource {
@@ -89,17 +89,55 @@ describe("useScreenEvents", () => {
     expect(latest().closed).toBe(false)
   })
 
-  it("forgets the state when the stream is refused and asks again much later", () => {
+  it("forgets the state when the stream ends and asks again much later", async () => {
     vi.useFakeTimers()
+    const fetchMock = vi.fn(async () => new Response("", { status: 503 }))
+    vi.stubGlobal("fetch", fetchMock)
     const { result } = renderHook(() => useScreenEvents("local"))
     act(() => latest().message({ type: "state", state: STATE }))
-    act(() => {
+    await act(async () => {
       latest().readyState = MockEventSource.CLOSED
       latest().onerror?.()
     })
     expect(result.current).toBeNull()
+    expect(fetchMock).toHaveBeenCalledWith(latest().url, expect.anything())
     act(() => vi.advanceTimersByTime(SCREEN_EVENTS_RETRY_MS))
     expect(MockEventSource.instances).toHaveLength(2)
+  })
+
+  it("gives up on a question that gets no answer, and asks for the stream again later", async () => {
+    vi.useFakeTimers()
+    const hung = vi.fn((_url: string, init: { signal: AbortSignal }) => new Promise<Response>((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))
+    }))
+    vi.stubGlobal("fetch", hung)
+    const { unmount } = renderHook(() => useScreenEvents("local"))
+    act(() => {
+      latest().readyState = MockEventSource.CLOSED
+      latest().onerror?.()
+    })
+    await act(async () => vi.advanceTimersByTime(SCREEN_EVENTS_PROBE_MS))
+    act(() => vi.advanceTimersByTime(SCREEN_EVENTS_RETRY_MS))
+    expect(MockEventSource.instances).toHaveLength(2)
+
+    act(() => {
+      latest().readyState = MockEventSource.CLOSED
+      latest().onerror?.()
+    })
+    unmount()
+    expect(hung.mock.calls[1][1].signal.aborted).toBe(true)
+  })
+
+  it("stops asking a machine that refuses this caller", async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "FORBIDDEN" }), { status: 403 })))
+    renderHook(() => useScreenEvents("local"))
+    await act(async () => {
+      latest().readyState = MockEventSource.CLOSED
+      latest().onerror?.()
+    })
+    act(() => vi.advanceTimersByTime(SCREEN_EVENTS_RETRY_MS * 3))
+    expect(MockEventSource.instances).toHaveLength(1)
   })
 
   it("lets the browser retry a stream that is only reconnecting", () => {

@@ -252,6 +252,19 @@ describe("ScreenPanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Only at that machine")
     })
 
+    it("offers the choice to a browser signed in to this machine from another computer, as Settings does", async () => {
+      Object.defineProperty(window, "location", {
+        value: { pathname: "/", host: "192.168.1.20:19384", hostname: "192.168.1.20", protocol: "http:" },
+        writable: true,
+        configurable: true,
+      })
+      ready({ mode: "off" })
+      api.setScreenMode.mockResolvedValue({ ok: true, value: {} })
+      renderPanel()
+      fireEvent.click(screen.getByRole("button", { name: "View only" }))
+      await waitFor(() => expect(api.setScreenMode).toHaveBeenCalledWith("local", "view"))
+    })
+
     it("sends anyone elsewhere to the machine itself, by name, to turn sharing on", () => {
       ready({ mode: "off" })
       render(

@@ -3,9 +3,10 @@ import { ScreenShare } from "lucide-react"
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
 import { Field, FieldDescription } from "@/components/ui/field"
 import { ChoiceCards, type Choice } from "@/components/shared/ChoiceCards"
+import { useScreenEvents } from "@/hooks/useScreenEvents"
 import { LOCAL_DEVICE_ID } from "@/lib/device"
 import { fetchScreenStatus, setScreenMode } from "@/lib/screenApi"
-import type { ScreenMode } from "../../../shared/screen/types"
+import type { ScreenHostState, ScreenMode } from "../../../shared/screen/types"
 import { SectionTrigger } from "./SectionTrigger"
 
 const CHOICES: readonly Choice<ScreenMode>[] = [
@@ -29,6 +30,14 @@ export function ScreenSharingSection() {
   const [load, setLoad] = useState<Load>({ kind: "loading" })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The mode can change while the dialog is open (Stop on the banner, the system's own stop).
+  // The newest one is applied once nothing of ours is in flight, so neither a read nor a save hides it.
+  const live = useScreenEvents(LOCAL_DEVICE_ID)
+  const [applied, setApplied] = useState<ScreenHostState | null>(null)
+  if (live && live !== applied && load.kind === "ready" && !saving) {
+    setApplied(live)
+    if (live.mode !== load.mode) setLoad({ kind: "ready", mode: live.mode })
+  }
 
   useEffect(() => {
     let current = true

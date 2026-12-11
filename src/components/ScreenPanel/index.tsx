@@ -196,6 +196,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     if (!result.ok) toast.error(result.error, toastPlace(rootRef.current))
     refresh()
   }, [deviceId, refresh])
+  const notice = useCallback((message: string) => {
+    toast.info(message, toastPlace(rootRef.current))
+  }, [])
   const retry = useCallback(() => {
     reconnect()
     refresh()
@@ -222,9 +225,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
     const reported = socket.hello ?? ready
     if (!reported.available) return <ScreenUnavailable reason={reported.reason} onRetry={retry} />
     if (stopped) {
-      return <ScreenSharingOff local={sameMachine} machine={machine} onTurnOn={turnOn} stopped onCheckAgain={retry} />
+      return <ScreenSharingOff local={local} machine={machine} onTurnOn={turnOn} stopped onCheckAgain={retry} />
     }
-    if (mode === "off") return <ScreenSharingOff local={sameMachine} machine={machine} onTurnOn={turnOn} />
+    if (mode === "off") return <ScreenSharingOff local={local} machine={machine} onTurnOn={turnOn} />
     if (captureMissing) {
       return (
         <ScreenPermissionMissing
@@ -247,6 +250,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         input={input}
         onSizeChange={handleSize}
         ping={ping}
+        onNotice={notice}
       >
         {!socket.frame && <div className="absolute inset-0 flex"><ScreenLoading label="Connecting to the screen…" /></div>}
         {reconnecting && (
