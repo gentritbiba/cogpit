@@ -22,9 +22,10 @@ use super::layout::{Layout, Monitor, StreamFacts};
 use super::outputs::Unsteady;
 use super::token::Saved;
 use super::{
-    CALL_TIMEOUT, DESTINATION, Note, Phase, Portal, SCREENS_CHANGED, SCREENS_MOVED,
-    SCREENS_UNKNOWN, STOPPING,
+    CALL_TIMEOUT, CLOSING, DESTINATION, Note, PREVIOUS_CLOSING, Phase, Portal, SCREENS_CHANGED,
+    SCREENS_MOVED, SCREENS_UNKNOWN, State,
 };
+use crate::error::ScreenError;
 use crate::input::{Action, Button, InputEvent};
 
 /// How often an active session checks whether it went idle.
@@ -56,8 +57,9 @@ enum Ended {
     Desktop,
     /// Closed by us after a while without input.
     Idle,
-    /// The core is stopping: closed by us, or never opened.
-    Stopping,
+    /// Sharing went off or the core is stopping: closed by us, or never
+    /// opened.
+    Closed,
     /// The connection to the portal is gone.
     Lost,
 }
@@ -65,40 +67,69 @@ enum Ended {
 impl Portal {
     /// Starts a session unless one is running or starting. Only a
     /// `requested` one may wait for the person in the desktop's dialog.
-    /// The caller holds the state lock.
-    pub(super) fn start_session(self: &Arc<Self>, phase: &mut Phase, requested: bool) {
-        if !matches!(phase, Phase::Idle) {
-            return;
+    /// Refused while a previous session's close is unanswered, which it
+    /// closes again. The caller holds the state lock.
+    pub(super) fn start_session(
+        self: &Arc<Self>,
+        state: &mut State,
+        requested: bool,
+    ) -> Result<(), ScreenError> {
+        if !matches!(state.phase, Phase::Idle) {
+            return Ok(());
         }
-        *phase = Phase::Starting {
+        if state.closing_previous() {
+            self.reclose(state);
+            return Err(ScreenError::Unavailable(PREVIOUS_CLOSING.into()));
+        }
+        state.phase = Phase::Starting {
             asking: requested && !self.tokens.exists(),
         };
-        self.sessions.send_modify(|running| *running += 1);
+        let generation = self.generation();
+        self.sessions
+            .send_modify(|running| running.push(generation));
         let portal = Arc::clone(self);
         self.handle.spawn(async move {
             let mut requested = requested;
-            while portal.run_session(requested).await == Ended::AskAgain && !portal.stopping() {
+            while portal.run_session(requested, generation).await == Ended::AskAgain {
+                if portal.ending(generation) {
+                    portal.cut_short();
+                    break;
+                }
                 requested = true;
                 let asking = !portal.tokens.exists();
                 portal.update(|state| state.phase = Phase::Starting { asking });
             }
-            portal.sessions.send_modify(|running| *running -= 1);
+            portal.sessions.send_modify(|running| {
+                if let Some(at) = running.iter().position(|&started| started == generation) {
+                    running.swap_remove(at);
+                }
+            });
         });
+        Ok(())
     }
 
-    async fn run_session(self: &Arc<Self>, requested: bool) -> Ended {
+    async fn run_session(self: &Arc<Self>, requested: bool, generation: u64) -> Ended {
         if !requested {
             let restore = tokio::select! {
                 restore = self.may_restore() => restore,
-                () = self.stopped() => return Ended::Stopping,
+                () = self.ended(generation) => return self.cut_short(),
             };
             if let Err(note) = restore {
                 return self.give_up(note, requested);
             }
         }
         let clipboard = self.clipboard_signals().await;
-        if self.stopping() {
-            return Ended::Stopping;
+        if self.ending(generation) {
+            return self.cut_short();
+        }
+        // A close that went unanswered since this start was admitted.
+        {
+            let mut state = self.lock();
+            if state.closing_previous() {
+                self.reclose(&mut state);
+                drop(state);
+                return self.cut_short();
+            }
         }
         let session = match quick(self.remote.create_session(Default::default())).await {
             Ok(session) => Arc::new(session),
@@ -112,8 +143,12 @@ impl Portal {
             }
         };
         let mut closed = std::pin::pin!(closed);
-        let (layout, clipboard_enabled) = match self.start(&session, requested, &mut closed).await {
+        let started = self
+            .start(&session, requested, &mut closed, generation)
+            .await;
+        let (layout, clipboard_enabled) = match started {
             Ok(started) => started,
+            Err(_) if self.ending(generation) => return self.cut_short(),
             // The saved choice named only screens that are gone: ask instead.
             Err(Note::Paused(why)) if requested && why == SCREENS_GONE => return Ended::AskAgain,
             Err(note) => return self.give_up(note, requested),
@@ -122,17 +157,28 @@ impl Portal {
             session: Arc::clone(&session),
             clipboard: clipboard_enabled && clipboard.is_some(),
         });
-        tracing::info!(clipboard = active.clipboard, "portal session started");
+        // Published under the lock sharing ends under: one ended meanwhile
+        // never shows as running, nor brings back the layout it cleared.
+        let mut published = false;
         self.update(|state| {
+            if self.ending(generation) {
+                return;
+            }
+            published = true;
             state.phase = Phase::Active(Arc::clone(&active));
             state.layout = layout;
             state.note = None;
             state.used = Instant::now();
             state.asked = false;
         });
+        if !published {
+            self.close(&session).await;
+            return self.cut_short();
+        }
+        tracing::info!(clipboard = active.clipboard, "portal session started");
         // The first screenshot sizes the displays, and asks for screenshots
         // while the person who approved the session is still there.
-        self.want_shots();
+        self.want_shots(generation);
 
         let ended = tokio::select! {
             signal = closed.next() => match signal {
@@ -140,18 +186,24 @@ impl Portal {
                 None => Ended::Lost,
             },
             () = self.idle(&active) => Ended::Idle,
-            () = self.stopped() => Ended::Stopping,
+            () = self.ended(generation) => Ended::Closed,
             () = self.serve_clipboard(&active, clipboard) => unreachable!("serving never ends"),
         };
         tracing::info!(?ended, "portal session ended");
         // Under the state lock a set settles under: one in flight now
         // finds the session gone and offers nothing.
         self.update(|state| {
-            if state.runs(&active) {
+            // Retired already when it went idle.
+            if ended == Ended::Closed && state.runs(&active) {
+                state.retire(&active);
+            } else if state.runs(&active) {
                 state.phase = Phase::Idle;
             }
             self.offer.clear();
             match ended {
+                // Sharing ended meanwhile, which honours the stop: it is
+                // not reported after.
+                Ended::Desktop if self.ending(generation) => {}
                 Ended::Desktop => {
                     state.note = Some(Note::Stopped);
                     state.grant += 1;
@@ -161,7 +213,7 @@ impl Portal {
                 _ => {}
             }
         });
-        if matches!(ended, Ended::Idle | Ended::Stopping) {
+        if matches!(ended, Ended::Idle | Ended::Closed) {
             self.close(&active.session).await;
         }
         ended
@@ -177,7 +229,7 @@ impl Portal {
             let mut state = self.lock();
             let idle = state.used.elapsed() >= IDLE_CLOSE && !self.offer.offering();
             if state.runs(active) && idle && self.tokens.exists() {
-                state.phase = Phase::Idle;
+                state.retire(active);
                 drop(state);
                 self.changed.notify_all();
                 return;
@@ -185,10 +237,50 @@ impl Portal {
         }
     }
 
-    async fn close(&self, session: &Session<RemoteDesktop>) {
-        if let Err(error) = quick(session.close()).await {
-            tracing::debug!(%error, "closing a portal session failed");
+    /// Closes `session`, which stays in [`State::unclosed`] until the
+    /// portal confirms it: by closing it, or by having no such session. On
+    /// a broken connection, closing the connection ends it, and only then
+    /// is the backend lost (and replaced): the bus ends a connection's
+    /// sessions with it, which a failed write alone may not.
+    async fn close(&self, session: &Arc<Session<RemoteDesktop>>) {
+        let closed = match quick(session.close()).await {
+            Ok(()) => true,
+            Err(error) if gone(&error) => true,
+            Err(error) if super::broken(&error) => {
+                let connection = self.remote.connection().clone();
+                let ended = quick(async { Ok(connection.close().await?) }).await.is_ok();
+                if ended {
+                    self.failed(error);
+                }
+                ended
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the portal did not confirm closing a session");
+                false
+            }
+        };
+        self.update(|state| {
+            state.closing.retain(|open| !Arc::ptr_eq(open, session));
+            if !closed {
+                state.unclosed.push(Arc::clone(session));
+            }
+        });
+    }
+
+    /// Closes again, in the background, the sessions whose close went
+    /// unconfirmed. The caller holds the state lock.
+    pub(super) fn reclose(self: &Arc<Self>, state: &mut State) {
+        let unclosed = std::mem::take(&mut state.unclosed);
+        if unclosed.is_empty() {
+            return;
         }
+        state.closing.extend(unclosed.iter().cloned());
+        let portal = Arc::clone(self);
+        self.handle.spawn(async move {
+            for session in &unclosed {
+                portal.close(session).await;
+            }
+        });
     }
 
     /// A restore nobody asked for must not show the dialog, so it starts
@@ -252,6 +344,18 @@ impl Portal {
         }
     }
 
+    /// A start that sharing going off or the core stopping cut short: back
+    /// to idle, with nothing to say about it.
+    fn cut_short(&self) -> Ended {
+        self.update(|state| {
+            if matches!(state.phase, Phase::Starting { .. }) {
+                state.phase = Phase::Idle;
+            }
+            state.asked = false;
+        });
+        Ended::Closed
+    }
+
     fn give_up(&self, note: Note, requested: bool) -> Ended {
         tracing::info!(?note, "the portal session did not start");
         let mut again = false;
@@ -268,11 +372,12 @@ impl Portal {
     /// back. Closing a failed session also takes down a dialog it showed.
     async fn start(
         &self,
-        session: &Session<RemoteDesktop>,
+        session: &Arc<Session<RemoteDesktop>>,
         requested: bool,
         closed: &mut (impl Stream + Unpin),
+        generation: u64,
     ) -> Result<(Layout, bool), Note> {
-        let started = self.started(session, requested, closed).await;
+        let started = self.started(session, requested, closed, generation).await;
         if started.is_err() {
             self.close(session).await;
         }
@@ -285,6 +390,7 @@ impl Portal {
         session: &Session<RemoteDesktop>,
         requested: bool,
         closed: &mut (impl Stream + Unpin),
+        generation: u64,
     ) -> Result<(Layout, bool), Note> {
         let token = self.tokens.load().map(|saved| saved.token);
         // A refused or unknown token is spent; the next start asks.
@@ -305,11 +411,11 @@ impl Portal {
         let limit = (!requested).then_some(RESTORE_LIMIT);
         // A stream's position names its output only if none moved while the
         // desktop started it.
-        let start = self.start_within(session, closed, limit);
-        let (started, outputs) = self.steady(start).await;
-        // Outputs cut short by the stop must not replace the saved approval.
-        if self.stopping() {
-            return Err(Note::Failed(STOPPING.into()));
+        let start = self.start_within(session, closed, limit, generation);
+        let (started, outputs) = self.steady(start, generation).await;
+        // Outputs cut short by the end must not replace the saved approval.
+        if self.ending(generation) {
+            return Err(Note::Failed(CLOSING.into()));
         }
         let Some(started) = started else {
             self.tokens.store(None);
@@ -406,8 +512,9 @@ impl Portal {
         session: &Session<RemoteDesktop>,
         closed: &mut (impl Stream + Unpin),
         limit: Option<Duration>,
+        generation: u64,
     ) -> Option<ashpd::Result<SelectedDevices>> {
-        if self.stopping() {
+        if self.ending(generation) {
             return Some(Err(ashpd::Error::NoResponse));
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -460,7 +567,7 @@ impl Portal {
                     }
                 }
                 _ = closed.next() => Ok(None),
-                () = self.stopped() => Ok(None),
+                () = self.ended(generation) => Ok(None),
             }
         };
         let answered = match limit {
@@ -477,7 +584,7 @@ impl Portal {
             Ok(Some(selected)) => Some(Ok(selected)),
             Ok(None) => {
                 tracing::info!(
-                    stopping = self.stopping(),
+                    ending = self.ending(generation),
                     "the portal session closed while starting"
                 );
                 self.withdraw(&request).await;
@@ -594,6 +701,24 @@ pub(super) async fn quick<T>(
         .unwrap_or(Err(ashpd::Error::NoResponse))
 }
 
+/// Whether a call's error says the portal has no such session: it closed
+/// it already, or is not running. A call that may never have reached the
+/// portal says neither.
+fn gone(error: &ashpd::Error) -> bool {
+    use zbus::fdo::Error as Fdo;
+    let ashpd::Error::Portal(ashpd::PortalError::ZBus(zbus::Error::FDO(error))) = error else {
+        return false;
+    };
+    matches!(
+        **error,
+        Fdo::UnknownMethod(_)
+            | Fdo::UnknownObject(_)
+            | Fdo::UnknownInterface(_)
+            | Fdo::ServiceUnknown(_)
+            | Fdo::NameHasNoOwner(_)
+    )
+}
+
 /// The Linux input event code (`BTN_*`).
 fn button_code(button: Button) -> i32 {
     match button {
@@ -625,5 +750,32 @@ mod tests {
         assert_eq!(button_code(Button::Forward), 276);
         assert_eq!(key_state(Action::Down), KeyState::Pressed);
         assert_eq!(key_state(Action::Up), KeyState::Released);
+    }
+
+    #[test]
+    fn only_a_portal_without_the_session_confirms_a_close() {
+        let bus = |error| {
+            ashpd::Error::Portal(ashpd::PortalError::ZBus(zbus::Error::FDO(Box::new(error))))
+        };
+        // What xdg-desktop-portal answers for a session it closed already.
+        let closed =
+            "Object does not exist at path “/org/freedesktop/portal/desktop/session/1_99/gone”";
+        assert!(gone(&bus(zbus::fdo::Error::UnknownMethod(closed.into()))));
+        assert!(gone(&bus(zbus::fdo::Error::ServiceUnknown(String::new()))));
+        assert!(!gone(&bus(zbus::fdo::Error::LimitsExceeded(String::new()))));
+        assert!(!gone(&bus(zbus::fdo::Error::NoReply(String::new()))));
+        assert!(!gone(&ashpd::Error::NoResponse));
+        assert!(!gone(&ashpd::Error::Portal(ashpd::PortalError::Failed(
+            String::new()
+        ))));
+        // Nor does a broken connection, which loses the backend instead.
+        let reset = || {
+            let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+            ashpd::Error::Portal(ashpd::PortalError::ZBus(zbus::Error::InputOutput(
+                Arc::new(reset),
+            )))
+        };
+        assert!(!gone(&reset()));
+        assert!(super::super::broken(&reset()));
     }
 }

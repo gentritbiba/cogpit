@@ -329,6 +329,90 @@ async fn leaving_cancels_input_still_queued() {
 }
 
 #[tokio::test]
+async fn a_release_of_input_stops_queued_input_and_lets_go_of_held_keys() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    let fake = state.fake().unwrap();
+    viewer.text().await;
+    viewer.frame().await;
+    viewer
+        .send(json!({ "type": "input", "events": [{ "type": "key", "code": "ShiftLeft", "action": "down" }] }))
+        .await;
+    until(|| fake.events().len() == 1).await;
+    let drag =
+        json!({ "type": "drag", "from": { "x": 0.1, "y": 0.1 }, "to": { "x": 0.9, "y": 0.9 } });
+    let batch = json!({ "type": "input", "events": vec![drag; 30] });
+    viewer.send(batch.clone()).await;
+    viewer.send(batch).await;
+    until(|| fake.events().len() >= 4).await;
+
+    assert_eq!(
+        post(&state, "/release", json!({ "scope": "input" }))
+            .await
+            .status,
+        204
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let events = fake.events();
+    assert!(
+        events.len() < 1 + 30 * 13,
+        "{} events: input kept running",
+        events.len()
+    );
+    let tail: Vec<Value> = events[events.len() - 2..]
+        .iter()
+        .map(|recorded| serde_json::to_value(&recorded.event).unwrap())
+        .collect();
+    assert!(
+        tail.contains(&json!({ "type": "key", "code": "ShiftLeft", "action": "up" })),
+        "Shift still down: {tail:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fake.events().len(), events.len(), "input went on");
+
+    // The viewer stays; input it sends after the release runs.
+    viewer
+        .send(json!({ "type": "input", "events": [{ "type": "press", "keys": ["KeyA"] }] }))
+        .await;
+    until(|| fake.events().len() == events.len() + 2).await;
+}
+
+#[tokio::test]
+async fn sharing_going_off_ends_every_stream_and_the_next_opens_again() {
+    let (state, _data) = state("fake");
+    let addr = serve(state.clone()).await;
+    let fake = state.fake().unwrap();
+    let mut first = Viewer::connect(addr, "").await;
+    first.text().await;
+    first.frame().await;
+    // One that watches nothing yet has no capture to lose.
+    let mut second = Viewer::connect(addr, "?display=nope").await;
+    second.text().await;
+    assert_eq!(second.text().await["code"], "SCREEN_DISPLAY_NOT_FOUND");
+    assert_eq!(fake.active_captures(), 1);
+
+    assert_eq!(
+        post(&state, "/release", json!({ "scope": "all" }))
+            .await
+            .status,
+        204
+    );
+    for viewer in [&mut first, &mut second] {
+        loop {
+            match viewer.receive(WAIT).await {
+                Some(Incoming::Closed) => break,
+                Some(_) => continue,
+                None => panic!("the stream stayed open"),
+            }
+        }
+    }
+    until(|| fake.active_captures() == 0).await;
+
+    let mut again = Viewer::connect(addr, "").await;
+    again.text().await;
+    again.frame().await;
+}
+
+#[tokio::test]
 async fn two_viewers_share_one_capture() {
     let (state, _data) = state("fake");
     let addr = serve(state.clone()).await;

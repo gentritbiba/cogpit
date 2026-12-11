@@ -243,7 +243,8 @@ to it after deciding access and the sharing mode, which core never sees.
   again while nothing is available. `fake` (two synthetic displays that record
   input) is chosen only by the boot config; tests read what it recorded at
   `/fake/events` and end its captures as a person would with `/fake/stop`
-  (`?display=` for one display).
+  (`?display=` for one display). Those two routes exist only in a core the
+  fake runs in.
 - **X11** (`backend/x11/`, `x11rb` over the X socket): RandR 1.5 monitors,
   frames through MIT-SHM `GetImage` (plain `GetImage` without it) woken by
   DAMAGE, the pointer drawn in from XFixes, input through XTest, text the
@@ -274,9 +275,9 @@ to it after deciding access and the sharing mode, which core never sees.
   with `SCREEN_STOPPED`, and the next capture, screenshot, input or clipboard
   request answers it once (the clipboard only where the desktop offers one):
   that report turns sharing off on the server when nobody was watching. The
-  stop is then cleared, so sharing turned back on restores from the token
-  without a dialog. A permission request clears it without a report; status
-  leaves it. Until then no screenshot is taken and nothing restores. A core
+  stop is then cleared, and sharing going off (`/release`) forgets it too, so
+  sharing turned back on restores from the token without a dialog. A
+  permission request clears it without a report; status leaves it. Until then no screenshot is taken and nothing restores. A core
   that stops normally closes the session first, and takes down a dialog its
   start still shows; a killed core cannot.
 - **macOS** (`backend/macos/`, the `objc2` crates): one ScreenCaptureKit stream
@@ -302,14 +303,46 @@ to it after deciding access and the sharing mode, which core never sees.
   (`ScreenError::Stopped`), every capture ends at once and none reopens for
   the viewers it had: their screenshots answer and their streams close with
   `SCREEN_STOPPED` (409), and the TS server turns sharing off.
-- **Stopping**: when the core's stdin closes, the crate closes every capture,
-  then calls the backend's `shutdown` hook once, and probes nothing after.
-  Only the portal has something to close there.
+- **Releasing**: the TS server posts `/release` on every turn to off (`scope:
+  "all"`) and from control to view (`"input"`), in order, and holds every
+  later screen request until it is answered. At once, `input` stops running
+  input between steps (a pause too) and drops what is queued, over HTTP and on
+  every stream; an HTTP request it cut short answers 503 saying part of it may
+  have run. `all` also ends every stream and capture. What is left runs on the
+  release worker, a thread started with the core, one release at a time; a
+  release it cannot finish (a panic) leaves nothing able to open on the
+  desktop (503) until a later `all` finishes. Once the requests' work admitted
+  before the release that may open something on the desktop (resolving a
+  display, a capture, the clipboard, a live status) is done, every key and
+  button any source holds goes up (including what HTTP input left down between
+  requests), and with `all` the backend's `release` hook runs. The portal's
+  ends the sessions and screenshot demand that came before it and waits for
+  their close, drops its kept layout and forgets a reported stop, so the next
+  request restores from the token. A session taken out of use is kept until
+  the portal confirms its close, by answering it or by having no such session
+  (on a broken connection, closing the connection ends it, and only then loses
+  the backend): none starts beside it (a request waits for a close under way,
+  then gets 503, the previous session is still closing), and a refused start
+  closes it again. The answer waits for the worker at most 0.9 s; work
+  admitted after the release that needs the backend waits until it is done, so
+  a new session never races the old one's close, and work admitted before that
+  gets there after is refused with 503. It never probes for a backend.
+- **Status** starts nothing: it lists `Backend::known_displays` (the
+  portal's kept layout, empty without a session) unless asked for
+  `/status?live=1`, which lists the displays as requests find them and may
+  restore the portal's session. The TS server asks for `live` only while
+  sharing is on.
+- **Stopping**: when the core's stdin closes, the crate stops input and
+  every stream, lets go of what input holds (giving that 300 ms), closes
+  every capture for good, calls the backend's `shutdown` hook once and
+  probes nothing after. It waits for no request. Only the portal has something to close there,
+  and it refuses every call after.
 - **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
   `text`) and composites (`click`, `drag`, `press`) the crate expands, with
   coordinates normalized to the display. Keys are W3C `code` names, mapped per
-  platform in `src/keys/`. A stream that closes lets go of keys and buttons it
-  still holds.
+  platform in `src/keys/`. `text` runs in steps of at most 32 characters, so
+  a release lands between them. A stream that closes lets go of keys and
+  buttons it still holds.
 - **Static Linux core**: the released Linux core is a static musl binary, so
   Linux backends use pure-Rust protocol crates only; nothing links or dlopens
   libX11, libwayland, libpipewire or any other C library.
