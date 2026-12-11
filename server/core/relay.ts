@@ -27,6 +27,8 @@ export interface CoreRelayHooks {
   toCore?(data: RawData, isBinary: boolean): RawData | string | null
   /** Runs on every core frame before it reaches the client; false drops it. */
   toClient?(data: RawData, isBinary: boolean): boolean
+  /** Waited for, once the core is up, before the core socket opens. */
+  ready?(): Promise<void>
 }
 
 /** A received close code that may also be sent: 1005, 1006 and 1015 never go on the wire. */
@@ -101,7 +103,8 @@ export function relayToCore(
   client.on("error", () => close(CLOSE_INTERNAL_ERROR))
 
   void whenCoreReady().then(
-    (endpoint) => {
+    async (endpoint) => {
+      await hooks.ready?.()
       if (closing) return
       let socket: WebSocket
       try {

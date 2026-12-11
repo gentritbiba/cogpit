@@ -13,6 +13,7 @@ import { mayActHostWide } from "../edition"
 import type { AuthorizableSocketManager, SocketAuthorizer } from "../pty-authorization"
 import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenStoppedBySystem } from "./service"
 import { screenCallerFrom } from "./caller"
+import { screenReleasesSettled } from "./core"
 import { screenMode, sharingGeneration } from "./settings"
 import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState, type ScreenOffNotice } from "./state"
 
@@ -97,6 +98,7 @@ export class ScreenSocketManager {
     }
 
     connection.relay = relayToCore(ws, req, streamPath(req), {
+      ready: screenReleasesSettled,
       toCore: (data, isBinary) => (authorized(true) ? this.toCore(connection, data, isBinary) : null),
       toClient: (data, isBinary) => {
         if (!authorized(false)) return false

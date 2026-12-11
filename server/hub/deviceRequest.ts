@@ -84,7 +84,10 @@ export function sendDeviceRequest(input: DeviceHttpRequest): Promise<DeviceHttpR
       response.on("data", (chunk: Buffer) => {
         length += chunk.length
         if (length > limit) {
-          response.destroy(new DeviceResponseTooLargeError(input.device.name, limit))
+          // Rejected first: destroying the response emits "aborted" before its error.
+          const tooLarge = new DeviceResponseTooLargeError(input.device.name, limit)
+          reject(tooLarge)
+          response.destroy(tooLarge)
           return
         }
         chunks.push(chunk)

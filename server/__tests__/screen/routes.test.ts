@@ -16,12 +16,17 @@ import { FAKE_STATUS, FakeScreenCore } from "./fakeCore"
 
 const hoisted = vi.hoisted(() => ({
   endpoint: null as CoreEndpoint | null,
+  /** While set, the core is not ready yet: calls wait for it, as through a core restart. */
+  coreReady: null as Promise<void> | null,
   admin: true,
   telemetry: vi.fn(),
 }))
 vi.mock("../../core/supervisor", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../core/supervisor")>()),
-  whenCoreReady: async () => hoisted.endpoint!,
+  whenCoreReady: async () => {
+    await hoisted.coreReady
+    return hoisted.endpoint!
+  },
 }))
 vi.mock("../../edition", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../edition")>()),
@@ -247,12 +252,12 @@ describe("agent presence and activity", () => {
     await setScreenMode("control")
     const admitted = screenAdmission()
     await setScreenMode("off")
-    noteAgent({ sessionId: "late", label: "this computer" }, admitted, { summary: "Clicked" })
+    noteAgent({ sessionId: "late", label: "this computer" }, admitted, true, { summary: "Clicked" })
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
     await setScreenMode("control")
-    noteAgent({ sessionId: "late", label: "this computer" }, admitted, { summary: "Clicked" })
+    noteAgent({ sessionId: "late", label: "this computer" }, admitted, true, { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([])
-    noteAgent({ sessionId: "current", label: "this computer" }, screenAdmission(), { summary: "Clicked" })
+    noteAgent({ sessionId: "current", label: "this computer" }, screenAdmission(), true, { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "current" })])
   })
 
@@ -743,25 +748,97 @@ describe("the core's side of a change of mode", () => {
     expect(screenHostState().mode).toBe("off")
   })
 
-  it("does not hand over a screenshot or the clipboard read while sharing went off, even once it is on again", async () => {
-    for (const [route, path] of [["GET /v1/screen/screenshot", "/screenshot"], ["GET /v1/screen/clipboard", "/clipboard"]] as const) {
-      await setScreenMode("control")
-      core.hold.add(route)
-      const reading = api(path, { headers: agentHeader("agent-late") })
-      await until(() => core.requests.some((request) => `${request.method} ${request.path}` === route), "the read at the core")
-      try {
-        await setScreenMode("off")
-        await setScreenMode("control")
-      } finally {
-        core.hold.clear()
-        core.release()
-      }
-      const answer = await reading
-      expect(answer.status).toBe(403)
-      expect(await answer.json()).toMatchObject({ code: "SCREEN_DISABLED", error: expect.stringContaining("so it is not returned") })
-      expect(screenHostState().presence).toEqual([])
-      await setScreenMode("off")
+  it.each([
+    ["the screenshot", ["off"], "SCREEN_DISABLED", "GET /v1/screen/screenshot", "/screenshot"],
+    ["the screenshot", ["off", "control"], "SCREEN_DISABLED", "GET /v1/screen/screenshot", "/screenshot"],
+    ["the clipboard", ["off"], "SCREEN_DISABLED", "GET /v1/screen/clipboard", "/clipboard"],
+    ["the clipboard", ["off", "control"], "SCREEN_DISABLED", "GET /v1/screen/clipboard", "/clipboard"],
+    ["the clipboard", ["view"], "SCREEN_VIEW_ONLY", "GET /v1/screen/clipboard", "/clipboard"],
+  ] as const)("does not hand over %s read while sharing went %j", async (_what, modes, code, route, path) => {
+    await setScreenMode("control")
+    core.hold.add(route)
+    const reading = api(path, { headers: agentHeader("agent-late") })
+    await until(() => core.requests.some((request) => `${request.method} ${request.path}` === route), "the read at the core")
+    try {
+      for (const mode of modes) await setScreenMode(mode)
+    } finally {
+      core.hold.clear()
+      core.release()
     }
+    const answer = await reading
+    expect(answer.status).toBe(403)
+    expect(await answer.json()).toMatchObject({ code, error: expect.stringContaining("so it is not returned") })
+    expect(screenHostState().presence.filter((each) => each.sessionId === "agent-late" && each.control)).toEqual([])
+    if (modes[0] === "off") expect(screenHostState().presence).toEqual([])
+  })
+
+  describe("while the core is not ready", () => {
+    let ready: () => void = () => undefined
+    beforeEach(() => {
+      hoisted.coreReady = new Promise<void>((resolve) => {
+        ready = resolve
+      })
+    })
+    afterEach(() => {
+      hoisted.coreReady = null
+      ready()
+    })
+
+    it.each([
+      ["view", "SCREEN_VIEW_ONLY"],
+      ["off", "SCREEN_DISABLED"],
+    ] as const)("sends nothing let in under control once sharing went %s", async (mode, code) => {
+      await setScreenMode("control")
+      const input = postInput({ events: [{ type: "text", text: "late" }] }, agentHeader("agent-wait"))
+      const write = putClipboard("late", agentHeader("agent-wait"))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await setScreenMode(mode)
+      ready()
+      for (const answer of [await input, await write]) {
+        expect(answer.status).toBe(403)
+        expect(await answer.json()).toMatchObject({ code, error: expect.stringContaining("so nothing was done") })
+      }
+      expect(core.requests.filter((request) => request.path === "/v1/screen/input" || request.path === "/v1/screen/clipboard")).toEqual([])
+      expect(screenHostState().presence).toEqual([])
+    })
+
+    it("sends nothing from a sharing session that ended, even once sharing is on again", async () => {
+      await setScreenMode("control")
+      const shot = api("/screenshot", { headers: agentHeader("agent-wait") })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await setScreenMode("off")
+      await setScreenMode("control")
+      ready()
+      expect((await shot).status).toBe(403)
+      expect(core.requests.filter((request) => request.path === "/v1/screen/screenshot")).toEqual([])
+    })
+
+    it("asks for the live displays only if sharing is still on when the status goes out", async () => {
+      await setScreenMode("view")
+      const status = api("/status")
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await setScreenMode("off")
+      ready()
+      expect((await status).status).toBe(200)
+      expect(core.requests.filter((request) => request.path === "/v1/screen/status").map((request) => request.search)).toEqual([""])
+    })
+  })
+
+  it("holds new work for the core until an earlier release is answered", async () => {
+    await setScreenMode("control")
+    core.hold.add("POST /v1/screen/release")
+    await api("/stop", { method: "POST" })
+    await setScreenMode("view")
+    const shot = api("/screenshot")
+    const viewer = await openViewer()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(core.requests.filter((request) => request.path === "/v1/screen/screenshot")).toEqual([])
+    expect(core.streamQueries).toEqual([])
+    core.hold.clear()
+    core.release()
+    expect((await shot).status).toBe(200)
+    await until(() => core.streamQueries.length === 1, "the stream at the core")
+    viewer.ws.close()
   })
 
   it("says an action the core did not answer in time may still be running, not that the core is down", async () => {
@@ -775,6 +852,9 @@ describe("the core's side of a change of mode", () => {
       expect(error).toContain("may still be running")
       expect(error).toContain("Take a screenshot")
       expect(error).not.toContain("not running")
+      // The input went out and may be typing: whoever sent it counts as controlling.
+      expect(screenHostState().presence).toEqual([expect.objectContaining({ label: "this computer", control: true })])
+      expect(screenHostState().agentActivity).toBeNull()
     } finally {
       __setScreenCoreTimeoutForTest()
       core.release()

@@ -1,6 +1,6 @@
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http"
 
-import { whenCoreReady } from "../core"
+import { whenCoreReady, type CoreEndpoint } from "../core"
 import { CORE_SECRET_HEADER } from "../core/protocol"
 
 export interface CoreAnswer {
@@ -20,13 +20,32 @@ export class CoreTimeoutError extends Error {
   }
 }
 
+/** Releases not yet answered; work for the core waits behind them, so a late one never ends newer work. */
+let releases: Promise<void> = Promise.resolve()
+
+/** Once no release is outstanding, including any asked for while waiting. */
+export async function screenReleasesSettled(): Promise<void> {
+  for (let settled: Promise<void> | null = null; settled !== releases;) {
+    settled = releases
+    await settled
+  }
+}
+
 /**
  * One buffered request to the core's `/v1/screen` routes, for calls the server
  * makes itself: the status it merges with its own state, input it reads first,
  * and the `cogpit-session screen` commands. A JSON `body` is sent as JSON.
+ * A `path` given as a function is read just before the request goes out, once
+ * the core is up and every release before it answered; it may throw to send
+ * nothing, which is how a call is checked against the mode at that moment.
  */
-export async function screenCoreRequest(method: string, path: string, body?: unknown): Promise<CoreAnswer> {
+export async function screenCoreRequest(method: string, path: string | (() => string), body?: unknown): Promise<CoreAnswer> {
   const endpoint = await whenCoreReady()
+  await screenReleasesSettled()
+  return send(endpoint, method, typeof path === "string" ? path : path(), body)
+}
+
+function send(endpoint: CoreEndpoint, method: string, path: string, body: unknown): Promise<CoreAnswer> {
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
   return new Promise((resolve, reject) => {
     const request = httpRequest({
@@ -53,11 +72,16 @@ export async function screenCoreRequest(method: string, path: string, body?: unk
 
 /**
  * Tell the core to let go of what the mode no longer allows: `input` cancels
- * running and queued input, `all` also ends every capture. Not waited for, and
- * a failure changes nothing: the mode is already in effect on the server.
+ * running and queued input, `all` also ends every capture. The mode change
+ * does not wait for it, and a failure changes nothing: the mode is already in
+ * effect on the server. Releases go out in order, and new work waits for them.
  */
 export function releaseScreenCore(scope: "all" | "input"): void {
-  screenCoreRequest("POST", "/release", { scope }).catch(() => undefined)
+  const before = releases
+  releases = (async () => {
+    await before
+    await send(await whenCoreReady(), "POST", "/release", { scope })
+  })().catch(() => undefined)
 }
 
 export function __setScreenCoreTimeoutForTest(ms = CORE_TIMEOUT_MS): void {

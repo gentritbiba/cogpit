@@ -71,12 +71,43 @@ function coreError(answer: CoreAnswer): ScreenRefusal {
 
 const CORE_TIMEOUT_MESSAGE = "The screen did not answer in time, and what was asked may still be running. Take a screenshot to see where it stands before trying again."
 
-/** A call to the core, in the sharing session `admitted` (the one current when the call began). */
-async function core(method: string, path: string, body?: unknown, admitted = sharingGeneration()): Promise<CoreAnswer> {
+type Needed = Exclude<ScreenMode, "off">
+
+/** Why a call let in under `admitted` may no longer act or answer: sharing went off since, or control was taken away. */
+function admissionLost(admitted: ScreenAdmission, needed: Needed): "SCREEN_DISABLED" | "SCREEN_VIEW_ONLY" | null {
+  if (screenMode() === "off" || admitted.generation !== sharingGeneration()) return "SCREEN_DISABLED"
+  if (needed === "control" && (screenMode() !== "control" || admitted.controlDrops !== screenAdmission().controlDrops)) return "SCREEN_VIEW_ONLY"
+  return null
+}
+
+/** What a call was let in under, checked again as it goes out, when `sent` runs. */
+interface AdmittedCall {
+  admitted: ScreenAdmission
+  needed: Needed
+  sent?: () => void
+}
+
+/**
+ * A call to the core. One `admitted` under a mode goes out only if that still
+ * holds once the core is ready for it; a `SCREEN_STOPPED` answer ends the
+ * sharing session the call began in.
+ */
+async function core(method: string, path: string | (() => string), body?: unknown, call?: AdmittedCall): Promise<CoreAnswer> {
+  const resolve = call
+    ? () => {
+      const lost = admissionLost(call.admitted, call.needed)
+      if (lost === "SCREEN_DISABLED") throw new ScreenRefusal(403, lost, "Screen sharing was turned off before this reached the screen, so nothing was done.")
+      if (lost) throw new ScreenRefusal(403, lost, "Control of the screen was taken away before this reached it, so nothing was done.")
+      call.sent?.()
+      return typeof path === "string" ? path : path()
+    }
+    : path
+  const admitted = call?.admitted.generation ?? sharingGeneration()
   let answer: CoreAnswer
   try {
-    answer = await screenCoreRequest(method, path, body)
+    answer = await screenCoreRequest(method, resolve, body)
   } catch (error) {
+    if (error instanceof ScreenRefusal) throw error
     if (error instanceof CoreTimeoutError) throw new ScreenRefusal(504, "SCREEN_UNAVAILABLE", CORE_TIMEOUT_MESSAGE)
     throw new ScreenRefusal(503, "SCREEN_UNAVAILABLE", `Cogpit core is not running: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -116,8 +147,9 @@ export function noteCoreStatus(status: ScreenCoreStatus): void {
  */
 async function screenCoreStatus(): Promise<ScreenCoreStatus> {
   try {
-    const live = screenMode() === "off" ? "" : "?live=1"
-    const status = JSON.parse((await core("GET", `/status${live}`)).body.toString("utf-8")) as ScreenCoreStatus
+    // Decided as the request goes out, so one that waited for the core asks for what is allowed then.
+    const path = () => (screenMode() === "off" ? "/status" : "/status?live=1")
+    const status = JSON.parse((await core("GET", path)).body.toString("utf-8")) as ScreenCoreStatus
     noteCoreStatus(status)
     return status
   } catch (error) {
@@ -215,12 +247,16 @@ function summarizeInput(input: ScreenInputRequest): AgentInput {
   return { summary: summary ?? "Sent input", ...(point ? { point, ...(display ? { display } : {}) } : {}) }
 }
 
-/** Send input to the screen: the caller counts as controlling it, and its input is the activity the panel captions. */
+/**
+ * Send input to the screen. The caller counts as controlling it once the input
+ * goes out, since it may act even if the core never answers; what it did is
+ * the panel's caption once the core says it was done.
+ */
 export async function sendScreenInput(input: ScreenInputRequest, caller: ScreenCaller): Promise<void> {
   requireScreenMode("control")
   const admitted = screenAdmission()
-  await core("POST", "/input", input, admitted.generation)
-  noteAgent(caller, admitted, summarizeInput(input))
+  await core("POST", "/input", input, { admitted, needed: "control", sent: () => noteAgent(caller, admitted, true) })
+  noteAgent(caller, admitted, true, summarizeInput(input))
 }
 
 export interface ScreenShot {
@@ -265,11 +301,10 @@ export function screenShotQuery(options: ScreenShotOptions): string {
   return query.size ? `?${query}` : ""
 }
 
-/** What the screen showed is not handed over once sharing went off while the core fetched it, even if it is on again. */
-function requireStillShared(admitted: ScreenAdmission, what: string): void {
-  if (admitted.generation !== sharingGeneration()) {
-    throw new ScreenRefusal(403, "SCREEN_DISABLED", `Screen sharing was turned off while ${what} was read, so it is not returned.`)
-  }
+/** What the screen showed is not handed over once sharing went off (or, for `control`, control was taken away) while the core read it. */
+function requireStillAdmitted(admitted: ScreenAdmission, needed: Needed, what: string): void {
+  const lost = admissionLost(admitted, needed)
+  if (lost) throw new ScreenRefusal(403, lost, `Screen sharing was ${lost === "SCREEN_DISABLED" ? "turned off" : "turned down to view only"} while ${what} was read, so it is not returned.`)
 }
 
 /**
@@ -279,8 +314,8 @@ function requireStillShared(admitted: ScreenAdmission, what: string): void {
 export async function takeScreenshot(search: string, caller: ScreenCaller): Promise<ScreenShot> {
   requireScreenMode("view")
   const admitted = screenAdmission()
-  const answer = await core("GET", `/screenshot${search}`, undefined, admitted.generation)
-  requireStillShared(admitted, "the screenshot")
+  const answer = await core("GET", `/screenshot${search}`, undefined, { admitted, needed: "view" })
+  requireStillAdmitted(admitted, "view", "the screenshot")
   noteAgent(caller, admitted)
   return screenShotFrom(answer)
 }
@@ -289,8 +324,8 @@ export async function takeScreenshot(search: string, caller: ScreenCaller): Prom
 export async function readScreenClipboard(caller: ScreenCaller): Promise<string | null> {
   requireScreenMode("control")
   const admitted = screenAdmission()
-  const answer = await core("GET", "/clipboard", undefined, admitted.generation)
-  requireStillShared(admitted, "the clipboard")
+  const answer = await core("GET", "/clipboard", undefined, { admitted, needed: "control" })
+  requireStillAdmitted(admitted, "control", "the clipboard")
   noteAgent(caller, admitted)
   const text = (JSON.parse(answer.body.toString("utf-8")) as { text?: unknown }).text
   return typeof text === "string" ? text : null
@@ -300,8 +335,8 @@ export async function readScreenClipboard(caller: ScreenCaller): Promise<string 
 export async function writeScreenClipboard(text: string, caller: ScreenCaller): Promise<void> {
   requireScreenMode("control")
   const admitted = screenAdmission()
-  await core("PUT", "/clipboard", { text }, admitted.generation)
-  noteAgent(caller, admitted, { summary: "Replaced the clipboard" })
+  await core("PUT", "/clipboard", { text }, { admitted, needed: "control", sent: () => noteAgent(caller, admitted, true) })
+  noteAgent(caller, admitted, true, { summary: "Replaced the clipboard" })
 }
 
 /** Stop: every screen socket closes and sharing turns off until a person turns it on again. */

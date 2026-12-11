@@ -41,7 +41,7 @@ type Listener = (state: ScreenHostState, notice?: ScreenOffNotice) => void
 const listeners = new Set<Listener>()
 const people = new Map<object, ScreenPresence>()
 const agents = new Map<string, AgentPresence>()
-let activity: ScreenAgentActivity | null = null
+let caption: ScreenAgentActivity | null = null
 let expiryTimer: ReturnType<typeof setTimeout> | null = null
 let backend: ScreenBackend | null = null
 let now = () => Date.now()
@@ -70,7 +70,7 @@ export function screenHostState(): ScreenHostState {
       control: at - agent.inputAt < AGENT_PRESENCE_MS,
     })
   }
-  return { mode: screenMode(), presence, agentActivity: activity }
+  return { mode: screenMode(), presence, agentActivity: caption }
 }
 
 /** Hear every change of mode, presence or agent activity. */
@@ -174,13 +174,13 @@ export interface AgentInput {
 }
 
 /**
- * A caller watched (`input` absent: a screenshot or a clipboard read) or
- * controlled the screen: it counts as present for {@link AGENT_PRESENCE_MS},
- * and its input becomes the activity the panel captions. `admitted` is what
- * the call started under: one that finished after Stop, even once sharing is
- * on again, is not counted.
+ * A caller watched (a screenshot or a clipboard read) or controlled the screen
+ * (`control`): it counts as present for {@link AGENT_PRESENCE_MS}, and
+ * `activity`, what its input did, is what the panel captions. `admitted` is
+ * what the call started under: one that finished after Stop, even once sharing
+ * is on again, is not counted.
  */
-export function noteAgent(caller: ScreenCaller, admitted: ScreenAdmission, input?: AgentInput): void {
+export function noteAgent(caller: ScreenCaller, admitted: ScreenAdmission, control = false, activity?: AgentInput): void {
   if (screenMode() === "off" || admitted.generation !== sharingGeneration()) return
   // Input let in before the mode went below control, even if it is back up, counts only as being there.
   const controlling = admitted.controlDrops === controlDrops && screenMode() === "control"
@@ -201,14 +201,14 @@ export function noteAgent(caller: ScreenCaller, admitted: ScreenAdmission, input
   }
   const name = cleanActorLabel(caller.name)
   if (name) agent.name = name
-  if (input && controlling) {
+  if (control && controlling) {
     agent.inputAt = at
-    activity = {
+    if (activity) caption = {
       ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
-      summary: input.summary,
+      summary: activity.summary,
       at: new Date(at).toISOString(),
-      ...(input.display ? { display: input.display } : {}),
-      ...(input.point ? { point: input.point } : {}),
+      ...(activity.display ? { display: activity.display } : {}),
+      ...(activity.point ? { point: activity.point } : {}),
     }
   } else {
     agent.shotAt = at
@@ -257,7 +257,7 @@ export async function setScreenMode(mode: ScreenMode, notice?: ScreenOffNotice):
     // Every viewer is disconnected with this change, so none is present in what it announces.
     people.clear()
     agents.clear()
-    activity = null
+    caption = null
     scheduleExpiry()
   }
   const announced = mode === "off" || screenMode() !== before
@@ -272,7 +272,7 @@ export async function setScreenMode(mode: ScreenMode, notice?: ScreenOffNotice):
 export function __resetScreenStateForTest(clock?: () => number): void {
   people.clear()
   agents.clear()
-  activity = null
+  caption = null
   backend = null
   notifying = false
   pending = null
