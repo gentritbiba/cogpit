@@ -65,6 +65,8 @@ struct FakeState {
     typed: [String; 2],
     events: Vec<RecordedEvent>,
     clipboard: Option<String>,
+    /// Bumped per display each time the person stops its open captures.
+    stops: [u64; 2],
 }
 
 #[derive(Default)]
@@ -100,6 +102,21 @@ impl FakeBackend {
     /// Captures open right now.
     pub fn active_captures(&self) -> usize {
         self.shared.captures.load(Ordering::SeqCst)
+    }
+
+    /// What the person at a real computer does from the system's own control:
+    /// the captures of `display` (every display without one) open now end
+    /// with [`ScreenError::Stopped`]. Captures opened later run normally.
+    pub fn stop_captures(&self, display: Option<&str>) -> Result<(), ScreenError> {
+        let only = display.map(|display| self.index(display)).transpose()?;
+        let mut state = self.shared.lock();
+        for (index, stops) in state.stops.iter_mut().enumerate() {
+            if only.is_none_or(|only| only == index) {
+                *stops += 1;
+            }
+        }
+        self.shared.changed.notify_all();
+        Ok(())
     }
 
     fn index(&self, display: &str) -> Result<usize, ScreenError> {
@@ -142,11 +159,13 @@ impl Backend for FakeBackend {
         _options: &CaptureOptions,
     ) -> Result<Box<dyn Capture>, ScreenError> {
         let index = self.index(display)?;
+        let stops = self.shared.lock().stops[index];
         self.shared.captures.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(FakeCapture {
             shared: self.shared.clone(),
             index,
             seen: None,
+            stops,
         }))
     }
 
@@ -197,18 +216,26 @@ struct FakeCapture {
     shared: Arc<Shared>,
     index: usize,
     seen: Option<u64>,
+    /// `FakeState::stops` when it opened.
+    stops: u64,
 }
 
 impl Capture for FakeCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
-        let index = self.index;
-        let seen = self.seen;
+        let (index, seen, stops) = (self.index, self.seen, self.stops);
         let state = self.shared.lock();
         let (state, _) = self
             .shared
             .changed
-            .wait_timeout_while(state, timeout, |state| Some(state.versions[index]) == seen)
+            .wait_timeout_while(state, timeout, |state| {
+                state.stops[index] == stops && Some(state.versions[index]) == seen
+            })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.stops[index] != stops {
+            return Err(ScreenError::Stopped(
+                "The person at this computer stopped the capture".into(),
+            ));
+        }
         if Some(state.versions[index]) == seen {
             return Ok(None);
         }

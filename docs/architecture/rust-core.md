@@ -241,7 +241,9 @@ to it after deciding access and the sharing mode, which core never sees.
   session (a system service), `backend/session.rs` looks for the user's in
   their runtime directory and `/tmp/.X11-unix`. Selection runs on first use and
   again while nothing is available. `fake` (two synthetic displays that record
-  input) is chosen only by the boot config.
+  input) is chosen only by the boot config; tests read what it recorded at
+  `/fake/events` and end its captures as a person would with `/fake/stop`
+  (`?display=` for one display).
 - **X11** (`backend/x11/`, `x11rb` over the X socket): RandR 1.5 monitors,
   frames through MIT-SHM `GetImage` (plain `GetImage` without it) woken by
   DAMAGE, the pointer drawn in from XFixes, input through XTest, text the
@@ -255,7 +257,10 @@ to it after deciding access and the sharing mode, which core never sees.
   Viewers see only the latest frame; each encodes it at its own size
   (`fast_image_resize`, then `jpeg-encoder`) and sends it only while fewer than
   two frames await its ack, at most `fps` a second. An idle screen sends
-  nothing.
+  nothing. When the person ends a capture from the system's own control
+  (`ScreenError::Stopped`), every capture ends at once and none reopens for
+  the viewers it had: their screenshots answer and their streams close with
+  `SCREEN_STOPPED` (409), and the TS server turns sharing off.
 - **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
   `text`) and composites (`click`, `drag`, `press`) the crate expands, with
   coordinates normalized to the display. Keys are W3C `code` names, mapped per

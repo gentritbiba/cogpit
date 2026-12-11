@@ -67,6 +67,24 @@ async fn an_unknown_backend_is_unavailable_everywhere() {
         501,
         "SCREEN_UNSUPPORTED",
     );
+    assert_error(
+        &post(&state, "/fake/stop", json!({})).await,
+        501,
+        "SCREEN_UNSUPPORTED",
+    );
+}
+
+#[tokio::test]
+async fn the_fake_stops_the_captures_of_displays_it_has() {
+    let (state, _data) = state("fake");
+    let one = post(&state, "/fake/stop?display=fake-2", json!({})).await;
+    assert_eq!(one.status, 204);
+    assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
+    assert_error(
+        &post(&state, "/fake/stop?display=nope", json!({})).await,
+        404,
+        "SCREEN_DISPLAY_NOT_FOUND",
+    );
 }
 
 #[tokio::test]
