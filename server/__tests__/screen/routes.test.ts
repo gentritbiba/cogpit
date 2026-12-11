@@ -36,7 +36,7 @@ import { registerScreenRoutes } from "../../routes/screen"
 import { screenActorHeader } from "../../screen/actorHeader"
 import { __resetScreenServiceForTest, screenStoppedBySystem } from "../../screen/service"
 import { __resetScreenSettingsForTest, sharingGeneration } from "../../screen/settings"
-import { __expireScreenAgentsForTest, __resetScreenStateForTest, AGENT_PRESENCE_MS, noteAgent, screenHostState, setScreenMode } from "../../screen/state"
+import { __expireScreenAgentsForTest, __resetScreenStateForTest, addPerson, AGENT_PRESENCE_MS, markPersonControl, noteAgent, onScreenState, screenHostState, setScreenMode } from "../../screen/state"
 import { authMiddleware, bodySizeLimit } from "../../security"
 import { attachSocketTransports, type SocketTransports } from "../../socketTransports"
 
@@ -306,6 +306,46 @@ describe("agent presence and activity", () => {
     expect(screenHostState().agentActivity?.point).toBeUndefined()
   })
 
+  it("counts nobody as controlling below control, until they send input again", async () => {
+    await setScreenMode("control")
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
+    viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "x" }] }))
+    await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-v"))
+    await until(() => screenHostState().presence.filter((each) => each.control).length === 2, "both controlling")
+
+    await setScreenMode("view")
+    expect(screenHostState().presence.map((each) => each.control)).toEqual([false, false])
+    await setScreenMode("control")
+    expect(screenHostState().presence.map((each) => each.control)).toEqual([false, false])
+    // Still present: the agent's input counts as being there.
+    expect(screenHostState().presence.find((each) => each.kind === "agent")).toBeDefined()
+    viewer.ws.close()
+  })
+
+  it("tells every listener a change made while it was being told, after the round, with the state as it is then", async () => {
+    await setScreenMode("control")
+    const key = {}
+    addPerson(key, { label: "someone" })
+    const seen: boolean[] = []
+    const first = onScreenState(() => markPersonControl(key))
+    const second = onScreenState((state) => seen.push(state.presence[0]!.control))
+    const postMessage = vi.fn()
+    const processWithPort = process as NodeJS.Process & { parentPort?: unknown }
+    processWithPort.parentPort = { postMessage }
+    try {
+      await setScreenMode("view")
+      await setScreenMode("control")
+      // The person was marked from inside the round that announced control: the next round says so.
+      expect(seen.at(-1)).toBe(true)
+      expect(postMessage).toHaveBeenLastCalledWith({ type: "screen-state", state: expect.objectContaining({ presence: [expect.objectContaining({ control: true })] }) })
+    } finally {
+      first()
+      second()
+      delete processWithPort.parentPort
+    }
+  })
+
   it("tells the Electron main process about every change", async () => {
     const postMessage = vi.fn()
     const processWithPort = process as NodeJS.Process & { parentPort?: unknown }
@@ -545,6 +585,39 @@ describe("/__screen", () => {
     await setScreenMode("view")
     await api("/screenshot?maxWidth=1e3&maxWidth=5&display=d2")
     expect(core.requests.at(-1)?.search).toBe("?maxWidth=1e3&maxWidth=5&display=d2")
+  })
+
+  it.each([
+    ["a stop from the system", "SCREEN_STOPPED"],
+    ["Stop", "SCREEN_DISABLED"],
+  ] as const)("tells every viewer the same, and leaves nobody present, when a close runs its handlers at once, as under Bun (%s)", async (_what, code) => {
+    await setScreenMode("view")
+    const viewers = [await openViewer(), await openViewer(), await openViewer()]
+    await until(() => viewers.every(({ messages }) => messages.some((message) => message.type === "state")), "every viewer's state")
+    expect(screenHostState().presence).toHaveLength(3)
+    const told: ScreenHostState[] = []
+    const unsubscribe = onScreenState((state) => told.push(state))
+    const postMessage = vi.fn()
+    const processWithPort = process as NodeJS.Process & { parentPort?: unknown }
+    processWithPort.parentPort = { postMessage }
+    const close = WebSocket.prototype.close
+    const synchronous = vi.spyOn(WebSocket.prototype, "close").mockImplementation(function (this: WebSocket, ...args: Parameters<WebSocket["close"]>) {
+      this.emit("close", args[0] ?? 1005, Buffer.from(String(args[1] ?? "")))
+      return close.apply(this, args)
+    })
+    try {
+      if (code === "SCREEN_STOPPED") core.stopStreams(1)
+      else expect((await api("/stop", { method: "POST" })).status).toBe(200)
+      for (const viewer of viewers) await expectToldOff(viewer, code)
+      for (const { messages } of viewers) expect(messages.at(-1)).toEqual({ type: "state", state: { mode: "off", presence: [], agentActivity: null } })
+      expect(told.at(-1)).toEqual({ mode: "off", presence: [], agentActivity: null })
+      expect(told.filter((state) => state.mode === "off" && state.presence.length > 0)).toEqual([])
+      expect(postMessage).toHaveBeenLastCalledWith({ type: "screen-state", state: { mode: "off", presence: [], agentActivity: null } })
+    } finally {
+      synchronous.mockRestore()
+      unsubscribe()
+      delete processWithPort.parentPort
+    }
   })
 
   it("closes every viewer and forgets agents on Stop", async () => {

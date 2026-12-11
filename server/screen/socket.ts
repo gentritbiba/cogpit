@@ -176,16 +176,19 @@ export class ScreenSocketManager {
 
   /**
    * Sharing turned off: every viewer gets why (`SCREEN_STOPPED` or
-   * `SCREEN_DISABLED`), then the state, then the close.
+   * `SCREEN_DISABLED`), then the state, and only then is any closed, since a
+   * close can run its handlers at once (Bun's ws does).
    */
   private broadcast(state: ScreenHostState, notice?: ScreenOffNotice): void {
     if (state.mode === "off") {
       const why = notice ?? { code: "SCREEN_DISABLED", message: SCREEN_DISABLED_MESSAGE }
-      for (const connection of this.connections) {
+      const closing = [...this.connections]
+      this.connections.clear()
+      for (const connection of closing) {
         send(connection.ws, { type: "error", ...why })
         send(connection.ws, { type: "state", state })
-        connection.relay?.close(CLOSE_POLICY, "Screen sharing was turned off")
       }
+      for (const connection of closing) connection.relay?.close(CLOSE_POLICY, "Screen sharing was turned off")
       return
     }
     for (const connection of this.connections) {
