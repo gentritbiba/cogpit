@@ -34,10 +34,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 })
 
 import { getDataRoot, setDataRoot } from "../../config"
-import { __resetScreenSettingsForTest, changeScreenMode, retryUnsavedRevocation, screenMode, sharingGeneration } from "../../screen/settings"
+import { __resetScreenSettingsForTest, changeScreenMode, retryUnsavedRevocation, screenMode, sharingGeneration, unsavedScreenSetting } from "../../screen/settings"
 
 const previousDataRoot = getDataRoot()
 let dir: string
+const logged = vi.spyOn(console, "error").mockImplementation(() => undefined)
 const file = () => join(dir, "screen.json")
 const stored = async () => JSON.parse(await readFile(file(), "utf-8")) as unknown
 
@@ -51,6 +52,7 @@ beforeEach(async () => {
   write.failCall = 0
   fsWrites.fail = false
   fsWrites.failWrite = false
+  logged.mockClear()
 })
 afterEach(() => rm(dir, { recursive: true, force: true }))
 afterAll(() => setDataRoot(previousDataRoot))
@@ -111,8 +113,10 @@ describe("screen sharing settings", () => {
     expect(screenMode()).toBe("off")
     write.fail = false
     fsWrites.fail = false
+    expect(unsavedScreenSetting()).toBe("off")
     await retryUnsavedRevocation()
     expect(retryUnsavedRevocation()).toBeNull()
+    expect(unsavedScreenSetting()).toBeNull()
     expect(reload()).toBe("off")
   })
 
@@ -147,16 +151,34 @@ describe("screen sharing settings", () => {
     expect(reload()).toBe("control")
   })
 
-  // Residual risk, for the lead to accept or close with an always-off start:
-  // when every way of saving fails and the process restarts before a retry,
-  // the earlier mode comes back.
-  it("cannot keep a Stop across a restart when nothing at all can be saved", async () => {
+  // Accepted risk (lead, feat/screen-control a4f5e0ca): when every way of
+  // saving fails and the process restarts before a retry, the earlier mode
+  // comes back. It is logged and reported in status instead.
+  it("cannot keep a Stop across a restart when nothing at all can be saved, and says so", async () => {
     await writeFile(file(), JSON.stringify({ mode: "control" }))
     expect(reload()).toBe("control")
     write.fail = true
     fsWrites.fail = true
     await expect(changeScreenMode("off")).rejects.toThrow()
     expect(screenMode()).toBe("off")
+    expect(unsavedScreenSetting()).toBe("off")
+    expect(logged).toHaveBeenCalledTimes(1)
+    expect(String(logged.mock.calls[0]?.[0])).toContain("Could not save that screen sharing is off")
+    expect(reload()).toBe("control")
+  })
+
+  it("reports an unsaved step down until a later save lands", async () => {
+    await changeScreenMode("control")
+    write.fail = true
+    fsWrites.fail = true
+    await expect(changeScreenMode("view")).rejects.toThrow()
+    expect(screenMode()).toBe("view")
+    expect(unsavedScreenSetting()).toBe("view")
+    expect(logged).toHaveBeenCalledTimes(1)
+    write.fail = false
+    fsWrites.fail = false
+    await changeScreenMode("control")
+    expect(unsavedScreenSetting()).toBeNull()
     expect(reload()).toBe("control")
   })
 

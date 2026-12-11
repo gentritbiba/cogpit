@@ -15,7 +15,7 @@ import { getRequestPrincipal } from "../requestPrincipal"
 import { isTrustedDirectLocalRequest } from "../security"
 import { noteCoreStatus, SCREEN_DISABLED_MESSAGE, SCREEN_VIEW_ONLY_MESSAGE, screenActorFrom, screenStoppedBySystem } from "./service"
 import { screenMode, sharingGeneration } from "./settings"
-import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState } from "./state"
+import { addPerson, markPersonControl, onScreenState, recordScreenStart, removePerson, screenHostState, type ScreenOffNotice } from "./state"
 
 const CORE_STREAM_PATH = "/v1/screen/stream"
 const STREAM_PARAMS = ["display", "maxWidth", "maxHeight", "quality", "fps"]
@@ -71,7 +71,7 @@ export class ScreenSocketManager {
   private readonly unsubscribe: () => void
 
   constructor() {
-    this.unsubscribe = onScreenState((state) => this.broadcast(state))
+    this.unsubscribe = onScreenState((state, notice) => this.broadcast(state, notice))
   }
 
   /** The shape `PtyAuthorizationController` hands connections to, with the upgrade request bound. */
@@ -110,9 +110,13 @@ export class ScreenSocketManager {
         if (isBinary) return true
         const message = textMessage(data, isBinary)
         if (!connection.greeted) this.greet(connection, message)
-        // The person stopped the capture from the system: as Stop, once they have been told.
+        // The person stopped the capture from the system: sharing turns off now,
+        // before the core's own close, and every viewer is told in order (broadcast).
         if (message?.type === "error" && message.code === "SCREEN_STOPPED") {
-          setImmediate(() => screenStoppedBySystem(connection.admitted).catch((error: unknown) => console.error("[screen] Could not turn sharing off:", error)))
+          const stopped = typeof message.message === "string" && message.message ? message.message : undefined
+          // A failed save is logged where it happens.
+          screenStoppedBySystem(connection.admitted, stopped).catch(() => undefined)
+          return false
         }
         return true
       },
@@ -169,10 +173,16 @@ export class ScreenSocketManager {
     setImmediate(() => send(connection.ws, { type: "state", state: screenHostState() }))
   }
 
-  private broadcast(state: ScreenHostState): void {
+  /**
+   * Sharing turned off: every viewer gets why (`SCREEN_STOPPED` or
+   * `SCREEN_DISABLED`), then the state, then the close.
+   */
+  private broadcast(state: ScreenHostState, notice?: ScreenOffNotice): void {
     if (state.mode === "off") {
+      const why = notice ?? { code: "SCREEN_DISABLED", message: SCREEN_DISABLED_MESSAGE }
       for (const connection of this.connections) {
-        send(connection.ws, { type: "error", code: "SCREEN_DISABLED", message: SCREEN_DISABLED_MESSAGE })
+        send(connection.ws, { type: "error", ...why })
+        send(connection.ws, { type: "state", state })
         connection.relay?.close(CLOSE_POLICY, "Screen sharing was turned off")
       }
       return

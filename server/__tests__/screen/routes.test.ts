@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -154,6 +154,7 @@ describe("/api/screen access and modes", () => {
     for (const [path, method] of [["/status", "GET"], ["/events", "GET"], ["/screenshot", "GET"], ["/stop", "POST"], ["/settings", "PUT"]] as const) {
       const answer = await api(path, { method })
       expect(answer.status, path).toBe(403)
+      expect(await answer.json(), path).toMatchObject({ code: "FORBIDDEN" })
     }
   })
 
@@ -324,6 +325,15 @@ async function openViewer(query = "", headers: Record<string, string> = {}): Pro
   return { ws, messages, closed }
 }
 
+/** What every open viewer gets when sharing goes off: why, then the state, then the close. */
+async function expectToldOff(viewer: Viewer, code: "SCREEN_STOPPED" | "SCREEN_DISABLED", message?: string): Promise<void> {
+  expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+  expect(viewer.messages.slice(-2)).toEqual([
+    { type: "error", code, message: message ?? expect.any(String) },
+    { type: "state", state: expect.objectContaining({ mode: "off" }) },
+  ])
+}
+
 async function until(check: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + 3_000
   while (!check()) {
@@ -413,12 +423,9 @@ describe("/__screen", () => {
     const viewer = await openViewer()
     await until(() => [other, viewer].every(({ messages }) => messages.some((message) => message.type === "state")), "both states")
     await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-3"))
-    // The core reports it on one stream; the server closes the other itself.
+    // The core reports it on one stream; every viewer hears it, with the core's words.
     core.stopStreams(1)
-    const closes = await Promise.all([other.closed, viewer.closed])
-    const told = [other, viewer].map(({ messages }) => messages.some((message) => message.type === "error" && message.code === "SCREEN_STOPPED"))
-    expect(told.filter(Boolean)).toHaveLength(1)
-    expect(closes[told.indexOf(false)]).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+    for (const each of [other, viewer]) await expectToldOff(each, "SCREEN_STOPPED", "The person at this computer stopped the capture")
     await until(() => screenHostState().presence.length === 0, "presence to clear")
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
     // Announced at once; the file follows.
@@ -436,28 +443,40 @@ describe("/__screen", () => {
     core.stopped = true
     const answer = await send()
     expect(answer.status).toBe(409)
-    expect(await answer.json()).toMatchObject({ code: "SCREEN_STOPPED" })
-    expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+    const refusal = (await answer.json()) as { code: string; error: string }
+    expect(refusal.code).toBe("SCREEN_STOPPED")
+    await expectToldOff(viewer, "SCREEN_STOPPED", refusal.error)
     await until(() => screenHostState().presence.length === 0, "presence to clear")
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
   })
 
-  it("turns sharing off on SCREEN_STOPPED even where the setting cannot be saved, and still answers 409", async () => {
+  it("turns sharing off on SCREEN_STOPPED even where the setting cannot be saved, answers 409, and says so in status", async () => {
     await setScreenMode("control")
     const viewer = await openViewer()
     await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
-    // A data folder that is gone: no write can land there.
-    setDataRoot(join(dataDir, "missing", "folder"))
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    // A data folder that is a file: nothing can be written or removed there.
+    await writeFile(join(dataDir, "blocker"), "")
+    setDataRoot(join(dataDir, "blocker"))
     try {
       core.stopped = true
       const answer = await api("/screenshot")
       expect(answer.status).toBe(409)
       expect(await answer.json()).toMatchObject({ code: "SCREEN_STOPPED" })
-      expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
+      await expectToldOff(viewer, "SCREEN_STOPPED")
       expect(screenHostState().mode).toBe("off")
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toContain("Could not save that screen sharing is off")
+      const status = (await (await api("/status")).json()) as ScreenStatus
+      expect(status.reason).toMatch(/off on this computer, but Cogpit could not save that/)
     } finally {
       setDataRoot(dataDir)
+      logged.mockRestore()
     }
+    // Saved once the folder is back: the reason goes.
+    await screenStoppedBySystem(sharingGeneration())
+    expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" })
+    expect(((await (await api("/status")).json()) as ScreenStatus).reason).toBeUndefined()
   })
 
   it("ignores a stop reported for an earlier sharing session, and a second report", async () => {
@@ -495,8 +514,7 @@ describe("/__screen", () => {
     await postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-2"))
     const answer = await api("/stop", { method: "POST" })
     expect(answer.status).toBe(200)
-    expect(await viewer.closed).toEqual({ code: 1008, reason: "Screen sharing was turned off" })
-    expect(viewer.messages).toContainEqual(expect.objectContaining({ type: "error", code: "SCREEN_DISABLED" }))
+    await expectToldOff(viewer, "SCREEN_DISABLED")
     await until(() => screenHostState().presence.length === 0, "presence to clear")
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
   })

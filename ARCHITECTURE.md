@@ -295,7 +295,10 @@ A person or an agent can see a computer's screen and drive its mouse and keyboar
   not know; presence and agent activity, pushed as `ScreenHostState` on the SSE stream, on
   every `/__screen` socket and to the Electron main process (`ScreenStateMessage`, answered
   with `ScreenStopMessage`). A core answer or stream error `SCREEN_STOPPED` (the person
-  ended the capture from the OS) is handled like Stop. The stream is `relayToCore`; the
+  ended the capture from the OS) is handled like Stop; when sharing goes off every open
+  `/__screen` socket gets the reason (`SCREEN_STOPPED` or `SCREEN_DISABLED`), then the off
+  state, then the close. A step down or off that cannot be saved is logged and named in
+  the status `reason`, since a restart could bring the earlier mode back. The stream is `relayToCore`; the
   HTTP routes read the core's answers whole, except `permissions`, which is forwarded.
 - **cogpit-core** (`crates/core-screen`, `/v1/screen`): capture, scaling, JPEG, input and
   backends per platform; coordinates are normalized to a display.

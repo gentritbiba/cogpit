@@ -13,7 +13,7 @@ import {
 } from "../../shared/screen/types"
 import { hasSameOrigin } from "../security"
 import { screenCoreRequest, type CoreAnswer } from "./core"
-import { retryUnsavedRevocation, screenMode, sharingGeneration } from "./settings"
+import { retryUnsavedRevocation, screenMode, sharingGeneration, unsavedScreenSetting } from "./settings"
 import { noteAgent, noteScreenBackend, screenHostState, setScreenMode, type AgentInput, type ScreenActor } from "./state"
 
 /** A refusal or failure with the status and code the routes answer and the CLI explains. */
@@ -95,7 +95,8 @@ async function core(method: string, path: string, body?: unknown, admitted = sha
   if (answer.status >= 400) {
     const refusal = coreError(answer)
     if (refusal.code === "SCREEN_STOPPED") {
-      await screenStoppedBySystem(admitted).catch((error: unknown) => console.error("[screen] Could not save that sharing is off:", error))
+      // A failed save is logged where it happens; the caller still gets the core's answer.
+      await screenStoppedBySystem(admitted, refusal.message).catch(() => undefined)
     }
     throw refusal
   }
@@ -132,8 +133,21 @@ export async function screenCoreStatus(): Promise<ScreenCoreStatus> {
 }
 
 /** `GET /api/screen/status`: the core's view plus the mode, presence and agent activity. */
+/** Why a restart might not keep the mode in effect: saving it failed. */
+function unsavedReason(): string | null {
+  const unsaved = unsavedScreenSetting()
+  if (!unsaved) return null
+  return `Screen sharing is ${unsaved === "off" ? "off" : "view only"} on this computer, but Cogpit could not save that, so a restart may bring back the earlier setting. Check that Cogpit can write to its data folder.`
+}
+
 export async function screenStatus(): Promise<ScreenStatus> {
-  return { ...(await screenCoreStatus()), ...screenHostState() }
+  const status = await screenCoreStatus()
+  const unsaved = unsavedReason()
+  return {
+    ...status,
+    ...(unsaved ? { reason: status.reason ? `${status.reason} ${unsaved}` : unsaved } : {}),
+    ...screenHostState(),
+  }
 }
 
 // ── Input ───────────────────────────────────────────────────────────────────
@@ -284,8 +298,10 @@ export async function writeScreenClipboard(text: string): Promise<void> {
 
 /** Stop: every screen socket closes and sharing turns off until a person turns it on again. */
 export async function stopScreenSharing(): Promise<void> {
-  await setScreenMode("off")
+  await setScreenMode("off", { code: "SCREEN_DISABLED", message: SCREEN_DISABLED_MESSAGE })
 }
+
+const SCREEN_STOPPED_MESSAGE = "The person at this computer stopped screen sharing from the system. Only they can turn it on again."
 
 /**
  * The core says the person at this computer ended the capture with the
@@ -293,10 +309,10 @@ export async function stopScreenSharing(): Promise<void> {
  * does, for the sharing session it happened in (`admitted`). A report from an
  * earlier session, or a second report, changes nothing.
  */
-export async function screenStoppedBySystem(admitted: number): Promise<void> {
+export async function screenStoppedBySystem(admitted: number, message = SCREEN_STOPPED_MESSAGE): Promise<void> {
   if (screenMode() === "off") return retryUnsavedRevocation() ?? undefined
   if (admitted !== sharingGeneration()) return
-  await stopScreenSharing()
+  await setScreenMode("off", { code: "SCREEN_STOPPED", message })
 }
 
 export function __resetScreenServiceForTest(): void {

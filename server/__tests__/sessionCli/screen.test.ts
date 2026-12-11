@@ -262,5 +262,7 @@ describe("cogpit-session screen --device", () => {
     deviceAnswers()
     hoisted.callDevice.mockRejectedValue(new DeviceRequestError("dev-desk", 403, "Screen sharing is off on this computer.", "SCREEN_DISABLED"))
     await expect(run(["shot", "--device", "desk"])).rejects.toThrow('Screen sharing is off on device "desk". Only a person at that computer can turn it on')
+    hoisted.callDevice.mockRejectedValue(new DeviceRequestError("dev-desk", 403, "Screen control needs this computer's administrator", "FORBIDDEN"))
+    await expect(run(["shot", "--device", "desk"])).rejects.toThrow('Only an admin of device "desk" can use its screen')
   })
 })

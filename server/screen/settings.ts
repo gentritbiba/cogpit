@@ -45,6 +45,8 @@ export function sharingGeneration(): number {
 
 /** The request whose "off" failed to save every way it was tried, until a later save lands. */
 let unsavedOff: number | null = null
+/** A step down (or off) in effect that could not be saved, until a later save lands. */
+let unsavedLowering: ScreenMode | null = null
 /** Counts change requests, so a slow write cannot apply over a later change. */
 let requests = 0
 
@@ -95,9 +97,11 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
         await persistAccepted(path, next)
       } catch (error) {
         if (next === "off") unsavedOff = request
+        unsavedLowering = next
+        console.error(`[screen] Could not save that screen sharing is ${next} (${path}); a restart may bring back the earlier setting:`, error)
         throw error
       }
-      unsavedOff = null
+      saved()
       return
     }
     // A raise someone has since changed their mind about is not saved either.
@@ -109,13 +113,23 @@ export function changeScreenMode(next: ScreenMode): Promise<void> {
       await persistAccepted(path, screenMode()).catch(() => undefined)
       throw error
     }
-    unsavedOff = null
+    saved()
     if (request !== requests) return
     if (screenMode() === "off") generation++
     mode = next
   })
   writes = write.catch(() => undefined)
   return write
+}
+
+function saved(): void {
+  unsavedOff = null
+  unsavedLowering = null
+}
+
+/** The mode in effect when saving it failed and no save has landed since; null when the file matches. */
+export function unsavedScreenSetting(): ScreenMode | null {
+  return unsavedLowering
 }
 
 /**
@@ -127,8 +141,13 @@ export function retryUnsavedRevocation(): Promise<void> | null {
   const path = settingsPath()
   const retry = writes.then(async () => {
     if (unsavedOff !== requests) return
-    await persistAccepted(path, "off")
-    unsavedOff = null
+    try {
+      await persistAccepted(path, "off")
+    } catch (error) {
+      console.error(`[screen] Still could not save that screen sharing is off (${path}):`, error)
+      throw error
+    }
+    saved()
   })
   writes = retry.catch(() => undefined)
   return retry
@@ -138,4 +157,5 @@ export function __resetScreenSettingsForTest(): void {
   mode = null
   writes = Promise.resolve()
   unsavedOff = null
+  unsavedLowering = null
 }
