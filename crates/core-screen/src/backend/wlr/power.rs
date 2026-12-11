@@ -98,10 +98,9 @@ impl Power {
             Then::Refuse => return Err(ScreenError::Unavailable(STOPPING.into())),
             Then::Undo => {
                 drop(state);
-                let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-                let _ = self
-                    .client
-                    .set_power(display, &output.proxy, false, deadline, || true);
+                if let Some(activity) = &activity {
+                    self.put_back_one(display, activity, Instant::now() + SHUTDOWN_TIMEOUT);
+                }
                 return Err(ScreenError::Unavailable(STOPPING.into()));
             }
             Then::Keep => {
@@ -195,20 +194,24 @@ impl Power {
             }
         };
         for (id, woken) in taken {
-            if woken.activity.seen() {
+            self.put_back_one(&id, &woken.activity, deadline);
+        }
+    }
+
+    /// Switches `id` back off, unless the person acted since the wake: asked
+    /// again right before the change goes out, after waiting for the power
+    /// control and the compositor.
+    fn put_back_one(&self, id: &str, activity: &Activity, deadline: Instant) {
+        let switched = self.client.output(id).and_then(|(_, output)| {
+            self.client
+                .set_power(id, &output.proxy, false, deadline, || !activity.seen())
+        });
+        match switched {
+            Ok(Switched::Withheld) => {
                 tracing::debug!(display = %id, "left on: the person used the computer since the wake");
-                continue;
             }
-            let switched = self.client.output(&id).and_then(|(_, output)| {
-                self.client
-                    .set_power(&id, &output.proxy, false, deadline, || true)
-            });
-            match switched {
-                Ok(_) => tracing::info!(display = %id, "put a woken display back to sleep"),
-                Err(error) => {
-                    tracing::debug!(display = %id, %error, "could not put a display back");
-                }
-            }
+            Ok(_) => tracing::info!(display = %id, "put a woken display back to sleep"),
+            Err(error) => tracing::debug!(display = %id, %error, "could not put a display back"),
         }
     }
 

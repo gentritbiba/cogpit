@@ -432,6 +432,26 @@ mod desktop_tests {
 
     #[test]
     #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_a_put_back_held_up_while_the_person_acts_leaves_the_display_on() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        let person = self::backend(Protocol::Ext);
+        let display = asleep_then_woken(backend.as_ref());
+        std::thread::sleep(Duration::from_millis(500));
+        // The put-back falls due while the power control is held up...
+        let slow = backend.client.power_control_held();
+        std::thread::sleep(Duration::from_millis(1000));
+        // ...and the person acts meanwhile.
+        person
+            .inject(&display, &InputEvent::Move { x: 0.6, y: 0.6 })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(slow);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(sway_power(&display));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
     fn wlr_leaves_a_display_it_woke_on_without_idle_notify() {
         let backend = backend_with(Duration::from_secs(1), false);
         let display = asleep_then_woken(backend.as_ref());
