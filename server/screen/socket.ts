@@ -98,9 +98,7 @@ export class ScreenSocketManager {
     }
 
     connection.relay = relayToCore(ws, req, streamPath(req), {
-      ready: async () => {
-        await screenCoreTurn().catch(() => undefined)
-      },
+      endpoint: screenCoreTurn,
       toCore: (data, isBinary) => (authorized(true) ? this.toCore(connection, data, isBinary) : null),
       toClient: (data, isBinary) => {
         if (!authorized(false)) return false

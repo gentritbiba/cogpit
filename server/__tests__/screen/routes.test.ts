@@ -911,6 +911,15 @@ describe("the core's side of a change of mode", () => {
     }
   })
 
+  it("closes a viewer whose wait for the core failed, rather than connect it later", async () => {
+    await setScreenMode("control")
+    hoisted.readiness = [() => Promise.reject(new Error("cogpit-core did not come back within 10000 ms"))]
+    const viewer = await openViewer()
+    expect(await viewer.closed).toEqual({ code: 1011, reason: "Cogpit core is not running" })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(core.streamQueries).toEqual([])
+  })
+
   it("drops a viewer's input while the core is still letting go of earlier control", async () => {
     await setScreenMode("control")
     const viewer = await openViewer()
