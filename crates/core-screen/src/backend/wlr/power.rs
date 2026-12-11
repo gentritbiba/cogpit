@@ -87,38 +87,37 @@ impl Power {
                     !lock(&self.state).stopped
                 })?;
         let mut state = lock(&self.state);
-        match switched {
-            Switched::Already => {
+        let active = activity.as_ref().map(Activity::seen);
+        match then(switched, state.stopped, active) {
+            Then::Touch => {
                 if let Some(woken) = state.woken.get_mut(display) {
                     woken.since = Instant::now();
                 }
-                return Ok(());
             }
-            Switched::Withheld => return Err(ScreenError::Unavailable(STOPPING.into())),
-            Switched::Changed if state.stopped => {
+            Then::LeaveOn => {}
+            Then::Refuse => return Err(ScreenError::Unavailable(STOPPING.into())),
+            Then::Undo => {
                 drop(state);
-                // The shutdown may have stopped waiting for this wake: undo it here.
                 let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
                 let _ = self
                     .client
                     .set_power(display, &output.proxy, false, deadline, || true);
                 return Err(ScreenError::Unavailable(STOPPING.into()));
             }
-            Switched::Changed => {}
-        }
-        // No ext-idle-notify, or the person is using the computer: left on.
-        let Some(activity) = activity else {
-            return Ok(());
-        };
-        let since = Instant::now();
-        state
-            .woken
-            .insert(display.into(), Woken { since, activity });
-        let start = !std::mem::replace(&mut state.watching, true);
-        self.changed.notify_all();
-        drop(state);
-        if start {
-            self.watch();
+            Then::Keep => {
+                if let Some(activity) = activity {
+                    let since = Instant::now();
+                    state
+                        .woken
+                        .insert(display.into(), Woken { since, activity });
+                }
+                let start = !std::mem::replace(&mut state.watching, true);
+                self.changed.notify_all();
+                drop(state);
+                if start {
+                    self.watch();
+                }
+            }
         }
         Ok(())
     }
@@ -283,6 +282,34 @@ impl Power {
     }
 }
 
+/// What a wake does once the compositor answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// It was on: a wake of Cogpit's restarts its put-back clock.
+    Touch,
+    /// Remember to put it back.
+    Keep,
+    LeaveOn,
+    /// The core began stopping before `On` went out.
+    Refuse,
+    /// The core began stopping while it came on, and the shutdown may not
+    /// have waited: put it back now, as the shutdown would have.
+    Undo,
+}
+
+/// `active`: what the activity watch saw since the wake, `None` without
+/// one (no ext-idle-notify, or the person is at the computer). Only a
+/// display Cogpit turned on, with a watch that saw nobody, goes back off.
+fn then(switched: Switched, stopping: bool, active: Option<bool>) -> Then {
+    match (switched, stopping, active) {
+        (Switched::Already, ..) => Then::Touch,
+        (Switched::Withheld, ..) => Then::Refuse,
+        (Switched::Changed, true, Some(false)) => Then::Undo,
+        (Switched::Changed, false, Some(_)) => Then::Keep,
+        (Switched::Changed, ..) => Then::LeaveOn,
+    }
+}
+
 /// One capture in [`State::capturing`] until dropped.
 struct Counted {
     power: Arc<Power>,
@@ -303,5 +330,27 @@ struct Watched {
 impl Capture for Watched {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
         self.capture.next_frame(timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_display_cogpit_turned_on_with_nobody_seen_goes_back_off() {
+        for stopping in [false, true] {
+            for active in [None, Some(false), Some(true)] {
+                assert_eq!(then(Switched::Already, stopping, active), Then::Touch);
+                assert_eq!(then(Switched::Withheld, stopping, active), Then::Refuse);
+            }
+        }
+        assert_eq!(then(Switched::Changed, false, Some(false)), Then::Keep);
+        // Put back later only if the watch still saw nobody by then.
+        assert_eq!(then(Switched::Changed, false, Some(true)), Then::Keep);
+        assert_eq!(then(Switched::Changed, false, None), Then::LeaveOn);
+        assert_eq!(then(Switched::Changed, true, Some(false)), Then::Undo);
+        assert_eq!(then(Switched::Changed, true, Some(true)), Then::LeaveOn);
+        assert_eq!(then(Switched::Changed, true, None), Then::LeaveOn);
     }
 }
