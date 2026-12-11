@@ -23,6 +23,7 @@ use ashpd::desktop::clipboard::Clipboard;
 use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop};
 use ashpd::desktop::screencast::{CursorMode, Screencast};
 use ashpd::desktop::screenshot::ScreenshotProxy;
+use tokio::sync::watch;
 use zbus::DBusError;
 
 use self::layout::Layout;
@@ -44,8 +45,12 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_WAIT: Duration = Duration::from_secs(3);
 /// How long the compositor has to list its outputs.
 const OUTPUTS_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a stopping core waits for the session to close and a screenshot
+/// in flight to land.
+const SHUTDOWN_LIMIT: Duration = Duration::from_millis(600);
 
 const LOST: &str = "The connection to the desktop portal was lost";
+const STOPPING: &str = "Cogpit is stopping";
 const ASK: &str = "Someone at this computer must allow remote control once: ask for permission, then approve the remote desktop dialog on its screen";
 const WAITING: &str =
     "Waiting for someone at this computer to approve the remote desktop dialog on its screen";
@@ -131,6 +136,10 @@ struct Portal {
     changed: Condvar,
     shots: Shots,
     offer: clipboard::Offer,
+    /// Set when the core stops: the session closes and nothing starts.
+    stop: watch::Sender<bool>,
+    /// Session tasks still running.
+    sessions: watch::Sender<usize>,
 }
 
 struct State {
@@ -139,7 +148,8 @@ struct State {
     layout: Layout,
     /// Why there is no session.
     note: Option<Note>,
-    /// Set when the connection to the portal broke; the crate then opens a new backend.
+    /// Set when the connection to the portal broke (the crate then opens a
+    /// new backend) or the core is stopping.
     lost: Option<String>,
     /// The last input.
     used: Instant,
@@ -361,7 +371,35 @@ impl Portal {
             changed: Condvar::new(),
             shots: Shots::default(),
             offer: clipboard::Offer::default(),
+            stop: watch::Sender::new(false),
+            sessions: watch::Sender::new(0),
         })
+    }
+
+    fn stopping(&self) -> bool {
+        *self.stop.borrow()
+    }
+
+    async fn stopped(&self) {
+        let _ = self.stop.subscribe().wait_for(|stop| *stop).await;
+    }
+
+    /// The core is stopping: nothing starts, the session closes (and takes
+    /// down a dialog its start still shows), and a screenshot in flight
+    /// lands, so the desktop does not go on serving a client that is gone.
+    fn shutdown(&self) {
+        let deadline = Instant::now() + SHUTDOWN_LIMIT;
+        self.update(|state| state.lost = Some(STOPPING.into()));
+        self.stop.send_replace(true);
+        let mut sessions = self.sessions.subscribe();
+        let closed = self.handle.block_on(async {
+            tokio::time::timeout_at(deadline.into(), sessions.wait_for(|running| *running == 0))
+                .await
+        });
+        if closed.is_err() {
+            tracing::warn!("the portal session was still closing when the core stopped");
+        }
+        self.shots.settle(deadline);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -431,21 +469,39 @@ impl Portal {
     }
 
     /// Runs `work` while watching the outputs: the outputs it ran under, or
-    /// why they are not known.
+    /// why they are not known. A stopping core does not wait for them.
     async fn steady<T>(&self, work: impl Future<Output = T>) -> (T, Result<Vec<Output>, Unsteady>) {
         let socket = self.wayland.clone();
         let watch = match socket {
             Some(socket) => {
-                off_worker(move || outputs::Watch::start(&socket, OUTPUTS_TIMEOUT)).await
+                self.unless_stopped(off_worker(move || {
+                    outputs::Watch::start(&socket, OUTPUTS_TIMEOUT)
+                }))
+                .await
             }
             None => Err(Unsteady::Unread("no Wayland compositor was found".into())),
         };
         let done = work.await;
         let outputs = match watch {
-            Ok(watch) => off_worker(move || watch.finish(OUTPUTS_TIMEOUT)).await,
+            Ok(watch) => {
+                self.unless_stopped(off_worker(move || watch.finish(OUTPUTS_TIMEOUT)))
+                    .await
+            }
             Err(unsteady) => Err(unsteady),
         };
         (done, outputs)
+    }
+
+    /// `read`, unless the core is stopping first.
+    async fn unless_stopped<T>(
+        &self,
+        read: impl Future<Output = Result<T, Unsteady>>,
+    ) -> Result<T, Unsteady> {
+        tokio::select! {
+            biased;
+            () = self.stopped() => Err(Unsteady::Unread(STOPPING.into())),
+            read = read => read,
+        }
     }
 
     /// Whether frames may be shown now, and under which grant.
@@ -708,6 +764,10 @@ impl Backend for PortalBackend {
 
     fn clipboard_set(&self, text: &str) -> Result<(), ScreenError> {
         self.portal.clipboard_set(text)
+    }
+
+    fn shutdown(&self) {
+        self.portal.shutdown();
     }
 }
 

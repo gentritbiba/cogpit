@@ -71,6 +71,10 @@ pub trait Backend: Send + Sync + 'static {
     fn clipboard_set(&self, _text: &str) -> Result<(), ScreenError> {
         Err(ScreenError::Unsupported)
     }
+    /// Ends what the backend keeps open on the desktop, once, when the core
+    /// stops normally and its captures have closed. Bounded. A killed core
+    /// never calls it.
+    fn shutdown(&self) {}
 }
 
 pub trait Capture: Send {
