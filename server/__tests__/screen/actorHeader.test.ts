@@ -55,6 +55,20 @@ describe("the actor header", () => {
     expect([...roomy.name!].length).toBeGreaterThan(60)
   })
 
+  it("keeps a usable title beside a long device name, and one behind characters that clean away", () => {
+    expect(read(screenActorHeader({ sessionId, device: "デ".repeat(200), name: "Fix the login bug" })))
+      .toEqual({ sessionId, device: `${"デ".repeat(79)}…`, name: "Fix the login bug" })
+    expect(read(screenActorHeader({ sessionId, device: "desk", name: `${"\u061c".repeat(200)}Valid title` })))
+      .toEqual({ sessionId, device: "desk", name: "Valid title" })
+  })
+
+  it("encodes a title as long as a whole first prompt without stalling", () => {
+    const started = performance.now()
+    const value = screenActorHeader({ sessionId, device: "desk", name: "word ".repeat(100_000) })
+    expect(performance.now() - started).toBeLessThan(1_000)
+    expect([...read(value).name!]).toHaveLength(80)
+  })
+
   it("names nobody for a header too long, not JSON, or with fields of the wrong kind", () => {
     expect(read(`{"sessionId":"${"s".repeat(MAX_ACTOR_HEADER)}"}`)).toEqual({})
     expect(read("not json")).toEqual({})

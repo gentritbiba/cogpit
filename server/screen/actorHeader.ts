@@ -13,7 +13,7 @@ export interface ScreenActor {
 
 /** The longest actor header a device reads; a longer one names nobody. */
 export const MAX_ACTOR_HEADER = 1024
-/** The longest field a device reads, in UTF-16 units. */
+/** The longest session id a device reads. */
 const MAX_ACTOR_FIELD = 200
 const MAX_LABEL = 80
 
@@ -38,20 +38,14 @@ function asciiJson(value: unknown): string {
   return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
 }
 
-function withinField(value: string | undefined): string[] {
-  const chars = [...(value ?? "")]
-  while (chars.join("").length > MAX_ACTOR_FIELD) chars.pop()
-  return chars
-}
-
 /**
- * The header as a device reads it: ASCII, each field within its limit, and
- * the whole within `MAX_ACTOR_HEADER`, shortening the title first, then the
- * device, so the session id always arrives.
+ * The header as a device reads it: ASCII, the labels cleaned as the device
+ * will show them, and the whole within `MAX_ACTOR_HEADER`, shortening the
+ * title first, then the device, so the session id always arrives.
  */
 export function screenActorHeader(actor: ScreenActor): string {
-  const name = withinField(actor.name)
-  const device = withinField(actor.device)
+  const name = [...(cleanActorLabel(actor.name) ?? "")]
+  const device = [...(cleanActorLabel(actor.device) ?? "")]
   for (;;) {
     const value = asciiJson({
       ...(actor.sessionId ? { sessionId: actor.sessionId } : {}),
