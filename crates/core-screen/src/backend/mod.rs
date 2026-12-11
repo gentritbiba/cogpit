@@ -85,6 +85,12 @@ pub trait Backend: Send + Sync + 'static {
     /// forget a stop the platform reported, which has been honoured. The
     /// next request opens again. Bounded.
     fn release(&self) {}
+    /// Turns `display` on when it is switched off to save power (and resets
+    /// the idle timer where the platform has one), so it can be captured.
+    /// Returns once the platform confirms, or after about two seconds.
+    fn wake(&self, _display: &str) -> Result<(), ScreenError> {
+        Err(ScreenError::Unsupported)
+    }
 }
 
 pub trait Capture: Send {

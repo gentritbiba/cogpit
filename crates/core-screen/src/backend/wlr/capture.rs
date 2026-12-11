@@ -287,11 +287,13 @@ impl OutputCapture {
                     Some(Err(())) => return Err(gone()),
                     Some(Ok(constraints)) => constraints,
                 };
-                let format = image::choose(&formats).ok_or_else(|| {
-                    ScreenError::Other(format!(
+                let Some(format) = image::choose(&formats) else {
+                    // Sway offers no formats at all for an output switched off.
+                    self.check_power(PROBE)?;
+                    return Err(ScreenError::Other(format!(
                         "The compositor offers the screen only in pixel formats Cogpit cannot read ({formats:?})"
-                    ))
-                })?;
+                    )));
+                };
                 let spec = Spec {
                     format,
                     width,
@@ -374,8 +376,8 @@ impl OutputCapture {
     /// for it, so its frames wait forever or fail.
     fn check_power(&self, within: Duration) -> Result<(), ScreenError> {
         if self.client.powered(&self.output, within) == Some(false) {
-            return Err(ScreenError::Unavailable(format!(
-                "The display {} is switched off to save power; it can be shown again once it wakes up",
+            return Err(ScreenError::Asleep(format!(
+                "The display {} is switched off to save power; wake it to show it again",
                 self.display
             )));
         }

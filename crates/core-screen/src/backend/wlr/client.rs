@@ -51,8 +51,8 @@ pub(super) struct State {
     /// By `wl_output` global name.
     pub outputs: BTreeMap<u32, Output>,
     pub syncs: HashMap<u64, bool>,
-    /// Answers to [`Client::powered`]: `Some(on)` once the mode arrived.
-    pub power: HashMap<u64, Option<bool>>,
+    /// Output power controls Cogpit holds, by id.
+    pub power: HashMap<u64, PowerControl>,
     pub seat_keymap: Option<String>,
     /// What the seat offers clients right now.
     pub seat_capabilities: Option<wl_seat::Capability>,
@@ -116,6 +116,25 @@ pub(super) fn lost_error(reason: &str) -> ScreenError {
     ScreenError::Unavailable(format!(
         "The connection to the Wayland compositor ended: {reason}"
     ))
+}
+
+/// What the compositor said about an output's power control.
+#[derive(Debug, Default)]
+pub(super) struct PowerControl {
+    /// The latest mode: `Some(true)` when on.
+    pub on: Option<bool>,
+    /// The control is unusable (another program holds it, or the output
+    /// cannot switch off or went away).
+    pub failed: bool,
+}
+
+/// What [`Client::set_power`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Switched {
+    /// The output already was in that mode.
+    Already,
+    /// The compositor confirmed the change.
+    Changed,
 }
 
 /// The globals this backend uses, bound once at connection.
@@ -240,13 +259,89 @@ impl Client {
     pub fn powered(&self, output: &wl_output::WlOutput, within: Duration) -> Option<bool> {
         let manager = self.globals.output_power.as_ref()?;
         let id = self.shared.next_id();
-        self.shared.lock().power.insert(id, None);
+        self.shared.lock().power.insert(id, PowerControl::default());
         let power = manager.get_output_power(output, &self.qh, id);
         let answered = self.roundtrip(within);
         power.destroy();
         let _ = self.flush();
-        let mode = self.shared.lock().power.remove(&id).flatten();
+        let mode = self
+            .shared
+            .lock()
+            .power
+            .remove(&id)
+            .and_then(|control| control.on);
         answered.ok().and(mode)
+    }
+
+    /// Switches `display`'s `output` on or off and waits until the
+    /// compositor confirms it, or `deadline`. Holds its power control only
+    /// meanwhile, as [`Client::powered`] does. `Unsupported` when the
+    /// compositor offers no output power management.
+    pub fn set_power(
+        &self,
+        display: &str,
+        output: &wl_output::WlOutput,
+        on: bool,
+        deadline: Instant,
+    ) -> Result<Switched, ScreenError> {
+        let manager = self
+            .globals
+            .output_power
+            .as_ref()
+            .ok_or(ScreenError::Unsupported)?;
+        let id = self.shared.next_id();
+        self.shared.lock().power.insert(id, PowerControl::default());
+        let control = manager.get_output_power(output, &self.qh, id);
+        let switched = self.switch(&control, id, on, deadline);
+        control.destroy();
+        let _ = self.flush();
+        self.shared.lock().power.remove(&id);
+        let state = if on { "on" } else { "off" };
+        match switched? {
+            Some(Ok(switched)) => Ok(switched),
+            Some(Err(())) => Err(ScreenError::Other(format!(
+                "The compositor would not switch the display {display} {state}; another program may control its power"
+            ))),
+            None => Err(ScreenError::Other(format!(
+                "The compositor did not confirm that the display {display} is {state}"
+            ))),
+        }
+    }
+
+    /// `Some(Err(()))` when the control failed, `None` at the deadline.
+    fn switch(
+        &self,
+        control: &zwlr_output_power_v1::ZwlrOutputPowerV1,
+        id: u64,
+        on: bool,
+        deadline: Instant,
+    ) -> Result<Option<Result<Switched, ()>>, ScreenError> {
+        self.flush()?;
+        let mode = |state: &mut State| {
+            let control = state.power.get(&id)?;
+            if control.failed {
+                return Some(Err(()));
+            }
+            control.on.map(Ok)
+        };
+        match self.shared.wait(deadline, mode)? {
+            None => return Ok(None),
+            Some(Err(())) => return Ok(Some(Err(()))),
+            Some(Ok(now)) if now == on => return Ok(Some(Ok(Switched::Already))),
+            Some(Ok(_)) => {}
+        }
+        control.set_mode(if on {
+            zwlr_output_power_v1::Mode::On
+        } else {
+            zwlr_output_power_v1::Mode::Off
+        });
+        self.flush()?;
+        let confirmed = self.shared.wait(deadline, |state| match mode(state)? {
+            Ok(now) if now == on => Some(Ok(Switched::Changed)),
+            Ok(_) => None,
+            Err(()) => Some(Err(())),
+        })?;
+        Ok(confirmed)
     }
 
     /// The `wl_output` global showing `display`, and what it reports.
@@ -655,16 +750,18 @@ impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, u64> for Handler {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_output_power_v1::Event::Mode {
-            mode: WEnum::Value(mode),
-        } = event
-        {
-            handler.shared.update(|state| {
-                if let Some(answer) = state.power.get_mut(id) {
-                    *answer = Some(mode == zwlr_output_power_v1::Mode::On);
-                }
-            });
-        }
+        handler.shared.update(|state| {
+            let Some(control) = state.power.get_mut(id) else {
+                return;
+            };
+            match event {
+                zwlr_output_power_v1::Event::Mode {
+                    mode: WEnum::Value(mode),
+                } => control.on = Some(mode == zwlr_output_power_v1::Mode::On),
+                zwlr_output_power_v1::Event::Failed => control.failed = true,
+                _ => {}
+            }
+        });
     }
 }
 delegate_noop!(Handler: zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1);

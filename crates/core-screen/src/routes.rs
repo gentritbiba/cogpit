@@ -28,6 +28,7 @@ const MAX_CLIPBOARD: usize = 1 << 20;
 /// How long `/release` waits for the platform to close before answering;
 /// what it still closes after, requests needing the backend wait for.
 const RELEASE_WAIT: Duration = Duration::from_millis(900);
+const CANNOT_WAKE: &str = "Cogpit cannot turn this display on from here on this desktop; wake it at the computer by moving the mouse or pressing a key";
 
 pub fn router(state: ScreenState) -> Router {
     let router = Router::new()
@@ -37,12 +38,14 @@ pub fn router(state: ScreenState) -> Router {
         .route("/input", post(input))
         .route("/clipboard", get(clipboard_get).put(clipboard_set))
         .route("/release", post(release))
+        .route("/wake", post(wake))
         .route("/stream", get(stream::upgrade));
     // Test routes exist only in a core the fake backend runs in.
     let router = if state.runs_fake() {
         router
             .route("/fake/events", get(fake_events))
             .route("/fake/stop", post(fake_stop))
+            .route("/fake/sleep", post(fake_sleep))
     } else {
         router
     };
@@ -232,6 +235,38 @@ async fn input(
 }
 
 #[derive(Deserialize)]
+struct WakeRequest {
+    display: Option<String>,
+}
+
+/// Turns a display that is off to save power on. It shows the screen and
+/// types nothing, so it needs only sharing, and a release to view only
+/// leaves it running.
+async fn wake(
+    State(state): State<ScreenState>,
+    body: Result<Json<WakeRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let WakeRequest { display } = json_body(body)?;
+    let sharing = state.admit_sharing();
+    let woken = blocking(move || {
+        let backend = state.backend()?;
+        let display = state.opening(Ticket::Sharing(sharing), || {
+            let display = state.resolve_display(&backend, display.as_deref())?;
+            backend.wake(&display.id)?;
+            Ok(display)
+        })?;
+        state.captures().retry(&display.id);
+        Ok::<_, ScreenError>(())
+    })
+    .await?;
+    match woken {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(ScreenError::Unsupported) => Err(ApiError::Unsupported(CANNOT_WAKE)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[derive(Deserialize)]
 struct ReleaseRequest {
     scope: Release,
 }
@@ -300,7 +335,7 @@ async fn fake_events(State(state): State<ScreenState>) -> Result<Response, ApiEr
 }
 
 #[derive(Deserialize)]
-struct FakeStopQuery {
+struct FakeDisplayQuery {
     display: Option<String>,
 }
 
@@ -308,11 +343,22 @@ struct FakeStopQuery {
 /// computer would.
 async fn fake_stop(
     State(state): State<ScreenState>,
-    request: Result<Query<FakeStopQuery>, QueryRejection>,
+    request: Result<Query<FakeDisplayQuery>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     let request = query(request)?;
     fake(state)
         .await?
         .stop_captures(request.display.as_deref())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Switches one of the fake's displays (every display without one) off to
+/// save power: its captures answer `SCREEN_DISPLAY_ASLEEP` until `/wake`.
+async fn fake_sleep(
+    State(state): State<ScreenState>,
+    request: Result<Query<FakeDisplayQuery>, QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    let request = query(request)?;
+    fake(state).await?.sleep(request.display.as_deref())?;
     Ok(StatusCode::NO_CONTENT)
 }

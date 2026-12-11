@@ -6,7 +6,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use self::capture::{OutputCapture, Protocol};
 use self::client::Client;
@@ -28,6 +28,8 @@ mod keymap;
 mod output;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long waking a display waits for the compositor to confirm it.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long asking for capture permission waits for Hyprland's prompt to show.
 const PERMISSION_PROBE: Duration = Duration::from_secs(1);
 /// How long `status` waits for Hyprland's IPC.
@@ -185,6 +187,16 @@ impl Backend for WlrBackend {
         Ok(self.status())
     }
 
+    /// `wlr-output-power-management`'s `set_mode(on)`, confirmed by its
+    /// `mode` event.
+    fn wake(&self, display: &str) -> Result<(), ScreenError> {
+        let (_, output) = self.client.output(display)?;
+        let deadline = Instant::now() + WAKE_TIMEOUT;
+        self.client
+            .set_power(display, &output.proxy, true, deadline)
+            .map(|_| ())
+    }
+
     fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {
         if self.client.globals.data_control.is_none() {
             return Err(ScreenError::Unsupported);
@@ -279,6 +291,55 @@ mod desktop_tests {
         // The source the compositor selected last must still be alive.
         let got = backend.clipboard_get().unwrap().unwrap();
         assert!(texts.contains(&got), "{got:?}");
+    }
+
+    /// Sway's IPC, as an idle daemon would switch outputs off.
+    fn sway(command: &str) -> String {
+        let output = std::process::Command::new("swaymsg")
+            .args(command.split(' '))
+            .output()
+            .expect("swaymsg runs");
+        assert!(output.status.success(), "swaymsg {command}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn sway_power(display: &str) -> bool {
+        let outputs: serde_json::Value = serde_json::from_str(&sway("-t get_outputs")).unwrap();
+        outputs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|output| output["name"] == display)
+            .unwrap_or_else(|| panic!("no output {display}"))["power"]
+            .as_bool()
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_wakes_a_display_switched_off_to_save_power() {
+        let backend = backend(Protocol::Ext);
+        let display = primary(backend.as_ref());
+        sway(&format!("output {} power off", display.id));
+        assert!(!sway_power(&display.id));
+        let mut capture = backend
+            .open_capture(&display.id, &CaptureOptions::default())
+            .unwrap();
+        let error = (0..20)
+            .find_map(|_| capture.next_frame(Duration::from_millis(500)).err())
+            .expect("a capture of a display switched off fails");
+        assert!(matches!(error, ScreenError::Asleep(_)), "{error:?}");
+        drop(capture);
+
+        backend.wake(&display.id).unwrap();
+        assert!(sway_power(&display.id));
+        // Awake already: nothing to do.
+        backend.wake(&display.id).unwrap();
+        assert!(sway_power(&display.id));
+        assert!(matches!(
+            backend.wake("no-such-output"),
+            Err(ScreenError::DisplayNotFound(_))
+        ));
     }
 
     #[test]

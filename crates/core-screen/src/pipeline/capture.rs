@@ -375,6 +375,16 @@ impl Captures {
         Self::stop(live);
     }
 
+    /// Makes `display`'s capture try again at once if it is failing, as
+    /// after the display woke, instead of when its back-off ends.
+    pub fn retry(&self, display: &str) {
+        if let Some(shared) = lock(&self.registry.live).get(display)
+            && shared.snapshot.borrow().error.is_some()
+        {
+            shared.wake();
+        }
+    }
+
     /// Waits for a capture opening on the desktop now. After
     /// [`Captures::end_all`], what it opens is ended, and no capture ended
     /// there opens after this.
