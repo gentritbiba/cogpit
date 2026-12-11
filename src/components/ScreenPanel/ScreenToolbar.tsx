@@ -54,7 +54,9 @@ function DisplayPicker({ displays, display, onDisplay }: Pick<ScreenToolbarProps
   return (
     <Select value={display ?? undefined} onValueChange={(value) => value && onDisplay(value)}>
       <SelectTrigger size="sm" aria-label="Display" className="max-w-56 min-w-0">
-        <SelectValue>{selected ? displayLabel(selected) : "Display"}</SelectValue>
+        <SelectValue>
+          <span className="truncate">{selected ? displayLabel(selected) : "Display"}</span>
+        </SelectValue>
       </SelectTrigger>
       <SelectContent>
         <SelectGroup>

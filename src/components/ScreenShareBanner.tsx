@@ -28,16 +28,17 @@ export function ScreenShareBanner() {
 
   const controlled = presence.some((entry) => entry.control)
   return (
-    <div className="pointer-events-none fixed inset-x-3 top-2 z-50 flex justify-center">
+    // Bottom left keeps it clear of headers, toolbars and the composer, and above a phone's bottom navigation.
+    <div className="pointer-events-none fixed bottom-20 left-3 z-50 flex w-[min(19rem,calc(100vw-1.5rem))] sm:bottom-3">
       <div
         role="status"
         className={cn(
-          "pointer-events-auto flex max-w-2xl min-w-0 items-center gap-2 rounded-full border bg-popover py-1 pr-1 pl-3 text-xs shadow-md",
+          "pointer-events-auto flex min-w-0 items-center gap-2 rounded-xl border bg-popover py-1.5 pr-1.5 pl-3 text-xs shadow-md",
           controlled && "border-amber-500/50",
         )}
       >
         <ScreenShare aria-hidden className={cn("size-3.5 shrink-0", controlled ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")} />
-        <span className="min-w-0 truncate">{presenceSentence(presence)}</span>
+        <span className="min-w-0 flex-1 line-clamp-3">{presenceSentence(presence)}</span>
         <Button variant="destructive" size="xs" disabled={stopping} onClick={() => void stop()}>
           Stop
         </Button>

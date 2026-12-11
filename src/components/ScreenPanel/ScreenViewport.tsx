@@ -161,7 +161,12 @@ export function ScreenViewport({ frame, control, paused = false, scale, input, o
       return
     }
     event.preventDefault()
-    if (!event.code || paused) return
+    if (paused) return
+    // Virtual and composing keyboards can report no physical key; their character is typed instead.
+    if (!event.code) {
+      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) input([{ type: "text", text: event.key }])
+      return
+    }
     heldKeys.current.add(event.code)
     input([{ type: "key", code: event.code, action: "down" }])
   }

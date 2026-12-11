@@ -64,6 +64,8 @@ describe("useScreenStatus", () => {
   it.each([
     [404, { error: "Not found" }, { kind: "too-old" }],
     [403, { error: "Forbidden" }, { kind: "forbidden" }],
+    [403, { error: "Screen control needs this computer's administrator", code: "FORBIDDEN" }, { kind: "forbidden" }],
+    [401, { error: "Sign in" }, { kind: "forbidden" }],
     [503, { error: "Core is down", code: "SCREEN_UNAVAILABLE" }, { kind: "failed", error: "Core is down" }],
   ])("maps a %i to its state", async (status, body, expected) => {
     fetchMock.mockResolvedValue(json(status, body))

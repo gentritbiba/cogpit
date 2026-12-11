@@ -8,7 +8,7 @@ export type ScreenStatusState =
   | { kind: "loading" }
   /** The machine runs a Cogpit without Screen. */
   | { kind: "too-old" }
-  /** The machine keeps its screen from this caller: only its administrator may use it. */
+  /** The machine keeps its screen from this caller (`FORBIDDEN`): only its administrator may use it. */
   | { kind: "forbidden" }
   | { kind: "failed"; error: string }
   | { kind: "ready"; status: ScreenStatus }
