@@ -45,9 +45,11 @@ of the machine the window is on: this computer, or the device you switched to.
     wheel go to the screen;
   - click the screen to give it the keyboard. Every key goes to the other
     computer by its position (`KeyboardEvent.code`), including Escape and
-    the shortcuts Cogpit or your browser would otherwise take. **Shift+Esc**
-    gives the keyboard back; so does clicking outside the screen. Keys and
-    buttons still held are released when the screen loses the keyboard;
+    the shortcuts Cogpit or your browser would otherwise take. A key with no
+    position, as some on-screen keyboards send, types its character instead.
+    **Shift+Esc** gives the keyboard back; so does clicking outside the
+    screen. Keys and buttons still held are released when the screen loses
+    the keyboard;
   - **Send keys** (keyboard icon) sends the combinations your own computer
     keeps for itself: Ctrl+Alt+Delete, Super/Windows/Command, Alt+Tab,
     Command+Tab, Command+Space, Alt+F4, Ctrl+W/T/N and Print Screen;
@@ -85,9 +87,9 @@ while it is off, screenshots only in View only. The Cogpit agent skill's
 
 Whenever anyone watches or controls this computer's screen, Cogpit says so:
 
-- **Every Cogpit window** shows a banner at the top: "Your screen is being
-  controlled by … and watched by …", with **Stop**. It always speaks for this
-  computer, whichever machine the window shows.
+- **Every Cogpit window** shows a banner in the bottom-left corner: "Your
+  screen is being controlled by … and watched by …", with **Stop**. It always
+  speaks for this computer, whichever machine the window shows.
 - **The desktop app** says so even with no window open:
   - macOS and Windows: a small always-on-top bar at the top of the main
     display, with Stop. It never takes the keyboard from the app being used.
