@@ -12,7 +12,7 @@ use futures_util::{Stream, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
 
-use super::remote::Active;
+use super::remote::{Active, quick};
 use super::{CALL_TIMEOUT, Portal};
 use crate::error::ScreenError;
 
@@ -39,6 +39,9 @@ pub(super) struct Signals<'a> {
 #[derive(Default)]
 pub(super) struct Offer {
     state: Mutex<OfferState>,
+    /// Held across a set, and by whatever reads or hands out the offer, so
+    /// none of them sees text the portal has not taken.
+    settling: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -60,12 +63,13 @@ impl Offer {
         self.lock().ours.is_some()
     }
 
-    pub fn reset(&self) {
+    /// Forgets the offer when its session ends.
+    pub fn clear(&self) {
         *self.lock() = OfferState::default();
     }
 
-    fn offer(&self, text: &str) {
-        self.lock().ours = Some(text.into());
+    fn offer(&self, text: Option<&str>) {
+        self.lock().ours = text.map(Into::into);
     }
 
     fn owner_changed(&self, types: &[String], ours: bool) {
@@ -97,7 +101,7 @@ impl Portal {
             let transfers: Transfers<'_> = Box::pin(clipboard.receive_selection_transfer().await?);
             ashpd::Result::Ok(Signals { owners, transfers })
         };
-        subscribed
+        quick(subscribed)
             .await
             .inspect_err(|error| tracing::debug!(%error, "no portal clipboard signals"))
             .ok()
@@ -114,13 +118,18 @@ impl Portal {
         loop {
             tokio::select! {
                 Some((_, change)) = signals.owners.next() => {
+                    let _settled = self.offer.settling.lock().await;
                     self.offer.owner_changed(
                         change.mime_types(),
                         change.session_is_owner().unwrap_or(false),
                     );
                 }
                 Some((_, _, serial)) = signals.transfers.next() => {
-                    let written = match self.offer.ours() {
+                    let ours = {
+                        let _settled = self.offer.settling.lock().await;
+                        self.offer.ours()
+                    };
+                    let written = match ours {
                         Some(text) => write_selection(clipboard, active, serial, &text).await,
                         None => Err("nothing is offered".into()),
                     };
@@ -149,11 +158,15 @@ impl Portal {
     }
 
     pub(super) fn clipboard_get(self: &Arc<Self>) -> Result<Option<String>, ScreenError> {
+        let (ours, kind) = {
+            let _settled = self.offer.settling.blocking_lock();
+            (self.offer.ours(), self.offer.text_type())
+        };
         let (active, clipboard) = self.clipboard_session()?;
-        if let Some(text) = self.offer.ours() {
+        if let Some(text) = ours {
             return Ok(Some(text));
         }
-        let Some(kind) = self.offer.text_type() else {
+        let Some(kind) = kind else {
             return Ok(None);
         };
         self.block_on(CALL_TIMEOUT, async {
@@ -172,17 +185,33 @@ impl Portal {
         })
     }
 
+    /// A paste that asks for the text meanwhile waits for the answer.
     pub(super) fn clipboard_set(self: &Arc<Self>, text: &str) -> Result<(), ScreenError> {
+        let _settling = self.offer.settling.blocking_lock();
         let (active, clipboard) = self.clipboard_session()?;
-        self.offer.offer(text);
-        self.update(|state| state.used = std::time::Instant::now());
         let options = SetSelectionOptions::default().set_mime_types(&TEXT_TYPES);
-        self.block_on(CALL_TIMEOUT, async {
-            clipboard
-                .set_selection(&active.session, options)
-                .await
-                .map_err(|error| self.failed(error))
-        })
+        let set = self.block_on(CALL_TIMEOUT, async {
+            Ok(clipboard.set_selection(&active.session, options).await)
+        });
+        match set {
+            Ok(Ok(())) => {
+                let state = self.lock();
+                if !state.runs(&active) {
+                    return Err(ScreenError::Unavailable(
+                        "Remote control ended before the clipboard was set".into(),
+                    ));
+                }
+                self.offer.offer(Some(text));
+                Ok(())
+            }
+            // Refused: the clipboard still holds what was offered before.
+            Ok(Err(error)) => Err(self.failed(error)),
+            // Unanswered: it may hold either, so neither is offered.
+            Err(error) => {
+                self.offer.offer(None);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -215,10 +244,38 @@ mod tests {
     fn the_offer_lasts_until_another_program_takes_the_clipboard() {
         let offer = Offer::default();
         assert!(!offer.offering());
-        offer.offer("hello");
+        offer.offer(Some("hello"));
         offer.owner_changed(&["text/plain".into()], true);
         assert_eq!(offer.ours().as_deref(), Some("hello"));
         offer.owner_changed(&["image/png".into()], false);
+        assert!(!offer.offering());
+        assert_eq!(offer.text_type(), None);
+    }
+
+    #[tokio::test]
+    async fn the_offer_is_read_only_once_a_set_settles() {
+        let offer = Arc::new(Offer::default());
+        offer.offer(Some("old"));
+        let settling = offer.settling.lock().await;
+        let reader = Arc::clone(&offer);
+        let read = tokio::spawn(async move {
+            let _settled = reader.settling.lock().await;
+            reader.ours()
+        });
+        tokio::task::yield_now().await;
+        assert!(!read.is_finished());
+        // The portal refused the new text: the paste gets the old one.
+        drop(settling);
+        assert_eq!(read.await.unwrap().as_deref(), Some("old"));
+    }
+
+    #[tokio::test]
+    async fn an_ending_session_forgets_its_offer_without_waiting_for_a_set() {
+        let offer = Offer::default();
+        offer.offer(Some("old"));
+        offer.owner_changed(&["text/plain".into()], true);
+        let _setting = offer.settling.lock().await;
+        offer.clear();
         assert!(!offer.offering());
         assert_eq!(offer.text_type(), None);
     }
@@ -230,7 +287,5 @@ mod tests {
         assert_eq!(offer.text_type(), Some("text/plain;charset=utf-8"));
         offer.owner_changed(&["TEXT".into()], false);
         assert_eq!(offer.text_type(), Some("TEXT"));
-        offer.reset();
-        assert_eq!(offer.text_type(), None);
     }
 }

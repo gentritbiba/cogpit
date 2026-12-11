@@ -9,11 +9,13 @@
 mod clipboard;
 mod keysym;
 mod layout;
+mod outputs;
 mod remote;
 mod shots;
 mod token;
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long input, displays and a permission request wait for a session.
 const SESSION_WAIT: Duration = Duration::from_secs(3);
+/// How long the compositor has to list its outputs.
+const OUTPUTS_TIMEOUT: Duration = Duration::from_secs(2);
 
 const LOST: &str = "The connection to the desktop portal was lost";
 const ASK: &str = "Someone at this computer must allow remote control once: ask for permission, then approve the remote desktop dialog on its screen";
@@ -48,6 +52,8 @@ const DECLINED: &str =
     "Remote control was declined on this computer. Ask again, and approve the dialog on its screen";
 const STOPPED: &str =
     "Remote control was stopped on this computer. Ask for permission again to resume it";
+const SCREENS_CHANGED: &str = "The screens on this computer changed since remote control was approved. Ask for permission again; someone at this computer may have to approve it";
+const SCREENS_UNKNOWN: &str = "Cogpit cannot tell whether the screens remote control was approved for are still there. Ask for permission again to resume it";
 
 /// `NotApplicable` when the desktop has no RemoteDesktop portal.
 pub fn open(session: &GraphicalSession, context: &BackendContext) -> Opened {
@@ -69,7 +75,7 @@ pub fn open(session: &GraphicalSession, context: &BackendContext) -> Opened {
     let runtime = Runtime(Some(runtime));
     let handle = runtime.handle().clone();
     let tokens = TokenStore::new(context);
-    let connect = Portal::connect(address, tokens, handle.clone());
+    let connect = Portal::connect(address, tokens, session.wayland.clone(), handle.clone());
     let connected =
         handle.block_on(async move { tokio::time::timeout(OPEN_TIMEOUT, connect).await });
     let portal = connected.map_err(|_| {
@@ -118,6 +124,8 @@ struct Portal {
     persists: bool,
     embedded_cursor: bool,
     tokens: TokenStore,
+    /// The compositor's socket, for the outputs xdg-output describes.
+    wayland: Option<PathBuf>,
     state: Mutex<State>,
     changed: Condvar,
     shots: Shots,
@@ -134,6 +142,41 @@ struct State {
     lost: Option<String>,
     /// The last input.
     used: Instant,
+    /// Bumped whenever the person withdraws the grant: a screenshot asked
+    /// for before then is not shown.
+    grant: u64,
+    /// Someone asked for permission while a session was starting.
+    asked: bool,
+}
+
+impl State {
+    /// What the person allowed: a running session, or a `token` that brings
+    /// one back and nothing since that says otherwise. Screen capture needs
+    /// it as much as input does.
+    fn granted(&self, token: bool) -> bool {
+        match self.phase {
+            Phase::Active(_) => true,
+            Phase::Starting { asking: true } => false,
+            _ => token && self.note.is_none(),
+        }
+    }
+
+    /// Whether `active` is still the running session.
+    fn runs(&self, active: &Arc<Active>) -> bool {
+        matches!(&self.phase, Phase::Active(now) if Arc::ptr_eq(now, active))
+    }
+
+    /// A start ended without a session, `note` says why. True when it was
+    /// one nobody asked for and someone asked meanwhile: theirs starts now,
+    /// and the phase never shows idle in between.
+    fn start_failed(&mut self, note: Note, requested: bool) -> bool {
+        if std::mem::take(&mut self.asked) && !requested {
+            return true;
+        }
+        self.phase = Phase::Idle;
+        self.note = Some(note);
+        false
+    }
 }
 
 enum Phase {
@@ -150,6 +193,9 @@ enum Note {
     Declined,
     /// The desktop or the person closed the session.
     Stopped,
+    /// The token may no longer restore without a dialog; only a request
+    /// may try it.
+    Paused(&'static str),
     Failed(String),
 }
 
@@ -158,6 +204,7 @@ impl Note {
         match self {
             Self::Declined => DECLINED.into(),
             Self::Stopped => STOPPED.into(),
+            Self::Paused(why) => (*why).into(),
             Self::Failed(why) => format!("Remote control could not start: {why}"),
         }
     }
@@ -167,6 +214,7 @@ impl Portal {
     async fn connect(
         address: String,
         tokens: TokenStore,
+        wayland: Option<PathBuf>,
         handle: tokio::runtime::Handle,
     ) -> Result<Self, OpenError> {
         let connection = zbus::connection::Builder::address(address.as_str())
@@ -248,12 +296,15 @@ impl Portal {
             clipboard,
             embedded_cursor,
             tokens,
+            wayland,
             state: Mutex::new(State {
                 phase: Phase::Idle,
                 layout: Layout::default(),
                 note: None,
                 lost: None,
                 used: Instant::now(),
+                grant: 0,
+                asked: false,
             }),
             changed: Condvar::new(),
             shots: Shots::default(),
@@ -319,6 +370,42 @@ impl Portal {
         }
     }
 
+    /// The outputs, read off the runtime's worker.
+    async fn outputs(&self) -> Option<Vec<outputs::Output>> {
+        let socket = self.wayland.clone()?;
+        off_worker(move || outputs::read(&socket, OUTPUTS_TIMEOUT)).await
+    }
+
+    /// Runs `work` while watching the outputs: the outputs it ran under, or
+    /// `None` when any changed meanwhile or they could not be read.
+    async fn steady<T>(&self, work: impl Future<Output = T>) -> (T, Option<Vec<outputs::Output>>) {
+        let socket = self.wayland.clone();
+        let watch = match socket {
+            Some(socket) => {
+                off_worker(move || outputs::Watch::start(&socket, OUTPUTS_TIMEOUT)).await
+            }
+            None => None,
+        };
+        let done = work.await;
+        let outputs = match watch {
+            Some(watch) => off_worker(move || watch.finish(OUTPUTS_TIMEOUT)).await,
+            None => None,
+        };
+        (done, outputs)
+    }
+
+    /// Whether frames may be shown now, and under which grant.
+    fn allowed(&self) -> Result<u64, ScreenError> {
+        let state = self.lock();
+        if let Some(reason) = &state.lost {
+            return Err(ScreenError::Unavailable(reason.clone()));
+        }
+        if !state.granted(self.tokens.exists()) {
+            return Err(ScreenError::Permission(Self::prompt_reason(&state)));
+        }
+        Ok(state.grant)
+    }
+
     fn status(&self) -> BackendStatus {
         let state = self.lock();
         if let Some(reason) = &state.lost {
@@ -328,11 +415,7 @@ impl Portal {
             Phase::Active(active) => active.clipboard,
             _ => self.clipboard.is_some(),
         };
-        let granted = matches!(state.phase, Phase::Active(_))
-            || (!matches!(state.phase, Phase::Starting { .. })
-                && !matches!(state.note, Some(Note::Declined | Note::Stopped))
-                && self.tokens.exists());
-        if !granted {
+        if !state.granted(self.tokens.exists()) {
             return BackendStatus {
                 available: true,
                 reason: Some(Self::prompt_reason(&state)),
@@ -356,7 +439,8 @@ impl Portal {
 
     /// The running session, starting one from the restore token if there is
     /// none. Never asks the person: that is [`Portal::request`]'s job.
-    fn session(self: &Arc<Self>, wait: Duration) -> Result<Arc<Active>, ScreenError> {
+    /// `using` marks it in use, under the lock the idle close decides under.
+    fn session(self: &Arc<Self>, wait: Duration, using: bool) -> Result<Arc<Active>, ScreenError> {
         let deadline = Instant::now() + wait;
         let mut started = false;
         let mut state = self.lock();
@@ -365,13 +449,22 @@ impl Portal {
                 return Err(ScreenError::Unavailable(reason.clone()));
             }
             match &state.phase {
-                Phase::Active(active) => return Ok(Arc::clone(active)),
+                Phase::Active(active) => {
+                    let active = Arc::clone(active);
+                    if using {
+                        state.used = Instant::now();
+                    }
+                    return Ok(active);
+                }
                 Phase::Starting { asking: true } => {
                     return Err(ScreenError::Permission(WAITING.into()));
                 }
                 Phase::Starting { asking: false } => {}
                 Phase::Idle => {
-                    let stopped = matches!(state.note, Some(Note::Declined | Note::Stopped));
+                    let stopped = matches!(
+                        state.note,
+                        Some(Note::Declined | Note::Stopped | Note::Paused(_))
+                    );
                     if started || stopped || !self.tokens.exists() {
                         return Err(ScreenError::Permission(Self::prompt_reason(&state)));
                     }
@@ -397,16 +490,14 @@ impl Portal {
         {
             let mut state = self.lock();
             if state.lost.is_none() {
-                if matches!(state.phase, Phase::Idle) {
-                    state.note = None;
-                }
                 self.shots.retry();
-                if matches!(state.phase, Phase::Active(_)) {
-                    drop(state);
-                    self.want_shots();
-                } else {
-                    let asking = !self.tokens.exists();
-                    self.start_session(&mut state.phase, asking);
+                match state.phase {
+                    Phase::Active(_) => {
+                        drop(state);
+                        self.want_shots();
+                    }
+                    Phase::Idle => self.start_session(&mut state.phase, true),
+                    Phase::Starting { .. } => state.asked = true,
                 }
             }
         }
@@ -430,22 +521,19 @@ impl Portal {
     fn displays(self: &Arc<Self>) -> Result<Vec<DisplayInfo>, ScreenError> {
         let mut layout = self.layout();
         if layout.is_empty() {
-            self.session(SESSION_WAIT)?;
+            self.session(SESSION_WAIT, false)?;
             layout = self.layout();
         }
-        let scale = self
-            .shots
-            .size()
-            .map_or(1.0, |(width, height)| layout.scale(width, height));
-        Ok(layout.displays(scale))
+        Ok(layout.displays(self.shots.scale().unwrap_or(1.0)))
     }
 
-    /// The running session, unless a screenshot dialog holds the portal up.
+    /// The running session for input or the clipboard, unless a screenshot
+    /// dialog holds the portal up.
     fn ready_session(self: &Arc<Self>) -> Result<Arc<Active>, ScreenError> {
         if self.shots.asking() {
             return Err(ScreenError::Permission(shots::WAITING.into()));
         }
-        self.session(SESSION_WAIT)
+        self.session(SESSION_WAIT, true)
     }
 
     fn inject(self: &Arc<Self>, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
@@ -455,7 +543,6 @@ impl Portal {
             .monitor(display)
             .cloned()
             .ok_or_else(|| ScreenError::DisplayNotFound(display.into()))?;
-        self.lock().used = Instant::now();
         // Text is two calls a character.
         let limit = match event {
             InputEvent::Text { text } => CALL_TIMEOUT * (1 + text.chars().count() as u32 / 500),
@@ -467,6 +554,18 @@ impl Portal {
                 .map_err(|error| self.failed(error))
         })
     }
+}
+
+/// Talks to the compositor about its outputs off the runtime's worker;
+/// `None` when it does not say.
+async fn off_worker<T: Send + 'static>(
+    talk: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Option<T> {
+    tokio::task::spawn_blocking(talk)
+        .await
+        .ok()?
+        .inspect_err(|error| tracing::debug!(%error, "no xdg-output outputs"))
+        .ok()
 }
 
 /// The `version` property of a portal interface, or `None` when the portal
@@ -537,6 +636,7 @@ impl Backend for PortalBackend {
         {
             return Err(ScreenError::DisplayNotFound(display.into()));
         }
+        self.portal.allowed()?;
         Ok(Box::new(PortalCapture::new(&self.portal, display)))
     }
 
@@ -554,5 +654,59 @@ impl Backend for PortalBackend {
 
     fn clipboard_set(&self, text: &str) -> Result<(), ScreenError> {
         self.portal.clipboard_set(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(phase: Phase, note: Option<Note>) -> State {
+        State {
+            phase,
+            layout: Layout::default(),
+            note,
+            lost: None,
+            used: Instant::now(),
+            grant: 0,
+            asked: false,
+        }
+    }
+
+    #[test]
+    fn a_saved_approval_grants_until_the_person_withdraws_it() {
+        assert!(state(Phase::Idle, None).granted(true));
+        assert!(state(Phase::Starting { asking: false }, None).granted(true));
+        assert!(!state(Phase::Idle, None).granted(false));
+        // Stopped from the desktop's sharing indicator, or refused in its dialog.
+        assert!(!state(Phase::Idle, Some(Note::Stopped)).granted(true));
+        assert!(!state(Phase::Idle, Some(Note::Declined)).granted(true));
+        assert!(!state(Phase::Idle, Some(Note::Failed("x".into()))).granted(true));
+        assert!(!state(Phase::Starting { asking: true }, None).granted(true));
+        // Asked to resume: still withdrawn until the desktop starts the session.
+        assert!(!state(Phase::Starting { asking: false }, Some(Note::Stopped)).granted(true));
+    }
+
+    #[test]
+    fn a_request_made_while_a_restore_starts_goes_on_when_it_fails() {
+        let paused = || Note::Paused(SCREENS_CHANGED);
+        let mut restoring = state(Phase::Starting { asking: false }, None);
+        restoring.asked = true;
+        assert!(restoring.start_failed(paused(), false));
+        assert!(matches!(restoring.phase, Phase::Starting { .. }));
+        assert_eq!((restoring.note, restoring.asked), (None, false));
+
+        // Nobody asked: the restore just stops, and says why.
+        let mut unasked = state(Phase::Starting { asking: false }, None);
+        assert!(!unasked.start_failed(paused(), false));
+        assert!(matches!(unasked.phase, Phase::Idle));
+        assert_eq!(unasked.note, Some(paused()));
+
+        // A request that fails is not retried by another made meanwhile.
+        let mut requested = state(Phase::Starting { asking: true }, None);
+        requested.asked = true;
+        assert!(!requested.start_failed(Note::Declined, true));
+        assert!(matches!(requested.phase, Phase::Idle));
+        assert!(!requested.asked);
     }
 }

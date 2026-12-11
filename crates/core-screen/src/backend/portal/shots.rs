@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use ashpd::desktop::screenshot::ScreenshotOptions;
 
 use super::Portal;
-use super::layout::Rect;
+use super::layout::{Layout, Rect};
+use super::outputs::Output;
 use crate::backend::Capture;
 use crate::error::ScreenError;
 use crate::pipeline::ChangeFilter;
@@ -24,8 +25,6 @@ const INTERVAL: Duration = Duration::from_millis(250);
 /// The loop stops this long after the last capture asked for a frame.
 const IDLE: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(1);
-/// How long a new capture waits for its first frame.
-const FIRST_FRAME: Duration = Duration::from_secs(5);
 /// A screenshot unanswered this long waits for a person.
 const ASKING: Duration = Duration::from_secs(3);
 
@@ -39,13 +38,24 @@ pub(super) struct Shots {
     changed: Condvar,
 }
 
+/// A screenshot of the whole desktop, with what it was taken under.
+#[derive(Clone)]
+pub(super) struct Shot {
+    frame: Arc<Frame>,
+    /// The person's grant while it was taken.
+    grant: u64,
+    /// Every output while it was taken; `None` when the compositor did not
+    /// say, or they changed meanwhile.
+    outputs: Option<Arc<Vec<Output>>>,
+}
+
 #[derive(Default)]
 struct ShotState {
     /// Bumped by every screenshot taken or failed.
     seq: u64,
-    latest: Option<Result<Arc<Frame>, ScreenError>>,
-    /// The size of the last screenshot taken.
-    size: Option<(u32, u32)>,
+    latest: Option<Result<Shot, ScreenError>>,
+    /// The last screenshot taken.
+    last: Option<Shot>,
     wanted: Option<Instant>,
     running: bool,
     /// When the screenshot in flight was asked for.
@@ -59,8 +69,15 @@ impl Shots {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn size(&self) -> Option<(u32, u32)> {
-        self.lock().size
+    /// Screenshot pixels per logical unit in the last screenshot.
+    pub fn scale(&self) -> Option<f64> {
+        let last = self.lock().last.clone()?;
+        Layout::scale(
+            last.outputs.as_deref().map(Vec::as_slice),
+            last.frame.width,
+            last.frame.height,
+        )
+        .ok()
     }
 
     /// A screenshot waits for a person to answer the desktop's dialog. The
@@ -90,6 +107,41 @@ impl Shots {
     fn seq(&self) -> u64 {
         self.lock().seq
     }
+
+    /// The first screenshot after `seen` taken under `grant`, waiting up to
+    /// `wait` for it.
+    fn wait(
+        &self,
+        seen: u64,
+        wait: Duration,
+        grant: u64,
+    ) -> Result<Option<(u64, Shot)>, ScreenError> {
+        let deadline = Instant::now() + wait;
+        let mut state = self.lock();
+        loop {
+            if state.seq > seen {
+                match &state.latest {
+                    Some(Ok(shot)) if shot.grant == grant => {
+                        return Ok(Some((state.seq, shot.clone())));
+                    }
+                    Some(Err(error)) => return Err(error.clone()),
+                    _ => {}
+                }
+            }
+            if state.asked.is_some_and(|at| at.elapsed() >= ASKING) {
+                return Err(ScreenError::Permission(WAITING.into()));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
 }
 
 impl Portal {
@@ -104,51 +156,22 @@ impl Portal {
         }
     }
 
-    /// The first screenshot after `seen`, waiting up to `wait` for it.
-    fn next_shot(
-        self: &Arc<Self>,
-        seen: u64,
-        wait: Duration,
-    ) -> Result<Option<(u64, Arc<Frame>)>, ScreenError> {
-        self.want_shots();
-        let deadline = Instant::now() + wait;
-        let mut state = self.shots.lock();
-        loop {
-            if state.seq > seen {
-                match &state.latest {
-                    Some(Ok(frame)) => return Ok(Some((state.seq, Arc::clone(frame)))),
-                    Some(Err(error)) => return Err(error.clone()),
-                    None => {}
-                }
-            }
-            if state.asked.is_some_and(|at| at.elapsed() >= ASKING) {
-                return Err(ScreenError::Permission(WAITING.into()));
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            state = self
-                .shots
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0;
-        }
-    }
-
+    /// Takes screenshots while captures want them and the person allows them.
     async fn shoot(self: Arc<Self>) {
         loop {
+            let grant = self.allowed().ok();
             {
                 let mut state = self.shots.lock();
-                if state.wanted.is_none_or(|at| at.elapsed() >= IDLE) {
+                if grant.is_none() || state.wanted.is_none_or(|at| at.elapsed() >= IDLE) {
                     state.running = false;
                     return;
                 }
                 state.asked = Some(Instant::now());
             }
             let started = Instant::now();
-            let taken = self.take_screenshot().await;
+            // Outputs that moved while it was taken leave it uncroppable.
+            let (taken, outputs) = self.steady(self.take_screenshot()).await;
+            let outputs = outputs.map(Arc::new);
             let pause = match &taken {
                 Ok(_) => INTERVAL.saturating_sub(started.elapsed()),
                 Err(error) => {
@@ -156,14 +179,23 @@ impl Portal {
                     RETRY
                 }
             };
+            // Dropped when the person withdrew the grant meanwhile.
+            let now = self.allowed().ok();
             {
                 let mut state = self.shots.lock();
                 state.asked = None;
-                state.seq += 1;
-                if let Ok(frame) = &taken {
-                    state.size = Some((frame.width, frame.height));
+                if let (Some(grant), true) = (grant, now == grant) {
+                    let shot = taken.map(|frame| Shot {
+                        frame: Arc::new(frame),
+                        grant,
+                        outputs,
+                    });
+                    if let Ok(shot) = &shot {
+                        state.last = Some(shot.clone());
+                    }
+                    state.seq += 1;
+                    state.latest = Some(shot);
                 }
-                state.latest = Some(taken.map(Arc::new));
             }
             self.shots.changed.notify_all();
             tokio::time::sleep(pause).await;
@@ -195,16 +227,16 @@ impl Portal {
             })?
     }
 
-    fn crop(&self, display: &str, shot: &Frame) -> Result<Frame, ScreenError> {
+    fn crop(&self, display: &str, shot: &Shot) -> Result<Frame, ScreenError> {
         let layout = self.layout();
         let monitor = layout
             .monitor(display)
             .ok_or_else(|| ScreenError::DisplayNotFound(display.into()))?;
-        let scale = layout.scale(shot.width, shot.height);
+        let outputs = shot.outputs.as_deref().map(Vec::as_slice);
         let rect = layout
-            .rect(monitor, scale, shot.width, shot.height)
-            .ok_or_else(|| ScreenError::Other("The screenshot was empty".into()))?;
-        Ok(crop(shot, rect))
+            .rect(monitor, outputs, shot.frame.width, shot.frame.height)
+            .map_err(|reason| ScreenError::Unavailable(reason.into()))?;
+        Ok(crop(&shot.frame, rect))
     }
 }
 
@@ -212,7 +244,6 @@ pub(super) struct PortalCapture {
     portal: Arc<Portal>,
     display: String,
     seen: u64,
-    first: bool,
     filter: ChangeFilter,
 }
 
@@ -222,7 +253,6 @@ impl PortalCapture {
             seen: portal.shots.seq(),
             portal: Arc::clone(portal),
             display: display.into(),
-            first: true,
             filter: ChangeFilter::default(),
         }
     }
@@ -230,16 +260,15 @@ impl PortalCapture {
 
 impl Capture for PortalCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ScreenError> {
-        let wait = if self.first {
-            timeout.max(FIRST_FRAME)
-        } else {
-            timeout
-        };
-        let Some((seq, shot)) = self.portal.next_shot(self.seen, wait)? else {
+        let grant = self.portal.allowed()?;
+        self.portal.want_shots();
+        let Some((seq, shot)) = self.portal.shots.wait(self.seen, timeout, grant)? else {
             return Ok(None);
         };
         self.seen = seq;
-        self.first = false;
+        if self.portal.allowed()? != grant {
+            return Ok(None);
+        }
         let frame = self.portal.crop(&self.display, &shot)?;
         Ok(self.filter.changed(&frame).then_some(frame))
     }
@@ -422,6 +451,94 @@ mod tests {
             [4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert_eq!(cropped.format, PixelFormat::Bgra8);
+    }
+
+    fn one_pixel(grant: u64) -> Shot {
+        Shot {
+            frame: Arc::new(Frame {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: PixelFormat::Bgra8,
+                data: vec![0; 4],
+            }),
+            grant,
+            outputs: None,
+        }
+    }
+
+    #[test]
+    fn a_pending_screenshot_holds_a_poll_only_for_its_timeout() {
+        let shots = Shots::default();
+        shots.lock().asked = Some(Instant::now());
+        let started = Instant::now();
+        assert!(matches!(
+            shots.wait(0, Duration::from_millis(250), 0),
+            Ok(None)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_screenshot_unanswered_for_long_waits_for_a_person() {
+        let shots = Shots::default();
+        shots.lock().asked = Some(Instant::now() - ASKING);
+        assert!(matches!(
+            shots.wait(0, Duration::from_millis(250), 0),
+            Err(ScreenError::Permission(reason)) if reason == WAITING
+        ));
+        assert!(
+            shots
+                .blocked()
+                .is_some_and(|(state, _)| state == PermissionState::Prompt)
+        );
+    }
+
+    #[test]
+    fn a_poll_returns_only_screenshots_newer_than_it_has_seen() {
+        let shots = Arc::new(Shots::default());
+        {
+            let mut state = shots.lock();
+            state.seq = 1;
+            state.latest = Some(Ok(one_pixel(0)));
+        }
+        assert!(matches!(shots.wait(1, Duration::ZERO, 0), Ok(None)));
+        let taker = Arc::clone(&shots);
+        let taken = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            taker.lock().seq = 2;
+            taker.changed.notify_all();
+        });
+        let (seq, _) = shots.wait(1, Duration::from_secs(5), 0).unwrap().unwrap();
+        assert_eq!(seq, 2);
+        taken.join().unwrap();
+
+        shots.lock().latest = Some(Err(ScreenError::Permission(REFUSED.into())));
+        assert!(matches!(
+            shots.wait(0, Duration::ZERO, 0),
+            Err(ScreenError::Permission(_))
+        ));
+        assert!(
+            shots
+                .blocked()
+                .is_some_and(|(state, _)| state == PermissionState::Denied)
+        );
+        shots.retry();
+        assert!(shots.blocked().is_none());
+    }
+
+    #[test]
+    fn a_screenshot_from_before_a_stop_is_not_shown_after_the_resume() {
+        let shots = Shots::default();
+        {
+            let mut state = shots.lock();
+            state.seq = 1;
+            state.latest = Some(Ok(one_pixel(0)));
+        }
+        // Published under grant 0, unread; the person stopped (grant 1) and
+        // someone asked again.
+        assert!(matches!(shots.wait(0, Duration::ZERO, 1), Ok(None)));
+        assert!(matches!(shots.wait(0, Duration::ZERO, 0), Ok(Some((1, _)))));
     }
 
     #[test]
