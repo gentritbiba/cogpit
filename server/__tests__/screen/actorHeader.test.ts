@@ -62,6 +62,15 @@ describe("the actor header", () => {
       .toEqual({ sessionId, device: "desk", name: "Valid title" })
   })
 
+  it("keeps a short title beside a device label that alone would fill the header, and shares the room between two long ones", () => {
+    const fills = read(screenActorHeader({ sessionId, device: "💻".repeat(80), name: "Fix the login bug" }))
+    expect(fills).toMatchObject({ sessionId, name: "Fix the login bug" })
+    expect("💻".repeat(80).startsWith(fills.device!)).toBe(true)
+    const both = read(screenActorHeader({ sessionId, device: "💻".repeat(80), name: "🚀".repeat(80) }))
+    expect([...both.device!].length).toBeGreaterThan(30)
+    expect([...both.name!].length).toBeGreaterThan(30)
+  })
+
   it("encodes a title as long as a whole first prompt without stalling", () => {
     const started = performance.now()
     const value = screenActorHeader({ sessionId, device: "desk", name: "word ".repeat(100_000) })
