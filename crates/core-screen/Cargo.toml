@@ -21,12 +21,17 @@ tracing.workspace = true
 # protocol crates only, nothing that links or dlopens a C library.
 [target.'cfg(target_os = "linux")'.dependencies]
 # -- shared: session discovery and any Linux backend (add features here, not a second line) --
-rustix = { version = "1", features = ["event", "fs", "mm", "net"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe"] }
+# Wayland client for the Wayland backends; wayland-sys without features links nothing.
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
 
 # -- x11 --
 x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
 
 # -- wlr --
+wayland-protocols-misc = { version = "0.3", default-features = false, features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
 
 # -- portal --
 
