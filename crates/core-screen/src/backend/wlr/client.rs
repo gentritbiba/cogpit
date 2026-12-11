@@ -2,7 +2,7 @@
 //! events into [`State`]; every other thread sends requests on the shared
 //! connection and waits on [`Shared`] for the answers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
@@ -18,6 +18,9 @@ use wayland_client::protocol::{
     wl_shm_pool,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1, ext_idle_notifier_v1,
+};
 use wayland_protocols::ext::image_capture_source::v1::client::{
     ext_image_capture_source_v1, ext_output_image_capture_source_manager_v1,
 };
@@ -42,6 +45,9 @@ use crate::error::ScreenError;
 /// How long the dispatch thread waits for events before it checks whether
 /// it should stop.
 const POLL: Duration = Duration::from_millis(200);
+/// An activity watch goes idle this soon, so the person's next input
+/// resumes it.
+const IDLE_AFTER_MS: u32 = 1;
 
 /// What event handlers wrote, for the threads waiting on it.
 #[derive(Default)]
@@ -53,6 +59,8 @@ pub(super) struct State {
     pub syncs: HashMap<u64, bool>,
     /// Output power controls Cogpit holds, by id.
     pub power: HashMap<u64, PowerControl>,
+    /// Activity watches that saw the person act.
+    pub resumed: HashSet<u64>,
     pub seat_keymap: Option<String>,
     /// What the seat offers clients right now.
     pub seat_capabilities: Option<wl_seat::Capability>,
@@ -149,6 +157,7 @@ pub(super) struct Globals {
     )>,
     pub screencopy: Option<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
     pub output_power: Option<zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1>,
+    pub idle: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
     pub pointer: Option<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1>,
     pub keyboard: Option<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1>,
     pub data_control: Option<DataControl>,
@@ -344,6 +353,26 @@ impl Client {
         Ok(confirmed)
     }
 
+    /// Starts watching the seat for the person's activity, when the
+    /// compositor offers `ext-idle-notify`.
+    pub fn watch_activity(self: &Arc<Self>) -> Option<Activity> {
+        let notifier = self.globals.idle.as_ref()?;
+        let seat = self.globals.seat.as_ref()?;
+        let id = self.shared.next_id();
+        // Version 2's watch ignores idle inhibitors, which would hold it awake.
+        let notification = if notifier.version() >= 2 {
+            notifier.get_input_idle_notification(IDLE_AFTER_MS, seat, &self.qh, id)
+        } else {
+            notifier.get_idle_notification(IDLE_AFTER_MS, seat, &self.qh, id)
+        };
+        let _ = self.flush();
+        Some(Activity {
+            client: self.clone(),
+            notification,
+            id,
+        })
+    }
+
     /// The `wl_output` global showing `display`, and what it reports.
     pub fn output(&self, display: &str) -> Result<(u32, Output), ScreenError> {
         let state = self.shared.lock();
@@ -361,6 +390,28 @@ impl Client {
             })
             .map(|(global, output)| (*global, output.clone()))
             .ok_or_else(|| ScreenError::DisplayNotFound(display.into()))
+    }
+}
+
+/// Watches the seat for the person's activity from when it was made.
+pub(super) struct Activity {
+    client: Arc<Client>,
+    notification: ext_idle_notification_v1::ExtIdleNotificationV1,
+    id: u64,
+}
+
+impl Activity {
+    /// Whether the person used a keyboard, pointer or other input since.
+    pub fn seen(&self) -> bool {
+        self.client.shared.lock().resumed.contains(&self.id)
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        self.notification.destroy();
+        let _ = self.client.flush();
+        self.client.shared.lock().resumed.remove(&self.id);
     }
 }
 
@@ -513,6 +564,7 @@ impl Handler {
             ext_capture,
             screencopy: self.bind_one(registry, qh, 3, ()),
             output_power: self.bind_one(registry, qh, 1, ()),
+            idle: self.bind_one(registry, qh, 2, ()),
             pointer: self.bind_one(registry, qh, 2, ()),
             keyboard: self.bind_one(registry, qh, 1, ()),
             data_control,
@@ -740,6 +792,26 @@ delegate_noop!(Handler: ext_output_image_capture_source_manager_v1::ExtOutputIma
 delegate_noop!(Handler: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
 delegate_noop!(Handler: zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1);
 delegate_noop!(Handler: zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1);
+delegate_noop!(Handler: ext_idle_notifier_v1::ExtIdleNotifierV1);
+
+impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, u64> for Handler {
+    fn event(
+        handler: &mut Self,
+        notification: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        id: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_idle_notification_v1::Event::Resumed = event {
+            // Seen once is enough; destroyed so input sends nothing more.
+            notification.destroy();
+            handler.shared.update(|state| {
+                state.resumed.insert(*id);
+            });
+        }
+    }
+}
 
 impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, u64> for Handler {
     fn event(
