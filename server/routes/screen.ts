@@ -4,6 +4,7 @@ import { forwardToCore } from "../core"
 import { originalSearch } from "../core/forward"
 import { markDecided, mayActHostWide } from "../edition"
 import { HttpBodyError, MAX_REQUEST_BODY_BYTES, readJsonBody, sendJson, type NextFn, type UseFn } from "../http"
+import { ErrorCodes } from "../lib/routeError"
 import { streamScreenEvents } from "../screen/events"
 import {
   isDirectScreenRequest,
@@ -118,7 +119,7 @@ export function registerScreenRoutes(use: UseFn): void {
     const handler = ROUTES[path]?.[req.method ?? "GET"]
     if (!handler) return next()
     markDecided(req)
-    if (!mayActHostWide(req)) return sendJson(res, 403, { error: "Screen control needs this computer's administrator", code: "SCREEN_FORBIDDEN" })
+    if (!mayActHostWide(req)) return sendJson(res, 403, { error: "Screen control needs this computer's administrator", code: ErrorCodes.FORBIDDEN })
     try {
       await handler(req, res)
     } catch (error) {

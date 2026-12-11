@@ -1,6 +1,7 @@
 import type {
   ScreenAgentActivity,
   ScreenBackend,
+  ScreenErrorCode,
   ScreenHostState,
   ScreenMode,
   ScreenPoint,
@@ -28,7 +29,14 @@ interface AgentPresence {
   inputAt: number
 }
 
-type Listener = (state: ScreenHostState) => void
+/** Why sharing went off, for the viewers it disconnects. */
+export interface ScreenOffNotice {
+  code: Extract<ScreenErrorCode, "SCREEN_DISABLED" | "SCREEN_STOPPED">
+  message: string
+}
+
+/** `notice` comes with the change that turned sharing off. */
+type Listener = (state: ScreenHostState, notice?: ScreenOffNotice) => void
 
 const listeners = new Set<Listener>()
 const people = new Map<object, ScreenPresence>()
@@ -69,11 +77,11 @@ export function onScreenState(listener: Listener): () => void {
   return () => listeners.delete(listener)
 }
 
-function notify(): void {
+function notify(notice?: ScreenOffNotice): void {
   const state = screenHostState()
   for (const listener of listeners) {
     try {
-      listener(state)
+      listener(state, notice)
     } catch (error) {
       console.error("[screen] state listener failed:", error)
     }
@@ -176,7 +184,7 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
  * takes effect and is announced at once, and the promise settles with the
  * write; turning it on or up is announced once saved (`changeScreenMode`).
  */
-export async function setScreenMode(mode: ScreenMode): Promise<void> {
+export async function setScreenMode(mode: ScreenMode, notice?: ScreenOffNotice): Promise<void> {
   const before = screenMode()
   const written = changeScreenMode(mode)
   if (mode === "off") {
@@ -185,7 +193,7 @@ export async function setScreenMode(mode: ScreenMode): Promise<void> {
     scheduleExpiry()
   }
   const announced = mode === "off" || screenMode() !== before
-  if (announced) notify()
+  if (announced) notify(mode === "off" ? notice : undefined)
   try {
     await written
   } finally {

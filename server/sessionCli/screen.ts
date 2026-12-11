@@ -244,7 +244,7 @@ function explain(error: unknown, where: string): Error {
       return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
     case "SCREEN_STOPPED":
       return new Error(`The person at ${where} stopped screen sharing from the system, so it is now off. Only they can turn it on again; ask the user.`)
-    case "SCREEN_FORBIDDEN":
+    case "FORBIDDEN":
       return new Error(`Only an admin of ${where} can use its screen`)
     default:
       return error instanceof Error ? error : new Error(String(error))
