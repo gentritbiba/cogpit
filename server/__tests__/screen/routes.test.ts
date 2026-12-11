@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WebSocket } from "ws"
 
 import { HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
+import { presenceSentence } from "../../../shared/screen/presence"
 import { SCREEN_ACTOR_HEADER, type ScreenHostState, type ScreenServerMessage, type ScreenStatus } from "../../../shared/screen/types"
 import type { CoreEndpoint } from "../../core/supervisor"
 import { FakeScreenCore } from "./fakeCore"
@@ -222,7 +223,7 @@ describe("agent presence and activity", () => {
     await setScreenMode("control")
     await api("/status")
     await api("/screenshot", { headers: agentHeader("agent-1", "laptop") })
-    expect(screenHostState().presence).toEqual([expect.objectContaining({ kind: "agent", sessionId: "agent-1", device: "laptop", control: false, label: "Agent agent-1 on laptop" })])
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ kind: "agent", sessionId: "agent-1", device: "laptop", control: false, label: "Agent agent-1" })])
     expect(hoisted.telemetry).toHaveBeenCalledWith("screen.started", { actor: "agent", remote: true, backend: "fake" })
 
     await postInput({ events: [{ type: "move", x: 0.1, y: 0.2 }, { type: "scroll", dx: 0, dy: 3 }] }, agentHeader("agent-1", "laptop"))
@@ -259,7 +260,10 @@ describe("agent presence and activity", () => {
     const long = `Port the ${"very ".repeat(100)}long title`
 
     await shot("agent-a", "Fix  the\nlogin bug", "laptop")
-    expect(label("agent-a")).toBe("Fix the login bug on laptop")
+    expect(label("agent-a")).toBe("Fix the login bug")
+    // The device stays in its own field; the banner and the indicator name it once.
+    expect(screenHostState().presence.find((each) => each.sessionId === "agent-a")).toMatchObject({ device: "laptop" })
+    expect(presenceSentence(screenHostState().presence.filter((each) => each.sessionId === "agent-a"))).toBe("Your screen is being watched by Fix the login bug (laptop)")
     // A name from another machine: no control or text-direction characters, at most 80 characters.
     await shot("agent-b", "Fix\u0007 the\u202e bug\u0000\u2066\u061c", undefined)
     expect(label("agent-b")).toBe("Fix the bug")
@@ -273,9 +277,9 @@ describe("agent presence and activity", () => {
     }
     // A later good name relabels it; a later bad one leaves the label alone.
     await shot("agent-a", "Renamed", "laptop")
-    expect(label("agent-a")).toBe("Renamed on laptop")
+    expect(label("agent-a")).toBe("Renamed")
     await shot("agent-a", "\u0000", "laptop")
-    expect(label("agent-a")).toBe("Renamed on laptop")
+    expect(label("agent-a")).toBe("Renamed")
   })
 
   it("keeps one entry for an agent on another device whose title changes", async () => {

@@ -30,6 +30,15 @@ describe("screen presence wording", () => {
       .toBe("Your screen is being watched by this computer (2 windows)")
   })
 
+  it("keeps viewers from different devices apart, even when their names read the same", () => {
+    const groups = groupPresence([
+      who("Review", false, { kind: "agent", sessionId: "s", device: "Laptop" }),
+      who("Review (Laptop)", false, { kind: "agent", sessionId: "s", device: "Review (Laptop)" }),
+    ])
+    expect(groups).toHaveLength(2)
+    expect(new Set(groups.map((group) => group.key)).size).toBe(2)
+  })
+
   it("says who watches", () => {
     expect(presenceSentence([who("Ana", false)])).toBe("Your screen is being watched by Ana")
     expect(presenceSentence([who("Ana", false), who("Ben", false), who("Cy", false)]))

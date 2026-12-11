@@ -46,9 +46,9 @@ function agentKey(sessionId: string, device: string | undefined): string {
   return device ? `${device}\u0000${sessionId}` : sessionId
 }
 
+/** Who the agent is; where it came from stays in `device`, which the views add. */
 function agentLabel(agent: AgentPresence): string {
-  const name = agent.name ?? `Agent ${agent.sessionId.slice(0, 8)}`
-  return agent.device ? `${name} on ${agent.device}` : name
+  return agent.name ?? `Agent ${agent.sessionId.slice(0, 8)}`
 }
 
 export function screenHostState(): ScreenHostState {
