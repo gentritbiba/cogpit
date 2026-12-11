@@ -41,6 +41,7 @@ const HYPRLAND_IPC: Duration = Duration::from_millis(300);
 /// tries the portal next.
 pub fn open(session: &GraphicalSession, _context: &BackendContext) -> Opened {
     open_with(session, Protocol::Ext, PUT_BACK_AFTER, true)
+        .map(|backend| Arc::new(backend) as Arc<dyn Backend>)
 }
 
 /// Opens the backend capturing with `protocol` where the compositor offers
@@ -52,7 +53,7 @@ fn open_with(
     protocol: Protocol,
     put_back_after: Duration,
     idle_notify: bool,
-) -> Opened {
+) -> Result<WlrBackend, OpenError> {
     let Some(socket) = &session.wayland else {
         return Err(OpenError::NotApplicable(
             "there is no Wayland display".into(),
@@ -105,12 +106,12 @@ fn open_with(
         protocol => protocol,
     };
     let client = Arc::new(client);
-    Ok(Arc::new(WlrBackend {
+    Ok(WlrBackend {
         power: Power::new(client.clone(), put_back_after),
         client,
         input: Mutex::new(Input::default()),
         protocol,
-    }))
+    })
 }
 
 struct WlrBackend {
@@ -249,7 +250,7 @@ mod desktop_tests {
             PUT_BACK_AFTER,
             true,
         ) {
-            Ok(backend) => backend,
+            Ok(backend) => Arc::new(backend),
             Err(error) => panic!("the wlr backend did not open: {error:?}"),
         }
     }
@@ -368,10 +369,10 @@ mod desktop_tests {
         ));
     }
 
-    fn backend_with(put_back_after: Duration, idle_notify: bool) -> Arc<dyn Backend> {
+    fn backend_with(put_back_after: Duration, idle_notify: bool) -> Arc<WlrBackend> {
         let session = GraphicalSession::discover();
         match open_with(&session, Protocol::Ext, put_back_after, idle_notify) {
-            Ok(backend) => backend,
+            Ok(backend) => Arc::new(backend),
             Err(error) => panic!("the wlr backend did not open: {error:?}"),
         }
     }
@@ -478,7 +479,7 @@ mod desktop_tests {
         for round in 0..40 {
             let on = round % 2 == 1;
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            if let Err(error) = client.set_power(&display, &output.proxy, on, deadline) {
+            if let Err(error) = client.set_power(&display, &output.proxy, on, deadline, || true) {
                 done.store(true, Ordering::SeqCst);
                 panic!("round {round}: {error}");
             }
@@ -533,6 +534,32 @@ mod desktop_tests {
             backend.wake(&display),
             Err(ScreenError::Unavailable(_))
         ));
+        sway(&format!("output {display} power on"));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_a_wake_held_up_past_the_shutdown_never_turns_the_display_on() {
+        let backend = backend_with(PUT_BACK_AFTER, true);
+        let display = primary(backend.as_ref()).id;
+        sway(&format!("output {display} power off"));
+        // A compositor slow to hand out the power control.
+        let slow = backend.client.power_control_held();
+        let waking = {
+            let (backend, display) = (backend.clone(), display.clone());
+            std::thread::spawn(move || backend.wake(&display))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let stopping = std::time::Instant::now();
+        backend.shutdown();
+        assert!(stopping.elapsed() < Duration::from_secs(1));
+        drop(slow);
+        let woken = waking.join().unwrap();
+        assert!(
+            matches!(woken, Err(ScreenError::Unavailable(_))),
+            "{woken:?}"
+        );
+        assert!(!sway_power(&display));
         sway(&format!("output {display} power on"));
     }
 

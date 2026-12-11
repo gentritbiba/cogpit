@@ -144,6 +144,8 @@ pub(super) enum Switched {
     Already,
     /// The compositor confirmed the change.
     Changed,
+    /// Not sent: the caller no longer wanted it when it was due.
+    Withheld,
 }
 
 /// The globals this backend uses, bound once at connection.
@@ -289,16 +291,18 @@ impl Client {
         answered.ok().and(mode)
     }
 
-    /// Switches `display`'s `output` on or off and waits until the
-    /// compositor confirms it, or `deadline`. Holds its power control only
-    /// meanwhile, as [`Client::powered`] does. `Unsupported` when the
-    /// compositor offers no output power management.
+    /// Switches `display`'s `output` on or off, unless `wanted` says no
+    /// just before the change is sent, and waits until the compositor
+    /// confirms it, or `deadline`. Holds its power control only meanwhile,
+    /// as [`Client::powered`] does. `Unsupported` when the compositor
+    /// offers no output power management.
     pub fn set_power(
         &self,
         display: &str,
         output: &wl_output::WlOutput,
         on: bool,
         deadline: Instant,
+        wanted: impl Fn() -> bool,
     ) -> Result<Switched, ScreenError> {
         let manager = self
             .globals
@@ -313,7 +317,7 @@ impl Client {
         let id = self.shared.next_id();
         self.shared.lock().power.insert(id, PowerControl::default());
         let control = manager.get_output_power(output, &self.qh, id);
-        let switched = self.switch(&control, id, on, deadline);
+        let switched = self.switch(&control, id, on, deadline, wanted);
         control.destroy();
         let _ = self.flush();
         self.shared.lock().power.remove(&id);
@@ -327,6 +331,14 @@ impl Client {
                 "The compositor did not confirm that the display {display} is {state}"
             ))),
         }
+    }
+
+    /// Holds this client's power control lock, as a slow compositor would.
+    #[cfg(test)]
+    pub fn power_control_held(&self) -> MutexGuard<'_, ()> {
+        self.power_control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Waits until `deadline` for this client's other power control to end.
@@ -350,6 +362,7 @@ impl Client {
         id: u64,
         on: bool,
         deadline: Instant,
+        wanted: impl Fn() -> bool,
     ) -> Result<Option<Result<Switched, ()>>, ScreenError> {
         self.flush()?;
         let mode = |state: &mut State| {
@@ -363,6 +376,7 @@ impl Client {
             None => return Ok(None),
             Some(Err(())) => return Ok(Some(Err(()))),
             Some(Ok(now)) if now == on => return Ok(Some(Ok(Switched::Already))),
+            Some(Ok(_)) if !wanted() => return Ok(Some(Ok(Switched::Withheld))),
             Some(Ok(_)) => {}
         }
         control.set_mode(if on {

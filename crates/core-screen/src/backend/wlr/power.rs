@@ -83,28 +83,39 @@ impl Power {
         let activity = self.client.watch_activity(started + IDLE_BASELINE);
         let switched =
             self.client
-                .set_power(display, &output.proxy, true, started + WAKE_TIMEOUT)?;
+                .set_power(display, &output.proxy, true, started + WAKE_TIMEOUT, || {
+                    !lock(&self.state).stopped
+                })?;
         let mut state = lock(&self.state);
-        let mut start = false;
-        match (switched, activity) {
-            (Switched::Already, _) => {
+        match switched {
+            Switched::Already => {
                 if let Some(woken) = state.woken.get_mut(display) {
                     woken.since = Instant::now();
                 }
+                return Ok(());
             }
-            // Kept even while the core stops: its shutdown, waiting for
-            // `switching`, puts it back.
-            (Switched::Changed, Some(activity)) => {
-                let since = Instant::now();
-                state
-                    .woken
-                    .insert(display.into(), Woken { since, activity });
-                start = !state.stopped && !std::mem::replace(&mut state.watching, true);
-                self.changed.notify_all();
+            Switched::Withheld => return Err(ScreenError::Unavailable(STOPPING.into())),
+            Switched::Changed if state.stopped => {
+                drop(state);
+                // The shutdown may have stopped waiting for this wake: undo it here.
+                let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+                let _ = self
+                    .client
+                    .set_power(display, &output.proxy, false, deadline, || true);
+                return Err(ScreenError::Unavailable(STOPPING.into()));
             }
-            // No ext-idle-notify, or the person is using the computer.
-            (Switched::Changed, None) => {}
+            Switched::Changed => {}
         }
+        // No ext-idle-notify, or the person is using the computer: left on.
+        let Some(activity) = activity else {
+            return Ok(());
+        };
+        let since = Instant::now();
+        state
+            .woken
+            .insert(display.into(), Woken { since, activity });
+        let start = !std::mem::replace(&mut state.watching, true);
+        self.changed.notify_all();
         drop(state);
         if start {
             self.watch();
@@ -189,10 +200,10 @@ impl Power {
                 tracing::debug!(display = %id, "left on: the person used the computer since the wake");
                 continue;
             }
-            let switched = self
-                .client
-                .output(&id)
-                .and_then(|(_, output)| self.client.set_power(&id, &output.proxy, false, deadline));
+            let switched = self.client.output(&id).and_then(|(_, output)| {
+                self.client
+                    .set_power(&id, &output.proxy, false, deadline, || true)
+            });
             match switched {
                 Ok(_) => tracing::info!(display = %id, "put a woken display back to sleep"),
                 Err(error) => {

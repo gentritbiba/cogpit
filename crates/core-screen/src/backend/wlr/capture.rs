@@ -31,7 +31,8 @@ use crate::error::ScreenError;
 use crate::types::{CaptureOptions, Frame};
 
 /// How long a first frame may be missing before we ask whether the
-/// display is asleep: compositors render nothing for a powered-off output.
+/// display is asleep (compositors render nothing for a powered-off output),
+/// and how often we ask again while the compositor does not answer.
 const POWER_WAIT: Duration = Duration::from_secs(1);
 /// The most a diagnostic probe takes of a frame wait.
 const PROBE: Duration = Duration::from_millis(200);
@@ -186,8 +187,28 @@ pub(super) struct OutputCapture {
     frame: Option<(u64, InFlight)>,
     delivered: bool,
     opened: Instant,
-    asked_power: bool,
+    power: PowerCheck,
     asked_permission: bool,
+}
+
+/// When a capture still without a first frame asks whether its display is
+/// off: [`POWER_WAIT`] after it opened, then again as often until the
+/// compositor answers (another power control of Cogpit's can hold it up).
+#[derive(Debug, Default)]
+struct PowerCheck {
+    answered: bool,
+    asked: Option<Instant>,
+}
+
+impl PowerCheck {
+    fn due(&self, opened: Instant, now: Instant) -> bool {
+        !self.answered && now.duration_since(self.asked.unwrap_or(opened)) >= POWER_WAIT
+    }
+
+    fn asked(&mut self, answered: bool, now: Instant) {
+        self.answered = answered;
+        self.asked = Some(now);
+    }
 }
 
 /// Which protocol a capture uses.
@@ -241,7 +262,7 @@ impl OutputCapture {
             frame: None,
             delivered: false,
             opened: Instant::now(),
-            asked_power: false,
+            power: PowerCheck::default(),
             asked_permission: false,
         })
     }
@@ -352,11 +373,11 @@ impl OutputCapture {
         if self.delivered || left.is_zero() {
             return Ok(());
         }
-        let waited = self.opened.elapsed();
-        if waited >= POWER_WAIT && !self.asked_power {
-            self.asked_power = true;
-            self.check_power(left)?;
-        } else if waited >= PERMISSION_WAIT
+        let now = Instant::now();
+        if self.power.due(self.opened, now) {
+            let answered = self.check_power(left)?;
+            self.power.asked(answered, now);
+        } else if now.duration_since(self.opened) >= PERMISSION_WAIT
             && !self.asked_permission
             && !self.client.captured.load(Ordering::SeqCst)
             && let Some(instance) = &self.client.hyprland
@@ -373,15 +394,20 @@ impl OutputCapture {
     }
 
     /// Fails when the display is switched off: compositors render nothing
-    /// for it, so its frames wait forever or fail.
-    fn check_power(&self, within: Duration) -> Result<(), ScreenError> {
-        if self.client.powered(&self.output, within) == Some(false) {
-            return Err(ScreenError::Asleep(format!(
+    /// for it, so its frames wait forever or fail. `Ok(false)` when the
+    /// compositor did not answer in time.
+    fn check_power(&self, within: Duration) -> Result<bool, ScreenError> {
+        if self.client.globals.output_power.is_none() {
+            return Ok(true);
+        }
+        match self.client.powered(&self.output, within) {
+            Some(false) => Err(ScreenError::Asleep(format!(
                 "The display {} is switched off to save power; wake it to show it again",
                 self.display
-            )));
+            ))),
+            Some(true) => Ok(true),
+            None => Ok(false),
         }
-        Ok(())
     }
 }
 
@@ -627,5 +653,25 @@ impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, u64> for Handler 
                 _ => {}
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unanswered_power_check_is_asked_again_until_the_compositor_answers() {
+        let opened = Instant::now();
+        let mut check = PowerCheck::default();
+        assert!(!check.due(opened, opened + POWER_WAIT / 2));
+        let first = opened + POWER_WAIT;
+        assert!(check.due(opened, first));
+        check.asked(false, first);
+        assert!(!check.due(opened, first + POWER_WAIT / 2));
+        let second = first + POWER_WAIT;
+        assert!(check.due(opened, second));
+        check.asked(true, second);
+        assert!(!check.due(opened, second + POWER_WAIT * 10));
     }
 }
