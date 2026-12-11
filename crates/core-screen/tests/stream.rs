@@ -457,6 +457,33 @@ async fn a_capture_the_person_stopped_says_so_and_closes() {
 }
 
 #[tokio::test]
+async fn a_display_that_sleeps_says_so_and_shows_again_at_once_when_woken() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    viewer.text().await;
+    let (header, _) = viewer.frame().await;
+    viewer.ack(&header).await;
+    let sleep = post(&state, "/fake/sleep?display=fake-1", json!({})).await;
+    assert_eq!(sleep.status, 204);
+    let error = viewer.text().await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "SCREEN_DISPLAY_ASLEEP");
+    // Said once while the capture keeps retrying, and the stream stays open.
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    viewer.nothing().await;
+
+    let woken = Instant::now();
+    assert_eq!(post(&state, "/wake", json!({})).await.status, 204);
+    let (header, _) = viewer.frame().await;
+    assert_eq!(header["display"], "fake-1");
+    // Not after the capture's back-off, by then 4 s.
+    assert!(
+        woken.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        woken.elapsed()
+    );
+}
+
+#[tokio::test]
 async fn the_person_stopping_one_display_ends_every_viewers_stream() {
     let (state, _data) = state("fake");
     let addr = serve(state.clone()).await;

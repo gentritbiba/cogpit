@@ -1,7 +1,7 @@
 //! X11 over `x11rb`'s pure-Rust connection: RandR monitors, MIT-SHM capture
 //! (plain `GetImage` when the server cannot share memory), DAMAGE to wake on
-//! change, the XFixes cursor drawn into frames, XTest input, and the
-//! CLIPBOARD selection. Keycodes are evdev + 8, which every X server on
+//! change, the XFixes cursor drawn into frames, XTest input, the CLIPBOARD
+//! selection, and DPMS plus the screen saver to wake the screen. Keycodes are evdev + 8, which every X server on
 //! Linux uses (Xorg with evdev or libinput, Xwayland, Xvfb).
 
 #![allow(unsafe_code)]
@@ -19,13 +19,14 @@ use connect::XConnection;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::cookie::VoidCookie;
 use x11rb::errors::ReplyError;
+use x11rb::protocol::dpms::ConnectionExt as _;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, ImageOrder, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Screen, Setup, Window,
+    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Screen, ScreenSaver, Setup, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
-use x11rb::protocol::{randr, xtest};
+use x11rb::protocol::{dpms, randr, xtest};
 
 use super::session::{GraphicalSession, X11Display};
 use super::{Backend, BackendContext, Capture, OpenError, Opened};
@@ -428,6 +429,41 @@ impl Backend for X11Backend {
             lock(&self.input_lost).get_or_insert_with(|| reason.clone());
         }
         result
+    }
+
+    /// DPMS on, where the server has DPMS and it is off, then the screen
+    /// saver reset, which also restarts the server's idle timer. Both
+    /// cover the whole X screen; the server's own timeouts turn it off
+    /// again later.
+    fn wake(&self, display: &str) -> Result<(), ScreenError> {
+        connect::within(ANSWER_BUDGET, || {
+            self.monitor(display)?;
+            let queries = connect::lock_within(&self.queries).map_err(lost)?;
+            let has_dpms = queries
+                .extension_information(dpms::X11_EXTENSION_NAME)
+                .map_err(lost)?
+                .is_some();
+            if has_dpms {
+                let info = queries
+                    .dpms_info()
+                    .map_err(lost)?
+                    .reply()
+                    .map_err(refused)?;
+                // Forcing a level needs DPMS enabled; disabled, it is on.
+                if info.state && info.power_level != dpms::DPMSMode::ON {
+                    queries
+                        .dpms_force_level(dpms::DPMSMode::ON)
+                        .map_err(lost)?
+                        .check()
+                        .map_err(refused)?;
+                }
+            }
+            queries
+                .force_screen_saver(ScreenSaver::RESET)
+                .map_err(lost)?
+                .check()
+                .map_err(refused)
+        })
     }
 
     fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {

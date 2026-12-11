@@ -76,6 +76,10 @@ impl Backend for WindowsBackend {
         input::inject(display, event)
     }
 
+    fn wake(&self, display: &str) -> Result<(), ScreenError> {
+        input::wake(display)
+    }
+
     fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {
         clipboard::get()
     }

@@ -27,7 +27,7 @@ wayland-client = { version = "0.31", default-features = false }
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
 
 # -- x11 --
-x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
+x11rb = { version = "0.14", features = ["damage", "dpms", "randr", "shm", "xfixes", "xtest"] }
 
 # -- wlr --
 wayland-protocols-misc = { version = "0.3", default-features = false, features = ["client"] }
@@ -72,6 +72,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/x11.rs reads the screen saver's state back.
+x11rb = { version = "0.14", features = ["screensaver"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

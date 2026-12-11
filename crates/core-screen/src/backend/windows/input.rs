@@ -113,6 +113,14 @@ pub fn inject(display: &str, event: &InputEvent) -> Result<(), ScreenError> {
     Ok(())
 }
 
+/// Input of no distance, which wakes every monitor. Windows cannot say
+/// when they are back, so it returns once the input is taken.
+pub fn wake(display: &str) -> Result<(), ScreenError> {
+    displays::find(display)?;
+    reachable()?;
+    send(&[to_input(&logic::wake_stroke())])
+}
+
 fn send(inputs: &[INPUT]) -> Result<(), ScreenError> {
     let count = inputs.len() as u32;
     let sent = unsafe { SendInput(count, inputs.as_ptr(), size_of::<INPUT>() as i32) };
