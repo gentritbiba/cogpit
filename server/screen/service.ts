@@ -11,8 +11,7 @@ import {
   type ScreenStatus,
 } from "../../shared/screen/types"
 import { hasSameOrigin } from "../security"
-import { whenCoreReady } from "../core"
-import { CoreTimeoutError, screenCoreRequest, screenReleasesSettled, type CoreAnswer } from "./core"
+import { CoreTimeoutError, screenCoreRequest, screenCoreTurn, type CoreAnswer } from "./core"
 import { retryUnsavedRevocation, screenMode, sharingGeneration, unsavedScreenSetting } from "./settings"
 import type { ScreenCaller } from "./caller"
 import { noteAgent, noteScreenBackend, screenAdmission, screenHostState, setScreenMode, type AgentInput, type ScreenAdmission } from "./state"
@@ -95,9 +94,11 @@ function refuseIfLost(admitted: ScreenAdmission, needed: Needed): void {
  * this and the forward.
  */
 export async function whenScreenCallMayGo(admitted: ScreenAdmission, needed: Needed): Promise<void> {
-  // A core that is not running is the forward's to report.
-  await whenCoreReady().catch(() => undefined)
-  await screenReleasesSettled()
+  try {
+    await screenCoreTurn()
+  } catch (error) {
+    throw new ScreenRefusal(503, "SCREEN_UNAVAILABLE", `Cogpit core is not running: ${error instanceof Error ? error.message : String(error)}`)
+  }
   refuseIfLost(admitted, needed)
 }
 

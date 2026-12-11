@@ -30,10 +30,24 @@ export function screenReleasePending(): boolean {
 }
 
 /** Once no release is outstanding, including any asked for while waiting. */
-export async function screenReleasesSettled(): Promise<void> {
+async function screenReleasesSettled(): Promise<void> {
   for (let settled: Promise<void> | null = null; settled !== releases;) {
     settled = releases
     await settled
+  }
+}
+
+/**
+ * The core to send new work to, once every release before it was answered.
+ * Taken after that wait, since the core may have been replaced meanwhile, and
+ * only once no release was asked for while it came up. Rejects when the core
+ * does not run.
+ */
+export async function screenCoreTurn(): Promise<CoreEndpoint> {
+  for (;;) {
+    await screenReleasesSettled()
+    const endpoint = await whenCoreReady()
+    if (!screenReleasePending()) return endpoint
   }
 }
 
@@ -46,8 +60,7 @@ export async function screenReleasesSettled(): Promise<void> {
  * nothing, which is how a call is checked against the mode at that moment.
  */
 export async function screenCoreRequest(method: string, path: string | (() => string), body?: unknown): Promise<CoreAnswer> {
-  const endpoint = await whenCoreReady()
-  await screenReleasesSettled()
+  const endpoint = await screenCoreTurn()
   return send(endpoint, method, typeof path === "string" ? path : path(), body)
 }
 

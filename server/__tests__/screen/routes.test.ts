@@ -18,12 +18,15 @@ const hoisted = vi.hoisted(() => ({
   endpoint: null as CoreEndpoint | null,
   /** While set, the core is not ready yet: calls wait for it, as through a core restart. */
   coreReady: null as Promise<void> | null,
+  /** What the next waits for the core see, one each, before `coreReady`. */
+  readiness: [] as (() => Promise<void>)[],
   admin: true,
   telemetry: vi.fn(),
 }))
 vi.mock("../../core/supervisor", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../core/supervisor")>()),
   whenCoreReady: async () => {
+    await hoisted.readiness.shift()?.()
     await hoisted.coreReady
     return hoisted.endpoint!
   },
@@ -86,6 +89,7 @@ beforeEach(async () => {
   __resetScreenStateForTest(() => clock)
   core.reset()
   hoisted.admin = true
+  hoisted.readiness = []
   hoisted.telemetry.mockClear()
 })
 
@@ -825,6 +829,20 @@ describe("the core's side of a change of mode", () => {
       expect(core.requests.filter((request) => request.path === "/v1/screen/permissions")).toEqual([])
     })
 
+    it("answers for itself when the core is not running, rather than forward permissions later", async () => {
+      await setScreenMode("view")
+      // The first wait fails, as a restart that took too long; the core is back by the next.
+      hoisted.readiness = [() => Promise.reject(new Error("cogpit-core did not come back within 10000 ms"))]
+      const asking = api("/permissions", { method: "POST", headers: browser(), body: JSON.stringify({ kind: "capture" }) })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await api("/stop", { method: "POST" })
+      ready()
+      const answer = await asking
+      expect(answer.status).toBe(503)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_UNAVAILABLE", error: expect.stringContaining("Cogpit core is not running") })
+      expect(core.requests.filter((request) => request.path === "/v1/screen/permissions")).toEqual([])
+    })
+
     it("asks for the live displays only if sharing is still on when the status goes out", async () => {
       await setScreenMode("view")
       const status = api("/status")
@@ -860,6 +878,36 @@ describe("the core's side of a change of mode", () => {
       __setScreenCoreTimeoutForTest()
       core.hold.clear()
       core.release()
+    }
+  })
+
+  it("sends work that waited behind a release to the core running once it is answered", async () => {
+    const replacement = new FakeScreenCore()
+    await replacement.start()
+    const first = hoisted.endpoint
+    try {
+      await setScreenMode("control")
+      core.hold.add("POST /v1/screen/release")
+      await api("/stop", { method: "POST" })
+      await setScreenMode("view")
+      const shot = api("/screenshot")
+      const viewer = await openViewer()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      // The core is replaced while the release is held; its connection ends with it.
+      hoisted.endpoint = replacement.endpoint
+      core.hold.clear()
+      core.release()
+      expect((await shot).status).toBe(200)
+      await until(() => replacement.streamQueries.length === 1, "the stream at the new core")
+      expect(replacement.requests.map((request) => request.path)).toEqual(["/v1/screen/screenshot"])
+      expect(core.requests.map((request) => request.path)).toEqual(["/v1/screen/release"])
+      expect(core.streamQueries).toEqual([])
+      viewer.ws.close()
+    } finally {
+      hoisted.endpoint = first
+      core.hold.clear()
+      core.release()
+      await replacement.stop()
     }
   })
 
