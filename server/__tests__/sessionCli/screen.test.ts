@@ -50,12 +50,15 @@ beforeAll(async () => {
   hoisted.endpoint = core.endpoint
 })
 afterAll(async () => {
-  await core.stop()
-  setDataRoot(previousDataRoot)
-  HOME_VARIABLES.forEach((name, index) => {
-    if (previousHome[index] === undefined) delete process.env[name]
-    else process.env[name] = previousHome[index]
-  })
+  try {
+    await core.stop()
+  } finally {
+    setDataRoot(previousDataRoot)
+    HOME_VARIABLES.forEach((name, index) => {
+      if (previousHome[index] === undefined) delete process.env[name]
+      else process.env[name] = previousHome[index]
+    })
+  }
 })
 
 beforeEach(async () => {
