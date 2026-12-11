@@ -110,9 +110,9 @@ export class FakeScreenCore {
 
   reset(): void {
     this.holdHello = false
-    this.heldHellos = []
+    this.releaseHello()
     this.holdInput = false
-    this.heldInputs = []
+    this.releaseInput()
     this.requests.length = 0
     this.streamMessages.length = 0
     this.streamQueries = []

@@ -331,8 +331,11 @@ describe("agent presence and activity", () => {
     core.holdInput = true
     const sending = postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-late"))
     await until(() => core.requests.some((request) => request.path === "/v1/screen/input"), "the input at the core")
-    for (const mode of modes) await setScreenMode(mode)
-    core.releaseInput()
+    try {
+      for (const mode of modes) await setScreenMode(mode)
+    } finally {
+      core.releaseInput()
+    }
     expect((await sending).status).toBe(204)
     expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "agent-late", control: false })])
     expect(screenHostState().agentActivity).toBeNull()
