@@ -41,6 +41,8 @@ const MAX_FPS: i32 = 60;
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const OUTPUT_SCREEN: NSInteger = 0;
 const FRAME_COMPLETE: NSInteger = 0;
+/// `SCStreamErrorDomain`; the codes below mean something only in it.
+const ERROR_DOMAIN: &str = "com.apple.ScreenCaptureKit.SCStreamErrorDomain";
 const ERROR_USER_DECLINED: NSInteger = -3801;
 const ERROR_USER_STOPPED: NSInteger = -3817;
 
@@ -82,16 +84,19 @@ fn timed_out() -> ScreenError {
 }
 
 fn stream_error(error: &NSError) -> ScreenError {
-    match error.code() {
-        ERROR_USER_DECLINED => {
+    let code = error.code();
+    let screen_capture_kit = error.domain().to_string() == ERROR_DOMAIN;
+    match code {
+        ERROR_USER_DECLINED if screen_capture_kit => {
             ScreenError::Permission("macOS refused to let Cogpit record the screen".into())
         }
-        ERROR_USER_STOPPED => ScreenError::Stopped(
+        ERROR_USER_STOPPED if screen_capture_kit => ScreenError::Stopped(
             "Someone at this Mac stopped the screen sharing from the menu bar".into(),
         ),
-        code => ScreenError::Other(format!(
-            "ScreenCaptureKit failed: {} ({code})",
-            error.localizedDescription()
+        _ => ScreenError::Other(format!(
+            "ScreenCaptureKit failed: {} ({} {code})",
+            error.localizedDescription(),
+            error.domain()
         )),
     }
 }
@@ -477,13 +482,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_errors_map_to_what_the_person_can_do() {
-        let error = |code| {
-            NSError::new(
-                code,
-                &NSString::from_str("com.apple.ScreenCaptureKit.SCStreamErrorDomain"),
-            )
+    fn the_error_domain_is_the_frameworks_own() {
+        // SAFETY: as in `ScreenCaptureKit::load`; the symbol is an `NSString *const`.
+        let domain = unsafe {
+            let handle = libc::dlopen(FRAMEWORK.as_ptr(), libc::RTLD_NOW);
+            assert!(!handle.is_null(), "ScreenCaptureKit did not load");
+            let symbol = libc::dlsym(handle, c"SCStreamErrorDomain".as_ptr());
+            assert!(!symbol.is_null());
+            (**symbol.cast::<*const NSString>()).to_string()
         };
+        assert_eq!(domain, ERROR_DOMAIN);
+    }
+
+    #[test]
+    fn stream_errors_map_to_what_the_person_can_do() {
+        let error = |code| NSError::new(code, &NSString::from_str(ERROR_DOMAIN));
         assert!(matches!(
             stream_error(&error(ERROR_USER_STOPPED)),
             ScreenError::Stopped(reason) if reason.contains("menu bar")
@@ -495,6 +508,16 @@ mod tests {
         assert!(matches!(
             stream_error(&error(-3815)),
             ScreenError::Other(reason) if reason.contains("-3815")
+        ));
+        // The same code in another domain is no stop and no refusal.
+        let foreign = |code| NSError::new(code, &NSString::from_str("NSOSStatusErrorDomain"));
+        assert!(matches!(
+            stream_error(&foreign(ERROR_USER_STOPPED)),
+            ScreenError::Other(reason) if reason.contains("NSOSStatusErrorDomain -3817")
+        ));
+        assert!(matches!(
+            stream_error(&foreign(ERROR_USER_DECLINED)),
+            ScreenError::Other(_)
         ));
     }
 }
