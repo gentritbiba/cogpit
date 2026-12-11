@@ -13,6 +13,7 @@ import {
 import { callDevice, DeviceRequestError, deviceJson } from "../hub/deviceRequest"
 import { getDeviceName } from "../routes/hello"
 import {
+  MAX_ACTOR_HEADER,
   readScreenClipboard,
   SCREEN_DISABLED_MESSAGE,
   SCREEN_VIEW_ONLY_MESSAGE,
@@ -104,8 +105,19 @@ function asciiJson(value: unknown): string {
   return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
 }
 
+/** The actor header within what a device reads: the title shortened, or left out, to fit. */
+export function actorHeaderValue(actor: ScreenActor & { sessionId: string }, device: string): string {
+  const base = { sessionId: actor.sessionId, device }
+  let name = [...(actor.name ?? "")]
+  for (;;) {
+    const value = asciiJson(name.length > 0 ? { ...base, name: name.join("") } : base)
+    if (value.length <= MAX_ACTOR_HEADER || name.length === 0) return value
+    name = name.slice(0, -1)
+  }
+}
+
 function deviceTarget(id: string, name: string, actor: ScreenActor & { sessionId: string }): ScreenTarget {
-  const headers = { [SCREEN_ACTOR_HEADER]: asciiJson({ sessionId: actor.sessionId, device: getDeviceName(), ...(actor.name ? { name: actor.name } : {}) }) }
+  const headers = { [SCREEN_ACTOR_HEADER]: actorHeaderValue(actor, getDeviceName()) }
   const call = async (method: string, path: string, body?: unknown) => {
     await requireScreenApi(id, name)
     return callDevice(id, {

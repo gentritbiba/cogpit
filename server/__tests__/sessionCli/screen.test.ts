@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
+import type { IncomingMessage } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -32,12 +33,12 @@ import { PERSONAL_EDITION } from "../../edition"
 import { DeviceRequestError } from "../../hub/deviceRequest"
 import { getDeviceName } from "../../routes/hello"
 import { getDataRoot, setDataRoot } from "../../config"
-import { __resetScreenServiceForTest } from "../../screen/service"
+import { __resetScreenServiceForTest, MAX_ACTOR_HEADER, screenActorFrom } from "../../screen/service"
 import { __resetScreenSettingsForTest } from "../../screen/settings"
 import { __resetScreenStateForTest, screenHostState, setScreenMode } from "../../screen/state"
 import type { CliInvocation } from "../../sessionCli/commands"
 import { runSessionCli } from "../../sessionCli/commands"
-import { fittedSize, normalize, screenCommand, shotsDir } from "../../sessionCli/screen"
+import { actorHeaderValue, fittedSize, normalize, screenCommand, shotsDir } from "../../sessionCli/screen"
 import { chordCodes, keyCode } from "../../sessionCli/screenKeys"
 
 const core = new FakeScreenCore()
@@ -282,6 +283,27 @@ describe("cogpit-session screen --device", () => {
     const header = (hoisted.callDevice.mock.calls.at(-1)![1] as { headers: Record<string, string> }).headers[SCREEN_ACTOR_HEADER]!
     expect(header).toMatch(/^[\x20-\x7e]+$/)
     expect(JSON.parse(header)).toEqual({ sessionId: "s-agent", device: getDeviceName(), name: [...title].slice(0, 80).join("") })
+  })
+
+  it("keeps the actor header within what the device reads, shortening the title rather than losing the actor", async () => {
+    deviceAnswers()
+    const sessionId = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    hoisted.title.mockResolvedValue("🚀".repeat(80))
+    await run(["shot", "--device", "laptop"], { callerSessionId: sessionId })
+    const header = (hoisted.callDevice.mock.calls.at(-1)![1] as { headers: Record<string, string> }).headers[SCREEN_ACTOR_HEADER]!
+    expect(header.length).toBeLessThanOrEqual(MAX_ACTOR_HEADER)
+    const actor = screenActorFrom({ headers: { [SCREEN_ACTOR_HEADER]: header } } as unknown as IncomingMessage)
+    expect(actor).toMatchObject({ sessionId, device: getDeviceName() })
+    expect(actor.name).toMatch(/^(🚀)+$/u)
+
+    // Even with the longest session id and device name the device accepts, the actor survives.
+    const long = "d".repeat(200)
+    const tight = actorHeaderValue({ sessionId: long, name: "🚀".repeat(80) }, long)
+    expect(tight.length).toBeLessThanOrEqual(MAX_ACTOR_HEADER)
+    const parsed = screenActorFrom({ headers: { [SCREEN_ACTOR_HEADER]: tight } } as unknown as IncomingMessage)
+    expect(parsed).toMatchObject({ sessionId: long, device: long })
+    expect([...parsed.name!].length).toBeGreaterThan(0)
+    expect([...parsed.name!].length).toBeLessThan(80)
   })
 
   it("names the device when it refuses", async () => {

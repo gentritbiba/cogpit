@@ -47,11 +47,13 @@ export function isDirectScreenRequest(req: IncomingMessage): boolean {
 }
 
 const MAX_ACTOR_FIELD = 200
+/** The longest actor header read; a longer one names nobody. */
+export const MAX_ACTOR_HEADER = 1024
 
 /** The label-only actor a hub names; never used to decide access. */
 export function screenActorFrom(req: IncomingMessage): ScreenActor {
   const raw = req.headers[SCREEN_ACTOR_HEADER]
-  if (typeof raw !== "string" || raw.length > 1024) return {}
+  if (typeof raw !== "string" || raw.length > MAX_ACTOR_HEADER) return {}
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>
     const field = (value: unknown) => (typeof value === "string" && value && value.length <= MAX_ACTOR_FIELD ? value : undefined)
