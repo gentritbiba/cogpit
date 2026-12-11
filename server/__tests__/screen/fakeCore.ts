@@ -42,6 +42,9 @@ export class FakeScreenCore {
   stopped = false
   /** The desktop is locked: captures and input answer 409 SCREEN_LOCKED. */
   locked = false
+  /** Input waits for `releaseInput` before it is answered. */
+  holdInput = false
+  private heldInputs: (() => void)[] = []
   /** Streams wait for `releaseHello` before saying hello. */
   holdHello = false
   private heldHellos: (() => void)[] = []
@@ -97,6 +100,10 @@ export class FakeScreenCore {
     }
   }
 
+  releaseInput(): void {
+    for (const input of this.heldInputs.splice(0)) input()
+  }
+
   releaseHello(): void {
     for (const hello of this.heldHellos.splice(0)) hello()
   }
@@ -104,6 +111,8 @@ export class FakeScreenCore {
   reset(): void {
     this.holdHello = false
     this.heldHellos = []
+    this.holdInput = false
+    this.heldInputs = []
     this.requests.length = 0
     this.streamMessages.length = 0
     this.streamQueries = []
@@ -150,6 +159,7 @@ export class FakeScreenCore {
         return void res.end(Buffer.from("fake-image"))
       }
       case "POST /v1/screen/input": {
+        if (this.holdInput) await new Promise<void>((resolve) => this.heldInputs.push(resolve))
         const events = (this.requests.at(-1)?.body as { events?: { code?: string; keys?: string[] }[] }).events ?? []
         if (events.some((event) => event.code === "Bogus" || event.keys?.includes("Bogus"))) return json(400, { error: "Unknown key code Bogus", code: "INVALID_REQUEST" })
         res.writeHead(204)

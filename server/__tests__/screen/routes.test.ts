@@ -36,7 +36,7 @@ import { registerScreenRoutes } from "../../routes/screen"
 import { screenActorHeader } from "../../screen/actorHeader"
 import { __resetScreenServiceForTest, screenStoppedBySystem } from "../../screen/service"
 import { __resetScreenSettingsForTest, sharingGeneration } from "../../screen/settings"
-import { __expireScreenAgentsForTest, __resetScreenStateForTest, addPerson, AGENT_PRESENCE_MS, markPersonControl, noteAgent, onScreenState, screenHostState, setScreenMode } from "../../screen/state"
+import { __expireScreenAgentsForTest, __resetScreenStateForTest, addPerson, AGENT_PRESENCE_MS, markPersonControl, noteAgent, onScreenState, screenAdmission, screenHostState, setScreenMode } from "../../screen/state"
 import { authMiddleware, bodySizeLimit } from "../../security"
 import { attachSocketTransports, type SocketTransports } from "../../socketTransports"
 
@@ -238,14 +238,14 @@ describe("agent presence and activity", () => {
 
   it("does not bring an agent back for a call that finished after Stop, even once sharing is on again", async () => {
     await setScreenMode("control")
-    const admitted = sharingGeneration()
+    const admitted = screenAdmission()
     await setScreenMode("off")
     noteAgent({ sessionId: "late" }, admitted, { summary: "Clicked" })
     expect(screenHostState()).toEqual({ mode: "off", presence: [], agentActivity: null })
     await setScreenMode("control")
     noteAgent({ sessionId: "late" }, admitted, { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([])
-    noteAgent({ sessionId: "current" }, sharingGeneration(), { summary: "Clicked" })
+    noteAgent({ sessionId: "current" }, screenAdmission(), { summary: "Clicked" })
     expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "current" })])
   })
 
@@ -321,6 +321,21 @@ describe("agent presence and activity", () => {
     // Still present: the agent's input counts as being there.
     expect(screenHostState().presence.find((each) => each.kind === "agent")).toBeDefined()
     viewer.ws.close()
+  })
+
+  it.each([
+    ["view", ["view"]],
+    ["view and back to control", ["view", "control"]],
+  ] as const)("counts input let in under control but finished after a drop to %s as presence only", async (_what, modes) => {
+    await setScreenMode("control")
+    core.holdInput = true
+    const sending = postInput({ events: [{ type: "move", x: 0.5, y: 0.5 }] }, agentHeader("agent-late"))
+    await until(() => core.requests.some((request) => request.path === "/v1/screen/input"), "the input at the core")
+    for (const mode of modes) await setScreenMode(mode)
+    core.releaseInput()
+    expect((await sending).status).toBe(204)
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ sessionId: "agent-late", control: false })])
+    expect(screenHostState().agentActivity).toBeNull()
   })
 
   it("tells every listener a change made while it was being told, after the round, with the state as it is then", async () => {

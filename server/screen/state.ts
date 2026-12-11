@@ -170,11 +170,13 @@ export interface AgentInput {
 /**
  * An agent took a screenshot (`input` absent) or sent input: it counts as
  * present for {@link AGENT_PRESENCE_MS}, and its input becomes the activity
- * the panel captions. `admitted` is the sharing session the call started in:
- * one that finished after Stop, even once sharing is on again, is not counted.
+ * the panel captions. `admitted` is what the call started under: one that
+ * finished after Stop, even once sharing is on again, is not counted.
  */
-export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: number, input?: AgentInput): void {
-  if (screenMode() === "off" || admitted !== sharingGeneration()) return
+export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: ScreenAdmission, input?: AgentInput): void {
+  if (screenMode() === "off" || admitted.generation !== sharingGeneration()) return
+  // Input let in before the mode went below control, even if it is back up, counts only as being there.
+  const controlling = admitted.controlDrops === controlDrops && screenMode() === "control"
   const key = agentKey(actor.sessionId, actor.device)
   const at = now()
   let agent = agents.get(key)
@@ -185,7 +187,7 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
   }
   const name = cleanActorLabel(actor.name)
   if (name) agent.name = name
-  if (input) {
+  if (input && controlling) {
     agent.inputAt = at
     activity = {
       sessionId: actor.sessionId,
@@ -206,8 +208,23 @@ export function noteAgent(actor: ScreenActor & { sessionId: string }, admitted: 
  * takes effect and is announced at once, and the promise settles with the
  * write; turning it on or up is announced once saved (`changeScreenMode`).
  */
+/** Counts the times the mode went below control. */
+let controlDrops = 0
+
+/** What a call was let in under: its sharing session, and the control it had. */
+export interface ScreenAdmission {
+  generation: number
+  controlDrops: number
+}
+
+/** Taken when a call starts, so what it reports when it ends is judged by then. */
+export function screenAdmission(): ScreenAdmission {
+  return { generation: sharingGeneration(), controlDrops }
+}
+
 /** Below control nobody is controlling; input from before counts only as being there. */
 function dropControl(): void {
+  controlDrops++
   for (const person of people.values()) person.control = false
   for (const agent of agents.values()) {
     agent.shotAt = Math.max(agent.shotAt, agent.inputAt)
@@ -242,6 +259,7 @@ export function __resetScreenStateForTest(clock?: () => number): void {
   backend = null
   notifying = false
   pending = null
+  controlDrops = 0
   if (expiryTimer) clearTimeout(expiryTimer)
   expiryTimer = null
   now = clock ?? (() => Date.now())
