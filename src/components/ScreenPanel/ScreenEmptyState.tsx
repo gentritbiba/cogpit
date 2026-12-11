@@ -134,12 +134,15 @@ export function permissionMissing(state: ScreenPermissionState | undefined): boo
 }
 
 /**
- * A permission the OS has not granted. On a Mac the panel can open the pane
- * that grants it, but only when this browser runs on that Mac.
+ * A permission the OS has not granted, explained in the computer's own words
+ * when it gives them. On a Mac the panel can open the pane that grants it, but
+ * only when this browser runs on that Mac.
  */
-export function ScreenPermissionMissing({ kind, state, mac, sameMachine, onRequest, compact = false }: {
+export function ScreenPermissionMissing({ kind, state, reason, mac, sameMachine, onRequest, compact = false }: {
   kind: ScreenPermissionKind
   state: ScreenPermissionState
+  /** The computer's own explanation (`ScreenCoreStatus.reason`). */
+  reason?: string
   /** The screen is a Mac's. */
   mac: boolean
   /** This browser runs on the machine whose screen it is. */
@@ -171,7 +174,7 @@ export function ScreenPermissionMissing({ kind, state, mac, sameMachine, onReque
       )}
     </div>
   )
-  const explanation = mac
+  const explanation = reason ? reason : mac
     ? `Cogpit needs ${name} permission to ${PERMISSION_NAME[kind].purpose}. ${denied ? "Turn Cogpit on in System Settings → Privacy & Security → " + name + ". " : ""}After a Cogpit update macOS can drop it while the switch still shows on: remove Cogpit from the list and add it again.`
     : `Cogpit needs ${name} permission to ${PERMISSION_NAME[kind].purpose}. ${denied ? "It was refused; asking again shows the system prompt on that machine." : "The system asks someone at that machine to allow it."}`
 

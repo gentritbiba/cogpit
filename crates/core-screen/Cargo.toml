@@ -34,6 +34,9 @@ wayland-protocols-misc = { version = "0.3", default-features = false, features =
 wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
 
 # -- portal --
+ashpd = { version = "0.14", default-features = false, features = ["clipboard", "remote_desktop", "screencast", "screenshot", "tokio"] }
+futures-util = { version = "0.3", default-features = false }
+zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
 
 # -- end of Linux backends --
 

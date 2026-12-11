@@ -27,31 +27,45 @@ async function hasScreenApi(deviceId: string): Promise<boolean> {
   }
 }
 
-/** A machine's screen status, read while `active`; `refresh` reads it again. */
-export function useScreenStatus(deviceId: string, active: boolean): { state: ScreenStatusState; refresh: () => void } {
+/**
+ * A machine's screen status, read while `active`; `refresh` reads it again.
+ * With `recheckMs`, it is read again that long after each read settles, and a
+ * failed recheck keeps the status already shown.
+ */
+export function useScreenStatus(
+  deviceId: string,
+  active: boolean,
+  recheckMs: number | null = null,
+): { state: ScreenStatusState; refresh: () => void } {
   const [state, setState] = useState<ScreenStatusState>({ kind: "loading" })
   const [generation, setGeneration] = useState(0)
 
   useEffect(() => {
     if (!active) return
     let current = true
-    void (async () => {
-      if (!(await hasScreenApi(deviceId))) {
-        if (current) setState({ kind: "too-old" })
-        return
-      }
-      const result = await fetchScreenStatus(deviceId)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read = async (recheck: boolean): Promise<void> => {
+      const next = await readStatus(deviceId)
       if (!current) return
-      if (result.ok) setState({ kind: "ready", status: result.value })
-      else if (result.status === 404) setState({ kind: "too-old" })
-      else if (result.status === 401 || result.status === 403) setState({ kind: "forbidden" })
-      else setState({ kind: "failed", error: result.error })
-    })()
+      if (next.kind === "ready" || !recheck) setState(next)
+      if (recheckMs !== null) timer = setTimeout(() => void read(true), recheckMs)
+    }
+    void read(false)
     return () => {
       current = false
+      clearTimeout(timer)
     }
-  }, [deviceId, active, generation])
+  }, [deviceId, active, generation, recheckMs])
 
   const refresh = useCallback(() => setGeneration((value) => value + 1), [])
   return { state, refresh }
+}
+
+async function readStatus(deviceId: string): Promise<Exclude<ScreenStatusState, { kind: "loading" }>> {
+  if (!(await hasScreenApi(deviceId))) return { kind: "too-old" }
+  const result = await fetchScreenStatus(deviceId)
+  if (result.ok) return { kind: "ready", status: result.value }
+  if (result.status === 404) return { kind: "too-old" }
+  if (result.status === 401 || result.status === 403) return { kind: "forbidden" }
+  return { kind: "failed", error: result.error }
 }

@@ -42,6 +42,8 @@ const DISPLAY_KEY = "screen-panel-display"
 const GIVE_UP_AFTER = 3
 /** An agent action older than this is history, not something happening on screen. */
 const CAPTION_FRESH_MS = 10_000
+/** How long after a status read to read it again while a permission is missing or the screen is unavailable. */
+const RECHECK_MS = 3_000
 const PANEL_UNMEASURED = { width: 0, height: 0, dpr: 1 }
 
 function pickDisplay(displays: ScreenDisplay[], wanted: string | null): ScreenDisplay | null {
@@ -69,7 +71,9 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const deviceId = useDeviceId()
   const local = deviceId === LOCAL_DEVICE_ID
   const sameMachine = local && !isRemoteClient()
-  const { state, refresh } = useScreenStatus(deviceId, active)
+  // A grant happens on that computer (a dialog, System Settings, a prompt), and a screen can come back; nothing here hears of either.
+  const [rechecking, setRechecking] = useState(false)
+  const { state, refresh } = useScreenStatus(deviceId, active, rechecking ? RECHECK_MS : null)
   const status = state.kind === "ready" ? state.status : null
   const events = useScreenEvents(deviceId, active && status !== null)
 
@@ -99,8 +103,11 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
   const display = pickDisplay(displays, wantedDisplay)
   const canControl = mode === "control"
   const control = canControl && wantsControl
-  const inputState = core?.permissions.input
+  // From the status, not the hello: the status is read again while a permission is missing.
+  const inputState = status?.permissions.input
   const inputMissing = control && permissionMissing(inputState)
+  const waiting = active && status !== null && (!status.available || (mode !== "off" && (captureMissing || inputMissing)))
+  if (waiting !== rechecking) setRechecking(waiting)
 
   const { send, input, hello, retry: reconnect } = socket
   const connected = socket.status === "connected"
@@ -183,6 +190,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
         <ScreenPermissionMissing
           kind="capture"
           state={ready.permissions.capture}
+          reason={ready.reason}
           mac={mac}
           sameMachine={sameMachine}
           onRequest={requestPermission}
@@ -239,6 +247,7 @@ export function ScreenPanel({ active, closePanel }: WorkspacePanelProps) {
           compact
           kind="input"
           state={inputState}
+          reason={status?.reason}
           mac={mac}
           sameMachine={sameMachine}
           onRequest={requestPermission}

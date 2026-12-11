@@ -25,7 +25,13 @@ let statusState: ScreenStatusState = { kind: "loading" }
 let events: ScreenHostState | null = null
 let socket: Partial<UseScreenSocket> = {}
 
-vi.mock("@/hooks/useScreenStatus", () => ({ useScreenStatus: () => ({ state: statusState, refresh }) }))
+const recheckEvery: Array<number | null> = []
+vi.mock("@/hooks/useScreenStatus", () => ({
+  useScreenStatus: (_deviceId: string, _active: boolean, recheckMs: number | null = null) => {
+    recheckEvery.push(recheckMs)
+    return { state: statusState, refresh }
+  },
+}))
 vi.mock("@/hooks/useScreenEvents", () => ({ useScreenEvents: () => events }))
 vi.mock("@/hooks/useScreenSocket", () => ({
   useScreenSocket: (deviceId: string | null): UseScreenSocket => {
@@ -116,6 +122,7 @@ describe("ScreenPanel", () => {
     events = null
     socket = {}
     socketDevices.length = 0
+    recheckEvery.length = 0
     localStorage.clear()
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
@@ -275,6 +282,35 @@ describe("ScreenPanel", () => {
       expect(refresh).toHaveBeenCalled()
     })
 
+    it("explains a missing permission in the computer's own words when it gives them", () => {
+      const reason = "Waiting for someone at this computer to approve the remote desktop dialog on its screen"
+      ready({ backend: "portal", permissions: { capture: "prompt", input: "prompt" }, reason })
+      renderPanel()
+      expect(screen.getByText(reason)).toBeInTheDocument()
+      expect(screen.queryByText(/The system asks someone at that machine/)).toBeNull()
+    })
+
+    it("reads the status again while a permission is missing, and stops once it is granted", () => {
+      ready({ backend: "portal", permissions: { capture: "prompt", input: "prompt" } })
+      const { rerender } = renderPanel()
+      expect(recheckEvery.at(-1)).toBe(3_000)
+
+      ready()
+      rerender(
+        <DevicePaneProvider value="local">
+          <ScreenPanel context={CONTEXT} active closePanel={closePanel} />
+        </DevicePaneProvider>,
+      )
+      expect(recheckEvery.at(-1)).toBeNull()
+    })
+
+    it("keeps reading the status while the screen is unavailable, as when the core fails", () => {
+      ready({ available: false, reason: "The screen core is not running", permissions: { capture: "unsupported", input: "unsupported" } })
+      renderPanel()
+      expect(screen.getByText("The screen core is not running")).toBeInTheDocument()
+      expect(recheckEvery.at(-1)).toBe(3_000)
+    })
+
     it("keeps the settings pane to a browser on that Mac", () => {
       ready({ backend: "macos", permissions: { capture: "prompt", input: "granted" } })
       renderPanel("dev_x")
@@ -402,12 +438,22 @@ describe("ScreenPanel", () => {
       expect(screen.queryByText("type hello")).toBeNull()
     })
 
-    it("asks for input permission when control needs it", () => {
-      socket = { ...socket, hello: statusOf({ backend: "macos", permissions: { capture: "granted", input: "denied" } }) }
-      renderPanel()
+    it("asks for input permission when control needs it, in the computer's words when it gives them", () => {
+      ready({ backend: "macos", permissions: { capture: "granted", input: "denied" } })
+      socket = { ...socket, hello: statusOf({ backend: "macos" }) }
+      const { rerender } = renderPanel()
       expect(screen.queryByText(/Accessibility permission/)).toBeNull()
       fireEvent.click(screen.getByRole("button", { name: "Control" }))
       expect(screen.getByText(/Cogpit needs Accessibility permission/)).toBeInTheDocument()
+
+      const reason = "Cogpit was started from Terminal, so macOS gives this permission to Terminal: allow Terminal in Accessibility"
+      ready({ backend: "macos", permissions: { capture: "granted", input: "denied" }, reason })
+      rerender(
+        <DevicePaneProvider value="local">
+          <ScreenPanel context={CONTEXT} active closePanel={closePanel} />
+        </DevicePaneProvider>,
+      )
+      expect(screen.getByText(reason)).toBeInTheDocument()
     })
 
     it("shows a socket error above the screen until dismissed", () => {
