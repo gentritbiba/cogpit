@@ -18,7 +18,8 @@ export interface PresenceGroup {
 export function groupPresence(presence: ScreenPresence[]): PresenceGroup[] {
   const groups = new Map<string, { entry: ScreenPresence; count: number }>()
   for (const entry of presence) {
-    const key = `${entry.kind}:${entry.control ? "control" : "view"}:${presenceName(entry)}`
+    // By the fields, not the wording, which two viewers from different devices can share.
+    const key = JSON.stringify([entry.kind, entry.control, entry.label, entry.device ?? null])
     const group = groups.get(key)
     if (group) group.count += 1
     else groups.set(key, { entry, count: 1 })
