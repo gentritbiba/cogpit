@@ -82,4 +82,40 @@ describe("useScreenStatus", () => {
     act(() => result.current.refresh())
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
   })
+
+  it("reads again only once a read has settled, however slow it is", async () => {
+    vi.useFakeTimers()
+    const answers: Array<(response: Response) => void> = []
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => answers.push(resolve)))
+    const { result } = renderHook(() => useScreenStatus("local", true, 3_000))
+    await act(async () => vi.advanceTimersByTime(10_000))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const granted = { ...STATUS, permissions: { capture: "granted", input: "granted" } } as const
+    await act(async () => answers[0](json(200, granted)))
+    expect(result.current.state).toEqual({ kind: "ready", status: granted })
+    await act(async () => vi.advanceTimersByTime(3_000))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+
+  it("keeps the status it has through a failed recheck, and keeps checking", async () => {
+    vi.useFakeTimers()
+    const waiting = { ...STATUS, permissions: { capture: "prompt", input: "prompt" } } as const
+    fetchMock
+      .mockResolvedValueOnce(json(200, waiting))
+      .mockResolvedValueOnce(json(503, { error: "Core is down" }))
+      .mockResolvedValueOnce(json(200, STATUS))
+    const { result } = renderHook(() => useScreenStatus("local", true, 3_000))
+    await act(async () => {})
+    expect(result.current.state).toEqual({ kind: "ready", status: waiting })
+
+    await act(async () => vi.advanceTimersByTime(3_000))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(result.current.state).toEqual({ kind: "ready", status: waiting })
+
+    await act(async () => vi.advanceTimersByTime(3_000))
+    expect(result.current.state).toEqual({ kind: "ready", status: STATUS })
+    vi.useRealTimers()
+  })
 })

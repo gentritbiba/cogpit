@@ -68,8 +68,8 @@ When there is nothing to show, the panel says why and what to do:
 | State | What to do |
 |---|---|
 | Sharing is off | On that computer: choose View only or View and control. Elsewhere: turn it on at that computer. |
-| Permission needed | Ask for it (the system prompt appears on that computer). On a Mac, Open System Settings opens the right pane when your browser runs on that Mac. |
-| This screen can't be shared | The reason comes from the computer, for example a desktop without screen-copy support, or Cogpit running outside your desktop session. |
+| Permission needed | The panel gives that computer's own explanation. Ask for it (the system prompt appears on that computer); the panel notices the grant by itself, except on Hyprland (below). On a Mac, Open System Settings opens the right pane when your browser runs on that Mac. |
+| This screen can't be shared | The reason comes from the computer, for example a desktop without screen-copy support, or Cogpit running outside your desktop session. The panel checks again by itself. |
 | This machine needs an update | The device runs a Cogpit from before Screen. Update it. |
 | Lost the connection | Cogpit keeps retrying; Try again retries at once. |
 
@@ -115,9 +115,10 @@ the picture includes the pointer.
 
 - Hyprland with `ecosystem:enforce_permissions` on asks on its own screen
   before Cogpit may copy it. Answer the prompt there, or allow Cogpit in
-  `hyprland.conf` with `permission = <path of cogpit-core>, screencopy, allow`
-  (`cogpit-session screen status` prints the exact line in `reason`). A
-  Hyprland rule that blocks virtual keyboards silently mutes Cogpit's keys.
+  `hyprland.conf` with the `permission = …, screencopy, allow` line the panel
+  shows. Hyprland tells Cogpit only by sending a picture, so after allowing it
+  choose **Ask for screen capture** again. A Hyprland rule that blocks virtual
+  keyboards silently mutes Cogpit's keys.
 - A display switched off to save power cannot be shown until it wakes; the
   panel says so.
 - Cogpit reads the keyboard layout when it first uses the screen. After
@@ -171,7 +172,7 @@ Needs macOS 12.3 or later, and two permissions:
   again. The panel reminds you.
 - macOS 15 and later ask again for Screen Recording from time to time.
 - Started through the npm launcher, the permissions belong to the terminal app
-  that launched it, not to Cogpit.
+  that launched it, not to Cogpit; the panel names it.
 - While the Mac is locked, the screen cannot be used.
 - Recent macOS versions may ask whether Cogpit may paste when you copy the
   screen's clipboard.
