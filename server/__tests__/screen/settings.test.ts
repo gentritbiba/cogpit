@@ -118,7 +118,9 @@ describe("screen sharing settings", () => {
     write.fail = false
     fsWrites.fail = false
     expect(unsavedScreenSetting()).toBe("off")
-    await retryUnsavedRevocation()
+    // Two stop reports at once: the second finds "off" saved and writes nothing.
+    await Promise.all([retryUnsavedRevocation(), retryUnsavedRevocation()])
+    expect(write.calls).toBe(2)
     expect(retryUnsavedRevocation()).toBeNull()
     expect(unsavedScreenSetting()).toBeNull()
     expect(reload()).toBe("off")

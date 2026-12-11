@@ -137,7 +137,7 @@ export async function screenCoreStatus(): Promise<ScreenCoreStatus> {
 function unsavedReason(): string | null {
   const unsaved = unsavedScreenSetting()
   if (!unsaved) return null
-  return `Screen sharing is ${unsaved === "off" ? "off" : "view only"} on this computer, but Cogpit could not save that, so a restart may bring back the earlier setting. Check that Cogpit can write to its data folder.`
+  return `Screen sharing is ${unsaved === "off" ? "off" : "view only"} on this computer, but that is not saved yet, so a restart may bring back the earlier setting. If this stays, check that Cogpit can write to its data folder.`
 }
 
 export async function screenStatus(): Promise<ScreenStatus> {

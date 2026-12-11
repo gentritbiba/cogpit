@@ -468,7 +468,7 @@ describe("/__screen", () => {
       expect(logged).toHaveBeenCalledTimes(1)
       expect(String(logged.mock.calls[0]?.[0])).toContain("Could not save that screen sharing is off")
       const status = (await (await api("/status")).json()) as ScreenStatus
-      expect(status.reason).toMatch(/off on this computer, but Cogpit could not save that/)
+      expect(status.reason).toMatch(/off on this computer, but that is not saved yet/)
     } finally {
       setDataRoot(dataDir)
       logged.mockRestore()

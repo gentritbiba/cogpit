@@ -131,7 +131,7 @@ export function retryUnsavedRevocation(): Promise<void> | null {
   const path = settingsPath()
   const asked = requests
   const retry = writes.then(async () => {
-    if (asked !== requests) return
+    if (asked !== requests || onDisk === "off") return
     await persistAccepted(path, "off")
   })
   writes = retry.catch(() => undefined)
