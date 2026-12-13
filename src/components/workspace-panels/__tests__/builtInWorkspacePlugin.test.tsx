@@ -106,7 +106,20 @@ describe("builtInWorkspacePlugin", () => {
       .toBeLessThan(order.indexOf(BUILT_IN_WORKSPACE_PANEL_IDS.fileChanges))
   })
 
-  it("registers the Library panel after the Browser, kept mounted and open to everyone", () => {
+  it("registers the Screen panel right after the Browser, kept mounted, for callers who reach host files", () => {
+    const panel = panels.find((entry) => entry.id === BUILT_IN_WORKSPACE_PANEL_IDS.screen)
+    if (!panel) throw new Error("the Screen panel is not registered")
+
+    expect(panel.title).toBe("Screen")
+    expect(panel.keepAlive).toBe(true)
+    expect(panel.when?.(contextOf())).toBe(true)
+    expect(panel.when?.(contextOf({ canAccessHostFiles: false }))).toBe(false)
+    const order = panels.map((entry) => entry.id)
+    expect(order.indexOf(BUILT_IN_WORKSPACE_PANEL_IDS.screen))
+      .toBe(order.indexOf(BUILT_IN_WORKSPACE_PANEL_IDS.browser) + 1)
+  })
+
+  it("registers the Library panel after the Screen, kept mounted and open to everyone", () => {
     const panel = panels.find((entry) => entry.id === BUILT_IN_WORKSPACE_PANEL_IDS.library)
     if (!panel) throw new Error("the Library panel is not registered")
 
@@ -115,7 +128,7 @@ describe("builtInWorkspacePlugin", () => {
     expect(panel.when).toBeUndefined()
     const order = panels.map((entry) => entry.id)
     expect(order.indexOf(BUILT_IN_WORKSPACE_PANEL_IDS.library))
-      .toBe(order.indexOf(BUILT_IN_WORKSPACE_PANEL_IDS.browser) + 1)
+      .toBe(order.indexOf(BUILT_IN_WORKSPACE_PANEL_IDS.screen) + 1)
   })
 
   it("shows the Browser panel to whoever may use it, host files or not", () => {

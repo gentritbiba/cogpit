@@ -81,6 +81,8 @@ export function registerHelloRoutes(use: UseFn, opts: { mode: HubMode }) {
       sessionApi: 2,
       crewChat: 1,
       workspaceEnvironment: 1,
+      // The /api/screen routes and the /__screen socket.
+      screenApi: 1,
       // The connections routes the renderer calls on a machine.
       connectionsApi: CONNECTIONS_API,
       mode: opts.mode,

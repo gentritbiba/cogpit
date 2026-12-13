@@ -38,7 +38,8 @@ async function main(): Promise<void> {
     writeFileSync(config, JSON.stringify({
       extends: join(root, "electron-builder.yml"),
       directories: { output: buildDirectory },
-      mac: { identity: null, notarize: false },
+      mac: { identity: "-", notarize: false },
+      afterPack: join(root, "build/localBuild.mjs"),
     }))
     console.log("Building the current checkout. Cogpit can stay open while this runs.")
     // electron:build writes the generated files the typecheck reads.
@@ -49,7 +50,6 @@ async function main(): Promise<void> {
     const version = validateUpdate(stagedApp)
     const packageVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version
     if (version !== packageVersion) throw new Error(`Built version ${version} does not match the checkout's ${packageVersion}.`)
-    writeFileSync(join(stagedApp, "Contents/Resources/local-build.json"), JSON.stringify({ version, builtAt: new Date().toISOString(), source: root }, null, 2))
 
     if (runningAppProcesses(appPath).length === 0) {
       await applyWhenClosed(job)

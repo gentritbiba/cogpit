@@ -57,6 +57,7 @@ import { registerAgentExecutableRoutes } from "./routes/agent-executable"
 import { registerAgentAccountRoutes } from "./routes/agent-accounts"
 import { registerAgentCheckRoutes } from "./routes/agent-check"
 import { registerScriptRoutes } from "./routes/scripts"
+import { registerScreenRoutes } from "./routes/screen"
 import { registerSessionAccessRoutes } from "./routes/session-access"
 import { registerSessionArchiveRoutes } from "./routes/session-archive"
 import { registerSessionConfigRoutes } from "./routes/session-config"
@@ -189,6 +190,7 @@ export const API_ROUTE_REGISTRY = [
   apiRoute("agent-accounts", registerAgentAccountRoutes),
   apiRoute("agent-check", registerAgentCheckRoutes),
   apiRoute("browser", registerBrowserRoutes),
+  apiRoute("screen", registerScreenRoutes),
   apiRoute("plugins", registerPluginRoutes),
   apiRoute("views", registerViewRoutes),
   apiRoute("library", registerLibraryRoutes),

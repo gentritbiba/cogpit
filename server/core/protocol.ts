@@ -1,3 +1,5 @@
+import type { ScreenBackend } from "../../shared/screen/types"
+
 /** Mirrors `crates/core-protocol/src/lib.rs`; a test keeps the two in step. */
 export const CORE_SECRET_HEADER = "x-cogpit-core-secret"
 export const CORE_PRINCIPAL_HEADER = "x-cogpit-principal"
@@ -10,6 +12,8 @@ export interface CoreBootMessage {
 
 export interface CoreConfig {
   dataDir: string
+  /** Forces a screen backend: `fake` in tests and the dev switch. Packaged builds never set it. */
+  screenBackend?: ScreenBackend
 }
 
 export interface CoreHandshake {

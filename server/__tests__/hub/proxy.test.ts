@@ -22,7 +22,10 @@ import { catalogVersion, markCatalogChanged } from "../../sessionCatalog"
 import { handleSessionListEvents } from "../../sessionList/events"
 import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
-import { EXPECTED_DEVICE_REVISION_HEADER } from "../../../shared/contracts/hub"
+import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
+import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
+import { screenActorFrom, screenActorHeader } from "../../screen/actorHeader"
+import { screenCallerFrom } from "../../screen/caller"
 import type { SessionPrincipal } from "../../sessionConstants"
 
 // TLS devices must route through node:https. A real https upstream would need
@@ -426,6 +429,44 @@ describe("createHubProxyHandler — routing guards", () => {
     expect(await res.json()).toMatchObject({ code: "BAD_HUB_PATH" })
   })
 
+  it("marks every request it forwards as coming through a hub, whatever the client sent", async () => {
+    const target = track(await makeTarget((_req, res) => res.end("ok")))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub())
+    await fetch(base(hub.port, device.id, "/api/screen/settings"), {
+      method: "PUT",
+      headers: { "x-cogpit-client": "1", [HUB_FORWARDED_HEADER]: "" },
+      body: "{}",
+    })
+    expect(target.requests.at(-1)!.headers[HUB_FORWARDED_HEADER]).toBe("1")
+  })
+
+  it("names this hub on every screen request it forwards, so the device shows a caller that named nobody", async () => {
+    const previousName = process.env.COGPIT_DEVICE_NAME
+    process.env.COGPIT_DEVICE_NAME = "Omarchy 💻"
+    try {
+      const target = track(await makeTarget((_req, res) => res.end("ok")))
+      const device = await passwordDevice(target.port)
+      const hub = track(await makeHub())
+      const callerAt = async (path: string, headers: Record<string, string> = {}) => {
+        await fetch(base(hub.port, device.id, path), { headers: { "x-cogpit-client": "1", ...headers } })
+        const forwarded = target.requests.at(-1)!
+        return screenCallerFrom({ headers: forwarded.headers } as IncomingMessage)
+      }
+      expect(await callerAt("/api/screen/screenshot?maxWidth=640")).toEqual({ device: "Omarchy 💻", label: "Omarchy 💻" })
+      expect(await callerAt("/api/screen/clipboard")).toEqual({ device: "Omarchy 💻", label: "Omarchy 💻" })
+      // The session and its title still label it; the device is this hub's, whatever the caller said.
+      const named = screenActorHeader({ sessionId: "s-1", name: "Fix the bug", device: "Elsewhere" })
+      expect(await callerAt("/api/screen/input", { [SCREEN_ACTOR_HEADER]: named }))
+        .toEqual({ sessionId: "s-1", name: "Fix the bug", device: "Omarchy 💻", label: "Omarchy 💻" })
+      await fetch(base(hub.port, device.id, "/api/hello"), { headers: { "x-cogpit-client": "1" } })
+      expect(target.requests.at(-1)!.headers[SCREEN_ACTOR_HEADER]).toBeUndefined()
+    } finally {
+      if (previousName === undefined) delete process.env.COGPIT_DEVICE_NAME
+      else process.env.COGPIT_DEVICE_NAME = previousName
+    }
+  })
+
   it("refuses a request that expected another revision of the device before forwarding any of it", async () => {
     const target = track(await makeTarget((_req, res, r) => res.end(r.body)))
     const device = await passwordDevice(target.port)
@@ -796,6 +837,47 @@ describe("handleHubUpgrade", () => {
     } finally {
       ws.close()
       wss.close()
+    }
+  })
+
+  it("proxies a /__screen upgrade, naming this hub as the viewer's device, in ASCII whatever its name", async () => {
+    const previousName = process.env.COGPIT_DEVICE_NAME
+    process.env.COGPIT_DEVICE_NAME = "Gentrit’s 💻 デスク"
+    const wss = new WebSocketServer({ noServer: true })
+    wss.on("connection", (ws) => ws.on("message", (m) => ws.send(`echo:${m}`)))
+    let upgrade: IncomingMessage | null = null
+    const targetServer = http.createServer((_req, res) => res.end())
+    targetServer.on("upgrade", (req, socket, head) => {
+      upgrade = req
+      if (new URL(req.url || "/", "http://localhost").pathname === "/__screen") wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req))
+      else socket.destroy()
+    })
+    openServers.push(targetServer)
+    const device = await addDevice({ name: "Desk", host: "127.0.0.1", port: await listen(targetServer), auth: "none" })
+    const hub = track(await makeHub())
+
+    const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/hub/${device.id}/__screen?maxWidth=800`)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve())
+        ws.once("error", reject)
+      })
+      const reply = await new Promise<string>((resolve) => {
+        ws.once("message", (d) => resolve(d.toString()))
+        ws.send("ping")
+      })
+      expect(reply).toBe("echo:ping")
+      const forwarded = upgrade as unknown as IncomingMessage
+      expect(forwarded.url).toBe("/__screen?maxWidth=800")
+      expect(forwarded.headers[HUB_FORWARDED_HEADER]).toBe("1")
+      const header = String(forwarded.headers[SCREEN_ACTOR_HEADER])
+      expect(header).toMatch(/^[\x20-\x7e]+$/)
+      expect(screenActorFrom(forwarded)).toEqual({ device: "Gentrit’s 💻 デスク" })
+    } finally {
+      ws.close()
+      wss.close()
+      if (previousName === undefined) delete process.env.COGPIT_DEVICE_NAME
+      else process.env.COGPIT_DEVICE_NAME = previousName
     }
   })
 

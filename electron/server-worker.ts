@@ -17,6 +17,8 @@ import { flushSessionCatalog, startSessionCatalogAfterFirstResponse } from "../s
 import { stopTelemetry } from "../server/telemetry"
 import { LOCAL_READER, markNotificationsRead } from "../server/lib/notificationHistory"
 import { isDesktopAttentionMessage, isNotificationClickedMessage } from "../shared/notifications"
+import { isScreenStopMessage } from "../shared/screen/types"
+import { stopScreenSharing } from "../server/screen/service"
 
 interface WorkerConfig {
   staticDir: string
@@ -85,6 +87,14 @@ process.parentPort.on("message", ({ data }: { data: unknown }) => {
   if (isNotificationClickedMessage(data)) {
     void markNotificationsRead(LOCAL_READER, [data.historyId]).catch((err: unknown) => {
       console.error("[server-worker] Failed to mark notification read:", err)
+    })
+    return
+  }
+
+  // Stop on the desktop indicator.
+  if (isScreenStopMessage(data)) {
+    void stopScreenSharing().catch((err: unknown) => {
+      console.error("[server-worker] Failed to stop screen sharing:", err)
     })
     return
   }

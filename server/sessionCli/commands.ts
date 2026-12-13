@@ -45,6 +45,7 @@ import { parseEnvPatterns } from "../workspaceTransfer/environment"
 import { crewChatContext, postCrewChat, readCrewChat, setCrewChatListening } from "../lib/crewChat"
 import { answerHints, CLI_NAME } from "./hints"
 import { EXIT, json, parseArgs, UsageError, type CliInvocation, type CliOutput, type ParsedArgs } from "./args"
+import { SCREEN_USAGE, screenCommand } from "./screen"
 import { SLACK_USAGE, slackCommand } from "./slack"
 import { VIEW_USAGE, viewCommand } from "./views"
 import { recordTelemetry } from "../telemetry"
@@ -144,6 +145,7 @@ Start and drive other agent sessions through Cogpit. Output is JSON unless noted
                             Tagged members receive full messages even when off.
 ${SLACK_USAGE}
 ${VIEW_USAGE}
+${SCREEN_USAGE}
   devices                   Machines this Cogpit can run sessions on.
   projects [--device NAME]  Project folders on this machine or a device.
 
@@ -915,6 +917,7 @@ const COMMANDS: Record<string, (inv: CliInvocation, rest: string[]) => Promise<C
   board: boardCommand,
   chat: chatCommand,
   slack: slackCommand,
+  screen: screenCommand,
   view: (inv, rest) => viewCommand(inv, rest),
   fetch: fetchCommand,
   discard: discardCommand,

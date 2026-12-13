@@ -77,6 +77,7 @@ for (const platform of coreTargets) {
 }
 assert.ok(existsSync(corePath(`${process.platform}-${process.arch}`)))
 assert.ok(files.some((file) => file.path === "LICENSE"))
+assert.ok(files.some((file) => file.path === "dist/NOTICE"), "the core's NOTICE must ship with it")
 assert.equal(files.find((file) => file.path === "dist/cli.js")?.mode, 0o755)
 assert.equal(files.some((file) => file.path.includes("src/")), false)
 assert.ok(packResult.unpackedSize > 1_000_000, "the compiled web app should be packaged")

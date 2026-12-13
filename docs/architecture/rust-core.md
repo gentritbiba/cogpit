@@ -77,6 +77,13 @@ asar (`extraResources`), and `build/requireCore.mjs` fails a package that
 lacks it. The macOS updater and `electron:update` refuse a new bundle without
 an executable core (`validateUpdate` in `scripts/lib/localUpdate.ts`).
 
+The repository's `NOTICE` travels with every binary package of the core,
+because the JPEG encoder in `core-screen` carries the Independent JPEG
+Group's attribution term: `resources/NOTICE` in the desktop app (afterPack
+refuses a package without it), `dist/NOTICE` in npm `cogpit` (its package
+contract test checks it), and `/usr/share/licenses/<package>/NOTICE` in both
+AUR packages.
+
 ## The sidecar
 
 `crates/cogpit-core` is the binary; `crates/core-protocol` is the contract both
@@ -84,7 +91,8 @@ sides read.
 
 1. TS spawns the binary with `windowsHide` and writes one JSON line to its
    stdin: `{"secret": …, "config": {"dataDir": …}}` (`BootMessage`, with
-   `AppConfig`). Neither the secret nor the config goes through argv or the
+   `AppConfig`; tests and the dev server's screen switch add
+   `"screenBackend": "fake"`). Neither the secret nor the config goes through argv or the
    environment, where other local processes can read them.
 2. Core binds `127.0.0.1:0` and prints one line to stdout:
    `{"port": …, "version": …, "protocol": 1}`. A protocol mismatch makes TS
@@ -219,6 +227,128 @@ The Windows module (`backend/windows.rs`) is the workspace's one exception to
 `unsafe_code = "forbid"`; every unsafe block states its invariant, and a test
 keeps unsafe code out of every other file.
 
+## Screen (`core-screen`)
+
+Screen control lives in core from the start; there was no TypeScript version.
+`/v1/screen` serves status, permissions, screenshots, input and clipboard over
+HTTP and a viewer's stream over a WebSocket. The TS server forwards and relays
+to it after deciding access and the sharing mode, which core never sees.
+
+- **Backends** (`src/backend/`): one per way of reaching a desktop, behind a
+  blocking `Backend` trait the crate calls from its own threads. Linux picks
+  `wlr` on a wlroots compositor, else the desktop `portal` on Wayland, else
+  `x11`; macOS and Windows have their own. When the core inherits no desktop
+  session (a system service), `backend/session.rs` looks for the user's in
+  their runtime directory and `/tmp/.X11-unix`. Selection runs on first use and
+  again while nothing is available. `fake` (two synthetic displays that record
+  input) is chosen only by the boot config; tests read what it recorded at
+  `/fake/events` and end its captures as a person would with `/fake/stop`
+  (`?display=` for one display). Those two routes exist only in a core the
+  fake runs in.
+- **X11** (`backend/x11/`, `x11rb` over the X socket): RandR 1.5 monitors,
+  frames through MIT-SHM `GetImage` (plain `GetImage` without it) woken by
+  DAMAGE, the pointer drawn in from XFixes, input through XTest, text the
+  active layout lacks typed by giving an unused keycode its keysym until the
+  backend closes, and the `CLIPBOARD` selection. A server that leaves a
+  request unanswered for 10 seconds counts as lost rather than blocking. `crates/core-screen/scripts/x11-container-test.sh`
+  runs its tests (`tests/x11.rs`, ignored by default) against Xvfb in a
+  container, once with and once without MIT-SHM and DAMAGE.
+- **wlr** (`backend/wlr/`, `wayland-client` on its pure-Rust backend) for
+  Hyprland, Sway and river: `ext-image-copy-capture` frames, else
+  `wlr-screencopy`; one virtual pointer over the whole layout and a virtual
+  keyboard, with a throwaway keymap for text; `ext-data-control`, else
+  `wlr-data-control`, for the clipboard. A compositor without these
+  protocols (GNOME, KDE) makes it step aside for `portal`. On Hyprland it
+  reads `ecosystem:enforce_permissions` over its IPC socket to explain a
+  refused capture.
+- **portal** (`backend/portal/`, `ashpd` and `zbus` over the session bus) for
+  GNOME and KDE: a RemoteDesktop session with ScreenCast streams for input,
+  and the Screenshot portal for frames, a few a second, cropped to the shared
+  monitor. Display positions come from the ScreenCast streams; `xdg-output`
+  over the compositor's Wayland socket matches each stream to one output to
+  find its crop, and capture is refused when that match cannot be confirmed.
+  The first approval needs a person at the machine. Its restore token in
+  `<dataDir>/screen/` brings the session back on its own after a restart only
+  while the permission store still holds it and the shared monitors are still
+  there; an explicit permission request passes the token to the portal, which
+  may show its dialog. After the desktop's own stop, captures open then end
+  with `SCREEN_STOPPED`, and the next capture, screenshot, input or clipboard
+  request answers it once (the clipboard only where the desktop offers one):
+  that report turns sharing off on the server when nobody was watching. The
+  stop is then cleared, and sharing going off (`/release`) forgets it too, so
+  sharing turned back on restores from the token without a dialog. A
+  permission request clears it without a report; status leaves it. Until then no screenshot is taken and nothing restores. A core
+  that stops normally closes the session first, and takes down a dialog its
+  start still shows; a killed core cannot.
+- **macOS** (`backend/macos/`, the `objc2` crates): one ScreenCaptureKit stream
+  per display, with ScreenCaptureKit opened with `dlopen` so the core still
+  starts on macOS 12.0–12.2, where screen control is unavailable (it needs
+  12.3), plus `CGEvent` input from a HID event source, the pasteboard, and
+  Screen Recording and Accessibility checks. Stopping sharing from the menu
+  bar answers `SCREEN_STOPPED`; with Accessibility granted, input on a locked
+  screen answers `SCREEN_LOCKED`.
+- **Windows** (`backend/windows/`, `windows-sys` only): DXGI desktop
+  duplication with the pointer drawn in, GDI `BitBlt` when duplication is
+  unavailable, `SendInput` by scan code over the virtual desktop,
+  per-monitor-v2 DPI awareness, and the Win32 clipboard. The secure desktop
+  answers `SCREEN_LOCKED`; a service in session 0 is refused.
+- **Captures** (`src/pipeline/capture.rs`): one thread per display, shared by
+  every stream and screenshot watching it, stopped once the last leaves.
+  Viewers see only the latest frame; each encodes it at its own size
+  (`fast_image_resize`, then `jpeg-encoder`) and sends it only while fewer than
+  two frames await its ack, at most `fps` a second. An idle screen sends
+  nothing. A screenshot waits for a look at the screen that began after it
+  arrived, so joining a running capture never returns a frame from before an
+  action the caller just took. When the person ends a capture from the system's own control
+  (`ScreenError::Stopped`), every capture ends at once and none reopens for
+  the viewers it had: their screenshots answer and their streams close with
+  `SCREEN_STOPPED` (409), and the TS server turns sharing off.
+- **Releasing**: the TS server posts `/release` on every turn to off (`scope:
+  "all"`) and from control to view (`"input"`), in order, and holds every
+  later screen request until it is answered. At once, `input` stops running
+  input between steps (a pause too) and drops what is queued, over HTTP and on
+  every stream; an HTTP request it cut short answers 503 saying part of it may
+  have run. `all` also ends every stream and capture. What is left runs on the
+  release worker, a thread started with the core, one release at a time; a
+  release it cannot finish (a panic) leaves nothing able to open on the
+  desktop (503) until a later `all` finishes. Once the requests' work admitted
+  before the release that may open something on the desktop (resolving a
+  display, a capture, the clipboard, a live status) is done, every key and
+  button any source holds goes up (including what HTTP input left down between
+  requests), and with `all` the backend's `release` hook runs. The portal's
+  ends the sessions and screenshot demand that came before it and waits for
+  their close, drops its kept layout and forgets a reported stop, so the next
+  request restores from the token. A session taken out of use is kept until
+  the portal confirms its close, by answering it or by having no such session
+  (on a broken connection, closing the connection ends it, and only then loses
+  the backend): none starts beside it (a request waits for a close under way,
+  then gets 503, the previous session is still closing), and a refused start
+  closes it again. The answer waits for the worker at most 0.9 s; work
+  admitted after the release that needs the backend waits until it is done, so
+  a new session never races the old one's close, and work admitted before that
+  gets there after is refused with 503. It never probes for a backend.
+- **Status** starts nothing: it lists `Backend::known_displays` (the
+  portal's kept layout, empty without a session) unless asked for
+  `/status?live=1`, which lists the displays as requests find them and may
+  restore the portal's session. The TS server asks for `live` only while
+  sharing is on.
+- **Stopping**: when the core's stdin closes, the crate stops input and
+  every stream, lets go of what input holds (giving that 300 ms), closes
+  every capture for good, calls the backend's `shutdown` hook once and
+  probes nothing after. It waits for no request. Only the portal has something to close there,
+  and it refuses every call after.
+- **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
+  `text`) and composites (`click`, `drag`, `press`) the crate expands, with
+  coordinates normalized to the display. Keys are W3C `code` names, mapped per
+  platform in `src/keys/`. `text` runs in steps of at most 32 characters, so
+  a release lands between them. A stream that closes lets go of keys and
+  buttons it still holds.
+- **Static Linux core**: the released Linux core is a static musl binary, so
+  Linux backends use pure-Rust protocol crates only; nothing links or dlopens
+  libX11, libwayland, libpipewire or any other C library.
+- Only `src/backend/<platform>/` modules may use unsafe code
+  (`tests/unsafe_scope.rs`).
+
 ## Not ported in stage A
 
 | What | Why |
@@ -240,7 +370,9 @@ keeps unsafe code out of every other file.
 - The Rust gates: `cargo fmt --all --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test`. CI runs them in
   a separate Linux job (and `cargo test` on one Windows shard), and builds the
-  core before the Vitest suites on Linux and Windows.
+  core before the Vitest suites on Linux and Windows. The Linux job also lints
+  `core-screen` for `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, whose
+  backends compile only for those targets.
 - `server/__tests__/core/` tests the supervisor, forwarder and relay against
   the real binary; route tests in `server/__tests__/routes/` go through it too.
 - `check:public-clone` shares this checkout's `CARGO_TARGET_DIR` with its

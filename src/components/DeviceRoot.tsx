@@ -21,6 +21,7 @@ import { PendingHumanInputProvider } from "@/contexts/PendingHumanInputContext"
 import { MachinesProvider } from "@/contexts/DevicePaneContext"
 import { DeviceStage, type StagePane } from "@/components/DeviceStage/DeviceStage"
 import { Button } from "@/components/ui/button"
+import { ScreenShareBanner } from "@/components/ScreenShareBanner"
 import {
   Alert,
   AlertDescription,
@@ -343,6 +344,7 @@ export function DeviceRoot() {
           </div>
         </Alert>
       )}
+      <ScreenShareBanner />
       <MachinesProvider value={machines}>
         <DeviceStage
           panes={panes}

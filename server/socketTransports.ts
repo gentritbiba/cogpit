@@ -7,6 +7,7 @@ import { BrowserViewerManager } from "./browser/viewerSocket"
 import { handleHubUpgrade } from "./hub/proxy"
 import { PtyAuthorizationController } from "./pty-authorization"
 import { PtySocketRelay } from "./pty-socket"
+import { ScreenSocketManager } from "./screen/socket"
 import { rejectWebsocketUpgrade } from "./security"
 
 export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void
@@ -24,18 +25,21 @@ export interface SocketTransports {
   close(): Promise<void>
 }
 
-const HUB_TRANSPORT_PATH = /^\/hub\/[^/]+\/(__pty|__browser)$/
+const HUB_TRANSPORT_PATH = /^\/hub\/[^/]+\/(__pty|__browser|__screen)$/
 
 /**
  * The one WebSocket upgrade handler every server composition installs: the
- * hub proxy, then the terminal (`/__pty`) and browser viewer (`/__browser`)
- * transports behind the same trust policy as HTTP.
+ * hub proxy, then the terminal (`/__pty`), browser viewer (`/__browser`) and
+ * screen (`/__screen`) transports behind the same trust policy as HTTP.
  */
 export function attachSocketTransports(httpServer: Pick<EventEmitter, "on">, { fallback }: SocketTransportOptions = {}): SocketTransports {
   const ptyWss = new WebSocketServer({ noServer: true })
   const ptySockets = new PtySocketRelay()
   const browserWss = new WebSocketServer({ noServer: true })
   const browserManager = new BrowserViewerManager()
+  const screenWss = new WebSocketServer({ noServer: true })
+  const screenManager = new ScreenSocketManager()
+  const localTransports = new Map([["/__pty", ptyWss], ["/__browser", browserWss], ["/__screen", screenWss]])
   const authorization = new PtyAuthorizationController()
   const upgradedSockets = new Set<Duplex>()
 
@@ -62,10 +66,10 @@ export function attachSocketTransports(httpServer: Pick<EventEmitter, "on">, { f
       }
       return
     }
-    if (url.pathname === "/__pty" || url.pathname === "/__browser") {
+    const transport = localTransports.get(url.pathname)
+    if (transport) {
       track(socket)
       if (rejectWebsocketUpgrade(req, url, socket)) return
-      const transport = url.pathname === "/__pty" ? ptyWss : browserWss
       transport.handleUpgrade(req, socket, head, (ws) => transport.emit("connection", ws, req))
       return
     }
@@ -79,6 +83,7 @@ export function attachSocketTransports(httpServer: Pick<EventEmitter, "on">, { f
   browserWss.on("connection", (ws, req) => {
     authorization.handleConnection(ws, req, browserManager.socketFor(req))
   })
+  screenWss.on("connection", (ws, req) => authorization.handleConnection(ws, req, screenManager.socketFor(req)))
 
   let closed: Promise<void> | null = null
   return {
@@ -86,14 +91,17 @@ export function attachSocketTransports(httpServer: Pick<EventEmitter, "on">, { f
       closed ??= (async () => {
         ptySockets.cleanup()
         browserManager.cleanup()
+        screenManager.cleanup()
         authorization.cleanup()
         for (const client of ptyWss.clients) client.terminate()
         for (const client of browserWss.clients) client.terminate()
+        for (const client of screenWss.clients) client.terminate()
         for (const socket of upgradedSockets) socket.destroy()
         upgradedSockets.clear()
         await Promise.all([
           new Promise<void>((resolve) => ptyWss.close(() => resolve())),
           new Promise<void>((resolve) => browserWss.close(() => resolve())),
+          new Promise<void>((resolve) => screenWss.close(() => resolve())),
         ])
       })()
       return closed

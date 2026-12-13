@@ -241,6 +241,13 @@ starts `server/standalone.ts --core-bin /opt/cogpit-server/bin/cogpit-core`. Kee
 if you override `ExecStart`, or the server stops at startup with "cogpit-core binary was not
 found".
 
+[Screen control](screen.md) reaches the desktop of the user the unit runs as. A unit has no
+`WAYLAND_DISPLAY` or `DISPLAY`, so Cogpit looks for that user's session itself: its Wayland
+socket and session bus under `/run/user/<uid>`, and X11 displays in `/tmp/.X11-unix`. While
+`you` is logged in to a desktop on this machine, its screen can be shared once a person there
+turns sharing on in Settings → Screen sharing; sharing stays off until then. Without a desktop
+session for that user, the Screen panel says "Cogpit runs outside your desktop session".
+
 ---
 
 ## Phone push

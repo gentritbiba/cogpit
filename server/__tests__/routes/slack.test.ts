@@ -11,8 +11,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock("../../slack", () => ({ slackService: () => ({ status: mocks.status, update: mocks.update, unlink: mocks.unlink }) }))
 vi.mock("../../edition", () => ({ markDecided: vi.fn(), mayActHostWide: () => mocks.hostWide, editionModule: () => ({ auth: mocks.auth }) }))
-vi.mock("../../sessionPaths", () => ({ findJsonlPath: async (id: string) => (id === "s1" ? "/p/s1.jsonl" : null) }))
-vi.mock("../../sessionMetadata", () => ({ getSessionMeta: async () => ({ customTitle: "HonestCMS PM" }), sessionMetaTitle: (meta: { customTitle: string }) => meta.customTitle }))
+vi.mock("../../sessionPaths", () => ({ sessionTitleById: async (id: string) => (id === "s1" ? "HonestCMS PM" : null) }))
 
 import type { Middleware, UseFn } from "../../http"
 import { registerSlackRoutes } from "../../routes/slack"

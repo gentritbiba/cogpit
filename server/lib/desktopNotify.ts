@@ -9,7 +9,7 @@ interface ParentMessagePort {
  * Electron's utilityProcess channel to the main process. Absent in the
  * standalone server and under test.
  */
-function parentMessagePort(): ParentMessagePort | null {
+export function parentMessagePort(): ParentMessagePort | null {
   const { parentPort } = process as NodeJS.Process & { parentPort?: ParentMessagePort }
   return parentPort && typeof parentPort.postMessage === "function" ? parentPort : null
 }

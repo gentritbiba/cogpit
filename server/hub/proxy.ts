@@ -19,7 +19,10 @@ import {
 import { onDeviceConnectionsInvalidated } from "./connection-invalidation"
 import { rejectWebsocketUpgrade } from "../security"
 import type { NextFn } from "../http"
-import { EXPECTED_DEVICE_REVISION_HEADER, type MintFailureCode } from "../../shared/contracts/hub"
+import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER, type MintFailureCode } from "../../shared/contracts/hub"
+import { SCREEN_ACTOR_HEADER } from "../../shared/screen/types"
+import { getDeviceName } from "../routes/hello"
+import { screenActorFrom, screenActorHeader } from "../screen/actorHeader"
 import { editionModule } from "../edition"
 import { getHubPluginRelay, isPluginRelayHeader, isPluginRelayPath } from "./pluginRelay"
 
@@ -139,7 +142,8 @@ function stripHubToken(rawQuery: string): string {
     .join("&")
 }
 
-function buildOutboundHeaders(incoming: IncomingHttpHeaders, body: Buffer, token: string | null, device: HubDevice): OutgoingHttpHeaders {
+function buildOutboundHeaders(req: IncomingMessage, path: string, body: Buffer, token: string | null, device: HubDevice): OutgoingHttpHeaders {
+  const incoming = req.headers
   const headers: OutgoingHttpHeaders = {}
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined) continue
@@ -148,6 +152,9 @@ function buildOutboundHeaders(incoming: IncomingHttpHeaders, body: Buffer, token
     headers[key] = value
   }
   headers["content-length"] = String(body.length)
+  headers[HUB_FORWARDED_HEADER] = "1"
+  // The device shows every screen request it is sent, as coming from this hub.
+  if (path.startsWith("/api/screen/")) headers[SCREEN_ACTOR_HEADER] = screenActorHeader({ ...screenActorFrom(req), device: getDeviceName() })
   if (device.auth === "password" && token) {
     headers["Authorization"] = `Bearer ${token}`
   }
@@ -376,7 +383,7 @@ function dispatch(
       port: device.port,
       method,
       path: outboundPath,
-      headers: buildOutboundHeaders(req.headers, body, lease.token, device),
+      headers: buildOutboundHeaders(req, rest, body, lease.token, device),
     })
     currentProxyReq = proxyReq
     // No idle timeout: send-message holds the response open for minutes.
@@ -493,7 +500,7 @@ function dispatch(
 // ── WebSocket upgrade proxy ──────────────────────────────────────────
 
 /**
- * Proxy a `/hub/:deviceId/__pty` or `/hub/:deviceId/__browser` WebSocket upgrade
+ * Proxy a `/hub/:deviceId/__pty`, `/__browser` or `/__screen` WebSocket upgrade
  * to the same transport on the target device.
  *
  * Returns `false` immediately when the path is not a hub transport upgrade (the
@@ -503,7 +510,7 @@ function dispatch(
  */
 export function handleHubUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
   const url = new URL(req.url || "/", "http://localhost")
-  const match = /^\/hub\/([^/]+)\/(__pty|__browser)$/.exec(url.pathname)
+  const match = /^\/hub\/([^/]+)\/(__pty|__browser|__screen)$/.exec(url.pathname)
   if (!match) return false
 
   const deviceId = match[1]
@@ -585,6 +592,9 @@ async function openDeviceUpgrade(
     // Omit the default https port: TLS-terminating proxies (e.g. Cloudflare)
     // route on an exact Host match.
     headers["host"] = device.tls && device.port === 443 ? device.host : `${device.host}:${device.port}`
+    headers[HUB_FORWARDED_HEADER] = "1"
+    // A browser cannot name itself on an upgrade; the device labels its viewer with this hub.
+    if (transport === "/__screen") headers[SCREEN_ACTOR_HEADER] = screenActorHeader({ device: getDeviceName() })
     return headers
   }
 

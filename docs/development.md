@@ -14,6 +14,18 @@ cd ../..
 bun run dev
 ```
 
+To work on the Screen panel without letting it drive your own desktop, start
+the dev server on the fake screen backend: two synthetic displays that draw
+the pointer and what is typed, and record every event.
+
+```bash
+COGPIT_DEV_SCREEN_BACKEND=fake bun run dev
+```
+
+`vite.config.ts` reads it and both dev plugins pass it to the core; packaged
+apps never read it. Processes the dev server starts inherit the variable, so
+a Cogpit run from one of its terminals uses the fake screen too.
+
 For the Electron desktop app:
 
 ```bash
@@ -29,11 +41,13 @@ bun run build
 # Build and serve the web app
 bun run serve
 
-# Build a local unsigned macOS package for this Mac's architecture
+# Build a local ad-hoc signed macOS package for this Mac's architecture
 bun run electron:package
 ```
 
-Desktop packages carry a release build of `cogpit-core` in `resources/bin/`. The packaging commands build it and stage it in `core-dist/<platform>-<arch>/` first (`bun run build:core --release --stage`); electron-builder refuses to package an app without it.
+Desktop packages carry a release build of `cogpit-core` in `resources/bin/`. The packaging commands build it and stage it in `core-dist/<platform>-<arch>/` first (`bun run build:core --release --stage`); electron-builder refuses to package an app without it or without `NOTICE` in `resources/`.
+
+`electron:package`, `electron:update` and the release ad-hoc sign the Mac app, which needs no Apple Developer account. macOS grants Screen Recording and Accessibility only to a signed bundle. An ad-hoc signature changes with every build, so if Screen control reports a missing permission after an install while Cogpit is on in System Settings, remove Cogpit from that list, add it again and restart Cogpit.
 
 `bun run electron:package:signed` uses a local Developer ID and builds the host targets. It requires a paid Apple Developer account and signing credentials. The [release workflow](../.github/workflows/release.yml) builds the distribution artifacts for each supported platform.
 

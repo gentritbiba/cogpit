@@ -47,7 +47,9 @@ jobs:
           - os: macos-latest
             name: macOS
             cores: core-darwin-arm64 core-darwin-x64
-            package: bunx electron-builder --mac --arm64 --x64 --publish never
+            # Ad-hoc signed (identity -): an unsigned bundle has no identity
+            # macOS can grant Screen Recording or Accessibility to.
+            package: bunx electron-builder --mac --arm64 --x64 --publish never -c.mac.identity=-
             pattern: |
               release/*.dmg
               release/*-mac.zip

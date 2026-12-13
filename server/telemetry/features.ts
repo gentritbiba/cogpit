@@ -45,6 +45,8 @@ const ROUTE_FEATURES: ReadonlyArray<readonly [method: string, path: RegExp, feat
   ["PUT", /^\/api\/appearance$/, "appearance.change"],
   ["POST", /^\/api\/config-browser\/file$/, "config_file.save"],
   ["POST", /^\/api\/config-browser\/create$/, "config_file.create"],
+  ["PUT", /^\/api\/screen\/settings$/, "screen.settings"],
+  ["POST", /^\/api\/screen\/stop$/, "screen.stop"],
 ]
 
 export function routeFeature(method: string | undefined, path: string): string | undefined {

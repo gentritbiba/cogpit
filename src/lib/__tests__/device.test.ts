@@ -105,6 +105,7 @@ describe("device", () => {
       expect(withBase("/api/foo")).toBe("/api/foo")
       expect(withBase("/__pty")).toBe("/__pty")
       expect(withBase("/__browser?session=work")).toBe("/__browser?session=work")
+      expect(withBase("/__screen")).toBe("/__screen")
       expect(withBase("/api/hub/devices")).toBe("/api/hub/devices")
     })
 
@@ -121,6 +122,14 @@ describe("device", () => {
 
       it("prefixes /__browser URLs, query string included", () => {
         expect(withBase("/__browser?session=work")).toBe("/hub/dev_x/__browser?session=work")
+      })
+
+      it("prefixes /__screen URLs, query string included", () => {
+        expect(withBase("/__screen?display=1")).toBe("/hub/dev_x/__screen?display=1")
+      })
+
+      it("keeps /__screen local when the local device is named", () => {
+        expect(withBase("/__screen", "local")).toBe("/__screen")
       })
 
       it("never prefixes /api/hub/* (hub-scoped)", () => {

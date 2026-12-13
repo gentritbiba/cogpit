@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { randomBytes } from "node:crypto"
 
 import { resolveCoreBinary } from "./binary"
+import type { ScreenBackend } from "../../shared/screen/types"
 import { CORE_SECRET_HEADER, parseHandshake, type CoreBootMessage, type CoreConfig } from "./protocol"
 
 /**
@@ -32,6 +33,8 @@ export interface StartCoreOptions {
   /** The shell's packaged binary (`AppServerEnvironment.coreBin`). */
   coreBin?: string
   dataDir: string
+  /** Tests and the dev server's switch only (`devScreenBackend`). */
+  screenBackend?: ScreenBackend
 }
 
 export interface CoreLease {
@@ -234,12 +237,12 @@ async function stop(): Promise<void> {
  * The core's config is process-wide, like the server's data root: a lease
  * taken while it runs shares the first lease's config.
  */
-export function startCore({ coreBin, dataDir }: StartCoreOptions): Promise<CoreLease> {
+export function startCore({ coreBin, dataDir, screenBackend }: StartCoreOptions): Promise<CoreLease> {
   return serialized(async () => {
     const binary = resolveCoreBinary({ configured: coreBin })
     leases += 1
     if (!running && !launchSpec) {
-      launchSpec = { binary, config: { dataDir } }
+      launchSpec = { binary, config: { dataDir, ...(screenBackend ? { screenBackend } : {}) } }
       try {
         adopt(await launch(binary, launchSpec.config))
       } catch (error) {

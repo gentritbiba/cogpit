@@ -87,6 +87,7 @@ const CANONICAL_ROUTE_IDS = [
   "agent-accounts",
   "agent-check",
   "browser",
+  "screen",
   "plugins",
   "views",
   "library",

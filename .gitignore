@@ -45,3 +45,4 @@ qa-notes.md
 /core-dist
 .vitest-reports/
 test-report.json
+/screen.json

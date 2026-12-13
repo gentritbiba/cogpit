@@ -18,6 +18,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 core-protocol = { path = "crates/core-protocol" }
 core-files = { path = "crates/core-files" }
 core-pty = { path = "crates/core-pty" }
+core-screen = { path = "crates/core-screen" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -249,6 +249,12 @@ describe("authMiddleware path protection", () => {
     expect(r.statusCode).toBe(401)
   })
 
+  it("rejects a remote /hub/*/__screen request with no token", () => {
+    const r = run("/hub/dev_abc123/__screen")
+    expect(r.next).not.toHaveBeenCalled()
+    expect(r.statusCode).toBe(401)
+  })
+
   it("does not let the /hub/ prefix smuggle a public path past auth", () => {
     // PUBLIC_PATHS is matched on the whole path, so a proxied /api/hello
     // still requires a hub token — the exemption is local-only.
@@ -402,6 +408,12 @@ describe("authMiddleware path protection", () => {
     expect(r.statusCode).toBe(401)
   })
 
+  it("rejects a remote /__screen request with no token", () => {
+    const r = run("/__screen")
+    expect(r.next).not.toHaveBeenCalled()
+    expect(r.statusCode).toBe(401)
+  })
+
   it("allows a remote /api/* request carrying a valid token", () => {
     const token = createSessionToken(REMOTE_IP)
     const r = run("/api/projects", { authHeader: `Bearer ${token}` })
@@ -486,11 +498,12 @@ describe("authMiddleware path protection", () => {
     expect(r.statusCode).toBe(401)
   })
 
-  it("rejects absolute-form targets for /hub/*, /__pty and /__browser", () => {
+  it("rejects absolute-form targets for /hub/*, /__pty, /__browser and /__screen", () => {
     expect(run("http://cogpit.local:19384/hub/dev_abc123/api/projects").statusCode).toBe(401)
     expect(run("http://cogpit.local:19384/hub/dev_abc123/__pty").statusCode).toBe(401)
     expect(run("http://cogpit.local:19384/__pty").statusCode).toBe(401)
     expect(run("http://cogpit.local:19384/__browser?session=work").statusCode).toBe(401)
+    expect(run("http://cogpit.local:19384/__screen").statusCode).toBe(401)
   })
 
   it("rejects an absolute-form target whose path is a case variant", () => {

@@ -78,6 +78,14 @@ export interface TelemetryEvents {
     feature: string
     client: ClientSurface
   }
+  /** Someone started watching or driving this machine's screen: a person's panel opened, or an agent's first shot or input. */
+  "screen.started": {
+    actor: "person" | "agent"
+    /** Whether it came through another Cogpit acting as a hub. */
+    remote: boolean
+    /** The core's screen backend (`x11`, `wlr`, `portal`, `macos`, `windows`, `fake`), or `unknown`. */
+    backend: string
+  }
 }
 
 export type TelemetryEventName = keyof TelemetryEvents

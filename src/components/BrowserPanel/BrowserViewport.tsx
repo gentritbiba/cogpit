@@ -9,15 +9,16 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react"
 import { cn } from "@/lib/utils"
-import { releaseFrame, type BrowserFrame } from "@/hooks/useBrowserSocket"
+import type { BrowserFrame } from "@/hooks/useBrowserSocket"
+import { useFocusedPaste } from "@/hooks/useFocusedPaste"
+import { useMeasuredSize, usePaintedFrame } from "@/hooks/useFrameCanvas"
 import type { BrowserClientMessage } from "../../../shared/browser/protocol"
 import { cdpButton, cdpModifiers, fitRect, toDevicePoint, type DevicePoint } from "./pointerMath"
 
 /**
- * The live surface: it paints each screencast frame once, on receipt, and maps
- * every pointer and key back into the page's own coordinates. A frame the
- * socket hands over belongs here until it is replaced, because the paint
- * happens an effect later than the hand-over and a closed bitmap throws.
+ * The live surface: it paints each screencast frame once, on receipt
+ * (`usePaintedFrame`), and maps every pointer and key back into the page's own
+ * coordinates.
  */
 
 type KeyMessage = Extract<BrowserClientMessage, { type: "key" }>
@@ -29,12 +30,6 @@ interface BrowserViewportProps {
   /** Paint the page and take no input: the caller may watch it but not use it. */
   readOnly?: boolean
   className?: string
-}
-
-interface Size {
-  width: number
-  height: number
-  dpr: number
 }
 
 interface PendingMove {
@@ -52,7 +47,6 @@ interface ClickRun {
   button: number
 }
 
-const RESIZE_DEBOUNCE_MS = 150
 const RIGHT_BUTTON = 2
 const CLICK_INTERVAL_MS = 500
 const CLICK_SLOP_PX = 5
@@ -84,19 +78,6 @@ function wheelPixels(delta: number, mode: number, pageSize: number): number {
   return delta
 }
 
-/** A frame closed by another path would throw here and take the panel down with it. */
-function paint(
-  context: CanvasRenderingContext2D,
-  image: CanvasImageSource,
-  fit: { x: number; y: number; width: number; height: number },
-): void {
-  try {
-    context.drawImage(image, fit.x, fit.y, fit.width, fit.height)
-  } catch {
-    // A closed bitmap costs one frame; the next one paints.
-  }
-}
-
 export function BrowserViewport({ frame, send, onSizeChange, readOnly = false, className }: BrowserViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -106,7 +87,7 @@ export function BrowserViewport({ frame, send, onSizeChange, readOnly = false, c
   const clickRun = useRef<ClickRun>({ count: 0, at: 0, x: 0, y: 0, button: -1 })
   /** Codes currently down in the page, so nothing stays held once focus leaves. */
   const heldKeys = useRef(new Map<string, string>())
-  const [size, setSize] = useState<Size>({ width: 0, height: 0, dpr: 1 })
+  const size = useMeasuredSize(containerRef, onSizeChange)
   const [focused, setFocused] = useState(false)
 
   const deviceWidth = frame ? frame.header.deviceWidth : 0
@@ -116,61 +97,7 @@ export function BrowserViewport({ frame, send, onSizeChange, readOnly = false, c
     [size, deviceWidth, deviceHeight],
   )
 
-  const onSizeChangeRef = useRef(onSizeChange)
-  useEffect(() => {
-    onSizeChangeRef.current = onSizeChange
-  }, [onSizeChange])
-
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container) return
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    const measure = () => {
-      const rect = container.getBoundingClientRect()
-      const width = Math.round(rect.width)
-      const height = Math.round(rect.height)
-      const dpr = window.devicePixelRatio || 1
-      setSize((previous) => (
-        previous.width === width && previous.height === height && previous.dpr === dpr
-          ? previous
-          : { width, height, dpr }
-      ))
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(() => {
-        timer = null
-        if (width > 0 && height > 0) onSizeChangeRef.current(width, height, dpr)
-      }, RESIZE_DEBOUNCE_MS)
-    }
-
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(container)
-    return () => {
-      observer.disconnect()
-      if (timer) clearTimeout(timer)
-    }
-  }, [])
-
-  useEffect(() => {
-    const canvas = canvasRef.current
-    const context = canvas?.getContext("2d")
-    if (!canvas || !context) return
-
-    const backingWidth = Math.round(size.width * size.dpr)
-    const backingHeight = Math.round(size.height * size.dpr)
-    if (canvas.width !== backingWidth) canvas.width = backingWidth
-    if (canvas.height !== backingHeight) canvas.height = backingHeight
-    context.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
-    context.clearRect(0, 0, size.width, size.height)
-
-    if (!frame || fit.width <= 0 || fit.height <= 0) return
-    paint(context, frame.bitmap, fit)
-  }, [frame, fit, size])
-
-  // The hook stops owning a frame the moment it hands it over, so the frame on
-  // screen is freed here — after the paint above, and never while one pends.
-  useEffect(() => () => releaseFrame(frame), [frame])
+  usePaintedFrame(canvasRef, frame, size, fit)
 
   function pointAt(clientX: number, clientY: number, clamp: boolean): DevicePoint | null {
     const canvas = canvasRef.current
@@ -311,20 +238,9 @@ export function BrowserViewport({ frame, send, onSizeChange, readOnly = false, c
   }, [send, fit, deviceWidth, deviceHeight, readOnly])
 
   // The page cannot reach the clipboard the user copied into — its own belongs
-  // to the browser process, which is headless. So the paste is carried across as
-  // text. The event lands on the document whether or not the canvas is its
-  // target, and is only claimed while the canvas holds focus.
-  useEffect(() => {
-    if (!focused) return
-    const onPaste = (event: ClipboardEvent) => {
-      const text = event.clipboardData?.getData("text/plain")
-      if (!text) return
-      event.preventDefault()
-      send({ type: "paste", text })
-    }
-    document.addEventListener("paste", onPaste)
-    return () => document.removeEventListener("paste", onPaste)
-  }, [focused, send])
+  // to the browser process, which is headless. So the paste is carried across as text.
+  const pasteText = useCallback((text: string) => send({ type: "paste", text }), [send])
+  useFocusedPaste(focused, pasteText)
 
   useEffect(() => () => {
     if (moveFrame.current !== null) cancelAnimationFrame(moveFrame.current)

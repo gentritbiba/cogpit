@@ -20,4 +20,7 @@ package() {
 
     # chrome-sandbox requires suid for Chromium sandboxing
     chmod 4755 "${pkgdir}/opt/Cogpit/chrome-sandbox"
+
+    # The app ships it in resources/; licenses/ is where Arch users look.
+    install -Dm644 "${pkgdir}/opt/Cogpit/resources/NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }
