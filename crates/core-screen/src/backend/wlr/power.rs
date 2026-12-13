@@ -89,11 +89,6 @@ impl Power {
         let mut state = lock(&self.state);
         let active = activity.as_ref().map(Activity::seen);
         match then(switched, state.stopped, active) {
-            Then::Touch => {
-                if let Some(woken) = state.woken.get_mut(display) {
-                    woken.since = Instant::now();
-                }
-            }
             Then::LeaveOn => {}
             Then::Refuse => return Err(ScreenError::Unavailable(STOPPING.into())),
             Then::Undo => {
@@ -288,10 +283,10 @@ impl Power {
 /// What a wake does once the compositor answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
-    /// It was on: a wake of Cogpit's restarts its put-back clock.
-    Touch,
     /// Remember to put it back.
     Keep,
+    /// Nothing to put back: it was on already, or Cogpit cannot tell
+    /// whether the person uses it.
     LeaveOn,
     /// The core began stopping before `On` went out.
     Refuse,
@@ -305,7 +300,7 @@ enum Then {
 /// display Cogpit turned on, with a watch that saw nobody, goes back off.
 fn then(switched: Switched, stopping: bool, active: Option<bool>) -> Then {
     match (switched, stopping, active) {
-        (Switched::Already, ..) => Then::Touch,
+        (Switched::Already, ..) => Then::LeaveOn,
         (Switched::Withheld, ..) => Then::Refuse,
         (Switched::Changed, true, Some(false)) => Then::Undo,
         (Switched::Changed, false, Some(_)) => Then::Keep,
@@ -344,7 +339,7 @@ mod tests {
     fn only_a_display_cogpit_turned_on_with_nobody_seen_goes_back_off() {
         for stopping in [false, true] {
             for active in [None, Some(false), Some(true)] {
-                assert_eq!(then(Switched::Already, stopping, active), Then::Touch);
+                assert_eq!(then(Switched::Already, stopping, active), Then::LeaveOn);
                 assert_eq!(then(Switched::Withheld, stopping, active), Then::Refuse);
             }
         }

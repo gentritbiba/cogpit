@@ -452,6 +452,33 @@ mod desktop_tests {
 
     #[test]
     #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_never_puts_back_a_display_that_was_already_on() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        let display = primary(backend.as_ref()).id;
+        sway(&format!("output {display} power on"));
+        backend.wake(&display).unwrap();
+        backend.wake(&display).unwrap();
+        // A capture that ends starts the put-back clock of a woken display.
+        let mut capture = backend
+            .open_capture(&display, &CaptureOptions::default())
+            .unwrap();
+        assert!(
+            capture
+                .next_frame(Duration::from_secs(5))
+                .unwrap()
+                .is_some()
+        );
+        drop(capture);
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(sway_power(&display), "put back by the timer");
+        backend.release();
+        assert!(sway_power(&display), "put back by a release");
+        backend.shutdown();
+        assert!(sway_power(&display), "put back by the shutdown");
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
     fn wlr_leaves_a_display_it_woke_on_without_idle_notify() {
         let backend = backend_with(Duration::from_secs(1), false);
         let display = asleep_then_woken(backend.as_ref());
@@ -468,8 +495,7 @@ mod desktop_tests {
         let display = asleep_then_woken(backend.as_ref());
         backend.release();
         assert!(!sway_power(&display));
-        // Waking works again after a release, and a display already on is
-        // not Cogpit's to put back.
+        // Waking works again after a release.
         backend.wake(&display).unwrap();
         assert!(sway_power(&display));
         backend.shutdown();
