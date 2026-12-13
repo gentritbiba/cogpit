@@ -692,6 +692,7 @@ describe("/__screen", () => {
       expect(told.at(-1)).toEqual({ mode: "off", presence: [], agentActivity: null })
       expect(told.filter((state) => state.mode === "off" && state.presence.length > 0)).toEqual([])
       expect(postMessage).toHaveBeenLastCalledWith({ type: "screen-state", state: { mode: "off", presence: [], agentActivity: null } })
+      await vi.waitFor(async () => expect(JSON.parse(await readFile(join(dataDir, "screen.json"), "utf-8"))).toEqual({ mode: "off" }))
     } finally {
       synchronous.mockRestore()
       unsubscribe()
