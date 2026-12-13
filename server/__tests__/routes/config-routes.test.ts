@@ -311,7 +311,7 @@ describe("config routes", () => {
 
       await handler(req, res, next)
 
-      expect(mockedSetBrowserSessionCookie).toHaveBeenCalledWith(res, "browser-session")
+      expect(mockedSetBrowserSessionCookie).toHaveBeenCalledWith(res, "browser-session", false)
       expect(JSON.parse(res._getData())).toEqual({ valid: true })
     })
 

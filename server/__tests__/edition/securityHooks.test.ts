@@ -18,7 +18,12 @@ import {
   validateSessionToken,
   websocketUpgradeRejection,
 } from "../../security"
-import { SESSION_ABSOLUTE_TTL_MS, SESSION_IDLE_TTL_MS, type SessionPrincipal } from "../../sessionConstants"
+import {
+  REMEMBERED_SESSION_IDLE_TTL_MS,
+  SESSION_ABSOLUTE_TTL_MS,
+  SESSION_IDLE_TTL_MS,
+  type SessionPrincipal,
+} from "../../sessionConstants"
 import { asServerResponse, createMiddlewareRes } from "../http-fixtures"
 import { fakeEditionAuth } from "./fakeAuth"
 import { installFakeEdition } from "./fakeEdition"
@@ -79,7 +84,7 @@ describe("persisted logins", () => {
     const token = createSessionToken("10.0.0.1", UA, ALICE)
     createSessionToken("10.0.0.1", UA)
 
-    expect(store().persist).toHaveBeenCalledExactlyOnceWith(token, ALICE, expect.any(Number))
+    expect(store().persist).toHaveBeenCalledExactlyOnceWith(token, ALICE, expect.any(Number), false)
   })
 
   it("restores a persisted login after a restart, with the principal the edition read back", () => {
@@ -103,6 +108,58 @@ describe("persisted logins", () => {
     expect(getSessionPrincipal("persisted-token")).toBeNull()
     expect(store().remove).toHaveBeenCalledWith("persisted-token")
     expect(store().rows.has("persisted-token")).toBe(false)
+  })
+
+  it("keeps a remembered login past the ordinary limits, and tells the store", () => {
+    vi.useFakeTimers()
+    const token = createSessionToken("10.0.0.1", UA, ALICE, true)
+    const ordinary = createSessionToken("10.0.0.1", UA, ALICE)
+    expect(store().persist).toHaveBeenCalledWith(token, ALICE, Date.now(), true)
+    expect(store().persist).toHaveBeenCalledWith(ordinary, ALICE, Date.now(), false)
+
+    vi.advanceTimersByTime(REMEMBERED_SESSION_IDLE_TTL_MS)
+    expect(validateSessionToken(token, UA)).toBe(true)
+    expect(validateSessionToken(ordinary, UA)).toBe(false)
+
+    vi.advanceTimersByTime(REMEMBERED_SESSION_IDLE_TTL_MS + 1)
+    expect(validateSessionToken(token, UA)).toBe(false)
+  })
+
+  it("keeps a remembered login through a browser update, not another browser", () => {
+    const chrome = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/151.0.0.0 Safari/537.36"
+    const updated = chrome.replace("151.0.0.0", "152.0.7204.1").replace("10_15_7", "11_0")
+    const firefox = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0"
+    const remembered = createSessionToken("10.0.0.1", chrome, ALICE, true)
+    const ordinary = createSessionToken("10.0.0.1", chrome, ALICE)
+
+    expect(validateSessionToken(remembered, updated)).toBe(true)
+    expect(validateSessionToken(ordinary, updated)).toBe(false)
+    expect(validateSessionToken(remembered, firefox)).toBe(false)
+  })
+
+  it.each([
+    ["Pixel 7", "Pixel 8"],
+    ["SM-S918B", "SM-S928B"],
+  ])("tells a remembered login's device from another model: %s, %s", (model, other) => {
+    const phone = `Mozilla/5.0 (Linux; Android 15; ${model}) Chrome/151.0.0.0 Mobile Safari/537.36`
+    const updated = phone.replace("Android 15", "Android 16").replace("151.0.0.0", "152.0.0.0")
+    const token = createSessionToken("10.0.0.1", phone, ALICE, true)
+
+    expect(validateSessionToken(token, updated)).toBe(true)
+    expect(validateSessionToken(token, phone.replace(model, other))).toBe(false)
+  })
+
+  it("ends a remembered login at 90 days however often it is used", () => {
+    vi.useFakeTimers()
+    const token = createSessionToken("10.0.0.1", UA, ALICE, true)
+    const day = 24 * 60 * 60 * 1000
+    for (let d = 1; d <= 89; d++) {
+      vi.setSystemTime(Date.now() + day)
+      expect(validateSessionToken(token, UA)).toBe(true)
+    }
+
+    vi.setSystemTime(Date.now() + day + 1)
+    expect(validateSessionToken(token, UA)).toBe(false)
   })
 
   it("records a login's activity, but not on every request", () => {

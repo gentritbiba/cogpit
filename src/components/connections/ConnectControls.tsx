@@ -6,7 +6,9 @@ import { FieldError } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/Spinner"
 import { cn } from "@/lib/utils"
+import { googleTrainingNotice } from "../../../shared/googleTrainingNotice"
 import { saveKey } from "./api"
+import { PROVIDER_LABEL } from "./manage/labels"
 import { KeyDialog } from "./KeyDialog"
 import { cancelSignIn, sendSignInCode, switchToCode, usePendingCode, type PendingSignIn } from "./signIn"
 import type { Connect } from "./useConnect"
@@ -62,11 +64,17 @@ function WaitingForSignIn({ pending, className }: { pending: PendingSignIn; clas
     <div className={cn("flex flex-col gap-2", className)}>
       <WaitingLine pending={pending} />
       {code !== null && <CodeEntry pending={pending} wrong={code === "wrong"} />}
+      {/* Only the sign-in service signs in with Cogpit's own Google app, whose users Google's Limited Use rules cover. */}
+      {pending.provider === "google" && <TrainingNotice />}
     </div>
   )
 }
 
-/** The code Google's page shows once a sign-in through the sign-in service reached it from another computer than this Cogpit's. */
+function TrainingNotice() {
+  return <p className="text-xs text-muted-foreground">{googleTrainingNotice()}</p>
+}
+
+/** The code the provider's page shows once a sign-in through the sign-in service reached it from another computer than this Cogpit's. */
 function CodeEntry({ pending, wrong }: { pending: PendingSignIn; wrong: boolean }) {
   const id = useId()
   const [code, setCode] = useState("")
@@ -91,7 +99,7 @@ function CodeEntry({ pending, wrong }: { pending: PendingSignIn; wrong: boolean 
         void send()
       }}
     >
-      <label htmlFor={id} className="text-sm text-foreground">Enter the code Google&apos;s page shows</label>
+      <label htmlFor={id} className="text-sm text-foreground">Enter the code {PROVIDER_LABEL[pending.provider ?? "google"]}&apos;s page shows</label>
       <div className="flex gap-2">
         <Input
           id={id}

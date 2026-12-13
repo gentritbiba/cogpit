@@ -9,9 +9,9 @@ import { saveSignInService } from "../api"
 import { announceConnectionsChanged } from "../changes"
 
 /**
- * Where Google sign-ins go without an app of your own: Cogpit's sign-in
- * service, or a deployment of it you run. Mount it keyed by the saved address,
- * so a save elsewhere shows here.
+ * Where Google and Slack sign-ins go without an app of your own: Cogpit's
+ * sign-in service, or a deployment of it you run. Mount it keyed by the saved
+ * address, so a save elsewhere shows here.
  */
 export function SignInServiceField({ setting }: { setting: SignInServiceSetting }) {
   const id = useId()
@@ -20,14 +20,13 @@ export function SignInServiceField({ setting }: { setting: SignInServiceSetting 
 
   async function save() {
     if (await run(() => saveSignInService(url.trim()))) {
-      toast.success("Google sign-ins go through the new address")
+      toast.success("Sign-ins go through the new address")
       announceConnectionsChanged()
     }
   }
 
   return (
     <form
-      className="sm:pl-12"
       onSubmit={(event) => {
         event.preventDefault()
         void save()
@@ -49,8 +48,8 @@ export function SignInServiceField({ setting }: { setting: SignInServiceSetting 
         </div>
         <FieldDescription>
           {setting.defaultUrl === null
-            ? "COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address, so Google needs an app of your own until it is fixed or you enter one here."
-            : `It holds the secret of Cogpit's Google app, so you need no app of your own. If you run your own copy of the service, enter its address. Empty goes back to ${setting.defaultUrl}.`}
+            ? "COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address, so Google and Slack need an app of your own until it is fixed or you enter one here."
+            : `It holds the secrets of Cogpit's own apps, so you need no app of your own. If you run your own copy of the service, enter its address. Empty goes back to ${setting.defaultUrl}.`}
         </FieldDescription>
         {error && <FieldError>{error}</FieldError>}
       </Field>

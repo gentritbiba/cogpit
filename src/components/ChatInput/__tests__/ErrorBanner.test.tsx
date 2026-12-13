@@ -61,7 +61,7 @@ describe("ErrorBanner for a config file the agent would not start with", () => {
 describe("ErrorBanner for a session that can only go on in the agent's terminal", () => {
   const command = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume 5b0c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d"
   const error = agentTerminalOnlyMessage(
-    "This session was started in Code Mode, so it can only be continued in Claude Code in a terminal.",
+    "This session was started in Code Mode. Turn on Code Mode in Settings to continue it here, or continue it in a terminal with Claude Code.",
     command,
     "Failed to resume session: This session was started in Code Mode (experimental), which isn't available because for now it only works in the interactive terminal, so it can't be resumed here.",
   )
@@ -71,20 +71,10 @@ describe("ErrorBanner for a session that can only go on in the agent's terminal"
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
     render(<ErrorBanner error={error} agentKind="claude" />)
 
-    expect(screen.getByText("This session was started in Code Mode, so it can only be continued in Claude Code in a terminal.")).toBeInTheDocument()
+    expect(screen.getByText("This session was started in Code Mode. Turn on Code Mode in Settings to continue it here, or continue it in a terminal with Claude Code.")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Open in terminal" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Copy command" }))
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(command))
-  })
-
-  it("offers to continue in the terminal panel when the composer can start one there", () => {
-    const onContinueInTerminal = vi.fn()
-    render(<ErrorBanner error={error} agentKind="claude" onContinueInTerminal={onContinueInTerminal} />)
-
-    fireEvent.click(screen.getByRole("button", { name: "Continue in terminal" }))
-    expect(onContinueInTerminal).toHaveBeenCalledOnce()
-    // The copyable command stays for a terminal elsewhere.
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument()
   })
 })

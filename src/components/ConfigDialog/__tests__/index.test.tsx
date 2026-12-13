@@ -137,7 +137,7 @@ describe("ConfigDialog Code Mode", () => {
     mockConfig()
     const { onSaved } = renderDialog()
 
-    const checkbox = await screen.findByRole("checkbox", { name: /Start Claude Code sessions in Code Mode/ })
+    const checkbox = await screen.findByRole("checkbox", { name: /Run Claude Code sessions in Code Mode/ })
     await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
     expect(checkbox).not.toBeChecked()
     await user.click(checkbox)
@@ -152,7 +152,7 @@ describe("ConfigDialog Code Mode", () => {
     mockConfig({ codeMode: true })
     renderDialog()
 
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: /Start Claude Code sessions in Code Mode/ })).toBeChecked())
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /Run Claude Code sessions in Code Mode/ })).toBeChecked())
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
   })
 })

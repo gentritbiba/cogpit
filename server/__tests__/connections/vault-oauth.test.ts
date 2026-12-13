@@ -672,6 +672,14 @@ describe("Google through a sign-in service", () => {
           const { status, body } = refresh()
           return sendJson(res, body, status)
         }
+        case "/auth.example.com/slack/config": return sendJson(res, { clientId: "slack-service-client" })
+        case "/auth.example.com/slack/start": return res.writeHead(204).end()
+        case "/auth.example.com/slack/claim": {
+          const { status, body } = claim()
+          return sendJson(res, body, status)
+        }
+        case "/mcp.slack.com/mcp":
+          return answerMcp(JSON.parse(received.body || "{}") as RpcMessage, res)
         case "/gmailmcp.googleapis.com/mcp/v1":
           return sendJson(res, { jsonrpc: "2.0", id: (JSON.parse(received.body) as RpcMessage).id, result: { resultType: "complete", tools: [], content: [] } })
         default:
@@ -786,10 +794,28 @@ describe("Google through a sign-in service", () => {
     for (const { state } of tickets) expect(await vault.claimSignIn(state, "", yes)).toEqual({ status: "pending" })
   })
 
-  it("is for Google alone, without an app of its own, and says when the service is out of reach", async () => {
+  it("signs in to Slack through it too, as the service's Slack app, and names the team", async () => {
+    const slack = testConnector({
+      name: "Slack",
+      provider: "slack",
+      services: [{ slug: "slack", label: "Slack", url: "https://mcp.slack.com/mcp" }],
+      auth: { type: "oauth", appId: null, scopes: ["search:read.public", "im:history"] },
+    })
+    const answered = { ok: true, authed_user: { id: "U1", scope: "search:read.public,im:history", access_token: "xoxp-1-person-token", token_type: "user" }, team: { id: "T1", name: "Honest Digital" } }
+    const { server, vault } = await serviceFixture(() => ({ status: 200, body: answered }))
+    const ticket = await vault.beginSignIn({ connector: slack, owner: OWNER, returnTo: viaService })
+    expect(ticket.url).toBe(`${SERVICE}/slack/begin?id=${ticket.state}`)
+    expect(JSON.parse(server.to("/auth.example.com/slack/start")[0]!.body)).toMatchObject({ id: ticket.state, scope: "search:read.public im:history", returnTo: "" })
+    expect(await vault.claimSignIn(ticket.state, "ABC234", yes)).toMatchObject({ status: "connected", connection: { state: "connected", account: "Honest Digital" } })
+    await vault.call(slack, "slack", OWNER, { name: "search", arguments: {} }, { signal })
+    expect(server.received.at(-1)).toMatchObject({ path: "/mcp.slack.com/mcp", headers: { authorization: "Bearer xoxp-1-person-token" } })
+    expect(server.to("/auth.example.com/google/claim")).toEqual([])
+  })
+
+  it("is for Google and Slack alone, without an app of its own, and says when the service is out of reach", async () => {
     const { vault } = await serviceFixture(() => signedIn)
-    const slack = testConnector({ provider: "slack", services: [{ slug: "slack", label: "Slack", url: "https://mcp.slack.com/mcp" }] })
-    for (const other of [slack, { ...connector, auth: { type: "oauth", appId: "g1", scopes: [] } } satisfies VaultConnector]) {
+    const custom = testConnector({ provider: null, services: [{ slug: "main", label: "Main", url: "https://mcp.example.com/mcp" }] })
+    for (const other of [custom, { ...connector, auth: { type: "oauth", appId: "g1", scopes: [] } } satisfies VaultConnector]) {
       expect(await failure(vault.beginSignIn({ connector: other, owner: OWNER, returnTo: viaService }))).toMatchObject({ code: "BAD_REQUEST" })
     }
     const offline = await openVault({ fetch: fetchThrough(await startServer((received, res) => (

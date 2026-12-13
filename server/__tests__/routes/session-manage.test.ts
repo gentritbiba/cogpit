@@ -119,6 +119,15 @@ import { installFakeEdition } from "../edition/fakeEdition"
 // ---------------------------------------------------------------------------
 // Helper to create mock req/res objects
 // ---------------------------------------------------------------------------
+/**
+ * Until a route has answered. Deleting waits for a stopped session's
+ * transcript to stay quiet for 300 ms, polled every 100 ms, which a busy
+ * runner's coarse timers stretch toward waitFor's one-second default.
+ */
+function answered(res: { end: unknown }): Promise<void> {
+  return vi.waitFor(() => expect(res.end).toHaveBeenCalled(), { timeout: 4_000 })
+}
+
 function createMockReqRes(method: string, url = "/", body?: string) {
   const dataHandlers: ((chunk: Buffer) => void)[] = []
   const endHandlers: (() => void)[] = []
@@ -228,7 +237,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockSDKControls.updateSDKSession).toHaveBeenCalledWith("session-1", updates)
       expect(res._getData()).toEqual({
@@ -247,7 +256,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockSDKControls.interruptSDKTurn).toHaveBeenCalledWith("claude-session")
       expect(res._getData()).toEqual({ success: true })
@@ -263,7 +272,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockCopilotRuntime.abort).toHaveBeenCalledWith("copilot-session")
       expect(mockSDKControls.interruptSDKTurn).not.toHaveBeenCalled()
@@ -284,7 +293,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBeGreaterThanOrEqual(400)
       expect(res._getStatus()).toBeLessThan(600)
@@ -305,7 +314,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockSDKControls.interruptSDKTurn).not.toHaveBeenCalled()
       expect(mockCodexAppServer.interruptTurn).not.toHaveBeenCalled()
@@ -322,7 +331,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockSDKControls.rewindClaudeFiles).toHaveBeenCalledWith(
         "session-1", "message-1", "/tmp/project", true,
@@ -334,7 +343,7 @@ describe("session lifecycle routes", () => {
       const handler = handlers.get("/api/claude/tasks")!
       const stop = createMockReqRes("DELETE", "/session-1/task-7")
       handler(stop.req as never, stop.res as never, stop.next)
-      await vi.waitFor(() => expect(stop.res.end).toHaveBeenCalled())
+      await answered(stop.res)
       expect(mockSDKControls.stopSDKTask).toHaveBeenCalledWith("session-1", "task-7")
 
       const background = createMockReqRes(
@@ -342,7 +351,7 @@ describe("session lifecycle routes", () => {
       )
       handler(background.req as never, background.res as never, background.next)
       background.sendBody()
-      await vi.waitFor(() => expect(background.res.end).toHaveBeenCalled())
+      await answered(background.res)
       expect(mockSDKControls.backgroundSDKTasks).toHaveBeenCalledWith("session-1", "tool-9")
     })
   })
@@ -386,7 +395,7 @@ describe("session lifecycle routes", () => {
       const { req, res, next } = createMockReqRes("POST", "/api/kill-all")
 
       handler(req as never, res as never, next)
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       // Every proc must have received SIGTERM
       expect(ps1.proc.kill).toHaveBeenCalledWith("SIGTERM")
@@ -409,7 +418,7 @@ describe("session lifecycle routes", () => {
       const { req, res, next } = createMockReqRes("POST", "/api/kill-all")
 
       handler(req as never, res as never, next)
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(ap1.kill).toHaveBeenCalledWith("SIGTERM")
       expect(ap2.kill).toHaveBeenCalledWith("SIGTERM")
@@ -434,7 +443,7 @@ describe("session lifecycle routes", () => {
       const { req, res, next } = createMockReqRes("POST", "/api/kill-all")
 
       handler(req as never, res as never, next)
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       // All 5 procs got SIGTERM
       expect(ps1.proc.kill).toHaveBeenCalledWith("SIGTERM")
@@ -477,7 +486,7 @@ describe("session lifecycle routes", () => {
       expect(res.end).not.toHaveBeenCalled()
 
       pendingInterrupts.forEach((resolve) => resolve())
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(legacy.kill).toHaveBeenCalledWith("SIGTERM")
       expect(res._getData()).toEqual({ success: true, killed: 3 })
@@ -489,7 +498,7 @@ describe("session lifecycle routes", () => {
       const { req, res, next } = createMockReqRes("POST", "/api/kill-all")
 
       handler(req as never, res as never, next)
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockCopilotRuntime.destroySession.mock.calls).toEqual([
         ["copilot-1"],
@@ -508,7 +517,7 @@ describe("session lifecycle routes", () => {
       const { req, res, next } = createMockReqRes("POST", "/api/kill-all")
 
       handler(req as never, res as never, next)
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       // Dead proc should NOT receive kill
       expect(deadPs.proc.kill).not.toHaveBeenCalled()
@@ -573,7 +582,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBe(400)
       const body = res._getData()
@@ -588,7 +597,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       const body = res._getData()
       expect(body.success).toBe(false)
@@ -605,7 +614,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(ps.proc.kill).toHaveBeenCalledWith("SIGTERM")
       expect(mockPersistentSessions.has("sess-1")).toBe(false)
@@ -618,7 +627,7 @@ describe("session lifecycle routes", () => {
         const { req, res, next, sendBody } = createMockReqRes("POST", "/", JSON.stringify(body))
         handler(req as never, res as never, next)
         sendBody()
-        await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+        await answered(res)
       }
       expect(mockCancelWaitingMessages).toHaveBeenCalledOnce()
       expect(mockCancelWaitingMessages).toHaveBeenCalledWith("sess-queue")
@@ -635,7 +644,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(ap.kill).toHaveBeenCalledWith("SIGTERM")
       expect(res._getData().success).toBe(true)
@@ -650,7 +659,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockCodexAppServer.interruptTurn).toHaveBeenCalledWith(
         "thread-native",
@@ -669,7 +678,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockCopilotRuntime.abort).toHaveBeenCalledWith("copilot-session")
       expect(mockCopilotRuntime.destroySession).toHaveBeenCalledWith("copilot-session")
@@ -690,7 +699,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBeGreaterThanOrEqual(400)
       expect(res._getStatus()).toBeLessThan(600)
@@ -708,7 +717,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockSDKControls.stopSDKSession).not.toHaveBeenCalled()
       expect(res._getData()).toEqual({
@@ -729,7 +738,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockCodexAppServer.interruptTurn).toHaveBeenCalled()
       expect(ps.proc.kill).toHaveBeenCalledWith("SIGTERM")
@@ -762,7 +771,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(mockCopilotRuntime.abort).toHaveBeenCalledWith(copilotSessionId)
       expect(mockCopilotRuntime.destroySession).toHaveBeenCalledWith(copilotSessionId)
@@ -787,7 +796,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getData()).toEqual({ success: true })
       expect(proc.kill).toHaveBeenCalledWith("SIGTERM")
@@ -808,7 +817,7 @@ describe("session lifecycle routes", () => {
         const { req, res, next, sendBody } = createMockReqRes("POST", "/", JSON.stringify({ dirName, fileName }))
         handler(req as never, res as never, next)
         sendBody()
-        await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+        await answered(res)
         return res
       }
 
@@ -867,7 +876,7 @@ describe("session lifecycle routes", () => {
         const { req, res, next, sendBody } = createMockReqRes("POST", "/", JSON.stringify({ dirName, fileName }))
         handler(req as never, res as never, next)
         sendBody()
-        await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+        await answered(res)
 
         expect(res._getData()).toEqual({ success: true })
         expect(discard).not.toHaveBeenCalled()
@@ -922,7 +931,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBe(404)
       expect(res._getData()).toEqual({ error: "Transcript not found", code: "NOT_FOUND" })
@@ -941,7 +950,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBe(403)
       expect(vi.mocked(unlink)).not.toHaveBeenCalled()
@@ -958,7 +967,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBe(400)
       const body = res._getData()
@@ -973,7 +982,7 @@ describe("session lifecycle routes", () => {
 
       handler(req as never, res as never, next)
       sendBody()
-      await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+      await answered(res)
 
       expect(res._getStatus()).toBe(403)
       const body = res._getData()

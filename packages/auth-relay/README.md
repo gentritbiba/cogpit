@@ -1,10 +1,15 @@
 # auth-relay
 
 The Cloudflare Worker behind `auth.cogpit.dev`, Cogpit's sign-in service. It
-signs people in to Google with Cogpit's own Google app, whose client secret
-only the Worker holds, so Google works in every Cogpit without an app of its
-own. A Cogpit points at another deployment of it under Connections → Manage →
-Sign-in apps → Google, or with `COGPIT_SIGNIN_SERVICE_URL`.
+signs people in to Google and Slack with Cogpit's own app at each, whose
+client secrets only the Worker holds, so both work in every Cogpit without an
+app of its own. A Cogpit points at another deployment of it under Connections →
+Manage → Sign-in apps, or with `COGPIT_SIGNIN_SERVICE_URL`.
+
+Google's and Slack's sign-ins go the same way, each under its own path
+(`/google/…`, `/slack/…`). Each sign-in's Durable Object is named after its
+provider and id, so one provider's routes never reach another's sign-in.
+Below, "Google" stands for either; [Slack](#slack) lists where Slack differs.
 
 ## How a sign-in goes
 
@@ -78,6 +83,24 @@ storage. A `429` carries `Retry-After: 60`, and Cogpit waits at least that
 long before asking again. Until `GOOGLE_CLIENT_SECRET` is set the Worker
 answers `503`.
 
+## Slack
+
+- Its page is `https://slack.com/oauth/v2_user/authorize`, for user scopes, and
+  asks for nothing beyond the common fields (no offline access or consent
+  prompt). Slack names no issuer, so a callback that names one is refused.
+- The scopes are those of Cogpit's Slack preset, in `shared/slackScopes.ts`.
+  Slack writes a granted list with commas; either separator is read.
+- The code is swapped at `https://slack.com/api/oauth.v2.user.access`. Slack
+  answers 200 either way and says which with `ok`; a grant beyond what was
+  asked for is dropped as `400 invalid_scope`. What goes back is `ok`,
+  `error`, the token fields, `authed_user` (its `id` and token fields) and
+  `team` (`id`, `name`), nothing else.
+- Cogpit's Slack app has token rotation off, so its tokens do not expire:
+  there is no `/slack/token`.
+- Slack lets only Marketplace and internal apps use its MCP server. Until
+  Cogpit's app is listed, sign-ins work, but Slack's MCP server refuses them
+  outside the app's own workspace.
+
 ## A public client
 
 Cogpit is open source and has no accounts, so the service cannot know which
@@ -113,14 +136,18 @@ What is not:
 
 The Google client is "Cogpit sign-in service" in the Google Cloud project
 `cogpit-signin`, with `https://auth.cogpit.dev/google/callback` among its
-redirect URIs.
+redirect URIs. The Slack app is "Cogpit" in the Cogpit Slack workspace, with
+`https://auth.cogpit.dev/slack/callback` as its redirect URL, the user scopes
+of `shared/slackScopes.ts`, token rotation off and the MCP server on.
 
 ```bash
 cd packages/auth-relay
-# Put the client ID in wrangler.jsonc (vars.GOOGLE_CLIENT_ID); it is public.
-bun run deploy                                    # creates the Durable Object and binds auth.cogpit.dev; answers 503 until the next step
+# Put the client IDs in wrangler.jsonc (vars.GOOGLE_CLIENT_ID, vars.SLACK_CLIENT_ID); they are public.
+bun run deploy                                    # creates the Durable Object and binds auth.cogpit.dev; each provider answers 503 until its secret is set
 bunx wrangler@4 secret put GOOGLE_CLIENT_SECRET   # paste the client secret
+bunx wrangler@4 secret put SLACK_CLIENT_SECRET    # paste the Slack app's client secret
 curl https://auth.cogpit.dev/google/config        # {"clientId":"…"}
+curl https://auth.cogpit.dev/slack/config         # {"clientId":"…"}
 ```
 
 Keep request logging of the cogpit.dev zone (Logpush, Workers Logs) off for
@@ -128,9 +155,9 @@ this host: the callback's address carries the one-time code.
 
 `wrangler.jsonc` binds the custom domain `auth.cogpit.dev` in the cogpit.dev
 zone, creates the SQLite-backed Durable Object class `SignIn` (migration
-`v1`) and the `LIMITS` rate limit. A self-hosted copy needs its own Google app
-with `https://<its host>/google/callback` as a redirect URI, and its own
-`routes`.
+`v1`) and the `LIMITS` rate limit. A self-hosted copy needs its own Google and
+Slack apps with `https://<its host>/google/callback` and
+`https://<its host>/slack/callback` as redirect URIs, and its own `routes`.
 
 Tests run with the root Vitest suite (`bun run test`), and
 `bun run typecheck:auth-relay` checks the Worker. Cogpit's own side of the

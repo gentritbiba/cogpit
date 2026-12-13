@@ -27,6 +27,10 @@ const HOSTS: Record<Provider, { label: string; domain: string }> = {
   slack: { label: "Slack", domain: "slack.com" },
 }
 
+export function providerLabel(provider: Provider): string {
+  return HOSTS[provider].label
+}
+
 /**
  * A service's address. One that signs in with Google or Slack must be theirs:
  * the sign-in page names only Google or Slack, so a login given there may not

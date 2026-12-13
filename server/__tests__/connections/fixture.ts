@@ -116,6 +116,7 @@ export function useConnections({ dir, directory, publicUrl }: ConnectionsSetup):
     },
     saveKey: async (connector, owner, key, mayCommit) => {
       if (key === "wrong") throw new VaultError("UPSTREAM", "The key was not accepted.")
+      if (key === "revoked") throw new VaultError("BAD_SIGN_IN", `${connector.name} did not accept this key.`, { detail: `${connector.name} said: "This key was revoked." (UNAUTHENTICATED)` })
       await fake.arriving()
       if (!mayCommit()) throw new VaultError("BAD_SIGN_IN", "Nothing was connected.")
       return put(connector.id, owner, null)

@@ -495,6 +495,64 @@ describe("keys and services without a sign-in", () => {
       .toMatchObject({ code: "EXPIRED", message: "Acme no longer accepts this key. Enter it again." })
   })
 
+  it("keeps what a service said about refusing a key apart from its sentence, short and without the key", async () => {
+    const key = "KEY_THAT_IS_WRONG_000"
+    const server = await startServer((_received, res) => {
+      // The key right where the sentence is cut, and again as one of its codes.
+      const message = `${"x".repeat(225)} ${key} was revoked`
+      const reasons = [key, "KEY_REVOKED", "not a code", "SECOND", "THIRD", "FOURTH"].map((reason) => ({ reason }))
+      sendJson(res, { error: { message, status: "UNAUTHENTICATED", details: reasons } }, 401)
+    })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }], auth: { type: "key", header: "X-Api-Key", prefix: "Key " } })
+    const refused = await failure((await openTestVault()).saveKey(connector, TEAM, key, yes))
+    expect(refused).toMatchObject({ code: "BAD_SIGN_IN", message: "Acme did not accept this key." })
+    expect(refused.detail).toMatch(/^Acme said: "x{225} \[hidden\] was …" \(UNAUTHENTICATED, KEY_REVOKED, SECOND\)$/)
+    expect(refused.detail).not.toContain("KEY_THAT")
+  })
+
+  it("keeps a refusal that comes just before the list's time is up, while it says why", async () => {
+    const server = await startServer((_received, res) => {
+      setTimeout(() => {
+        res.writeHead(401, { "content-type": "application/json" })
+        res.write("{\"error\": {\"message\": \"still wri")
+      }, 150)
+    })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }], auth: { type: "key", header: "X-Api-Key", prefix: "Key " } })
+    const vault = await openTestVault({ upstreamLimits: { listMs: 250 } })
+    expect(await failure(vault.saveKey(connector, TEAM, "key-that-is-wrong-000", yes))).toMatchObject({ code: "BAD_SIGN_IN", message: "Acme did not accept this key." })
+  })
+
+  it("keeps no login refused while its account is named, even when the naming runs out of time", async () => {
+    const server = await startServer((received, res) => {
+      const message = JSON.parse(received.body) as RpcMessage
+      if (message.method !== "tools/call") return answerMcp(message, res)
+      setTimeout(() => {
+        res.writeHead(401, { "content-type": "application/json" })
+        res.write("{\"error\": {\"message\": \"still wri")
+      }, 150)
+    })
+    const connector = testConnector({
+      services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }],
+      auth: { type: "key", header: "X-Api-Key", prefix: "Key " },
+      identify: { service: "main", tool: "echo", args: {} },
+    })
+    const vault = await openTestVault({ upstreamLimits: { callMs: 250 } })
+    expect(await failure(vault.saveKey(connector, TEAM, "key-that-is-wrong-000", yes))).toMatchObject({ code: "BAD_SIGN_IN", message: "Acme did not accept this key." })
+    expect(await vault.connections()).toEqual([])
+  })
+
+  it("takes a refusal whose explanation never finishes as a refusal, without waiting for it", async () => {
+    const server = await startServer((_received, res) => {
+      res.writeHead(401, { "content-type": "application/json" })
+      res.write("{\"error\": {\"message\": \"still wri")
+    })
+    const connector = testConnector({ services: [{ slug: "main", label: "Main", url: `${server.url}/mcp` }], auth: { type: "key", header: "X-Api-Key", prefix: "Key " } })
+    const started = Date.now()
+    const refused = await failure((await openTestVault()).saveKey(connector, TEAM, "key-that-is-wrong-000", yes))
+    expect(refused).toMatchObject({ code: "BAD_SIGN_IN", message: "Acme did not accept this key.", detail: null })
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
   it("keeps no key that does not work or cannot be tried, and never repeats it", async () => {
     const { connector, server, vault } = await keyService()
     const refused = await failure(vault.saveKey(connector, TEAM, "key-that-is-wrong-000", yes))
@@ -634,6 +692,24 @@ describe("tools", () => {
     clock.now += 10 * 60_000
     expect(await vault.tools(connector, "main", null)).toBeNull()
     expect(provider.received.length).toBeGreaterThan(asked)
+  })
+
+  it("keeps a sign-in its service will not serve yet, says why in the service's words, and clears that once it does", async () => {
+    let enabled = false
+    const { clock, provider, vault } = await connected({
+      mcp: (message: RpcMessage, _received, res: ServerResponse) => {
+        if (enabled || message.method !== "initialize") return answerMcp(message, res)
+        sendJson(res, { jsonrpc: "2.0", id: message.id, error: { code: -32600, message: "App is not enabled for MCP access. Enable it at https://acme.example/apps" } }, 400)
+      },
+    })
+    const problem = 'Acme did not accept the connection. Acme said: "App is not enabled for MCP access. Enable it at https://acme.example/apps"'
+    expect(await vault.connections()).toMatchObject([{ state: "connected", problem }])
+    expect(await failure(vault.tools(provider.connector, "main", OWNER))).toMatchObject({ code: "UPSTREAM", detail: expect.stringContaining("not enabled") })
+
+    enabled = true
+    clock.now += 10 * 60_000
+    expect(await vault.tools(provider.connector, "main", OWNER)).toHaveLength(1)
+    expect(await vault.connections()).toMatchObject([{ state: "connected", problem: null }])
   })
 
   it("ends a login the listing shows is over, and answers what it remembers", async () => {

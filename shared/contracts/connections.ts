@@ -105,6 +105,8 @@ export interface SignInStart {
    * sign-in that comes back to Cogpit's callback.
    */
   handoff: "return" | "code" | null
+  /** Whose page the sign-in service sends the browser to. Older servers name none: theirs is always Google's. */
+  provider?: ProviderId | null
 }
 
 /** POST /api/connections/:id/key. Answers `ConnectionStatus`. */
@@ -255,10 +257,17 @@ export interface ConnectorPreset {
  * Worker. It holds the app's secret, so this server needs none.
  */
 export interface SignInServiceSetting {
-  /** Null while COGPIT_SIGNIN_SERVICE_URL names no service and no admin chose one: Google then needs an app of your own. */
+  /** Null while COGPIT_SIGNIN_SERVICE_URL names no service and no admin chose one: Google and Slack then need an app of your own. */
   url: string | null
   /** Where an empty setting goes back to; null while COGPIT_SIGNIN_SERVICE_URL names no service. */
   defaultUrl: string | null
+  /** Whom it signs in with. Older servers name none: theirs is Google alone. */
+  providers?: ProviderId[]
+}
+
+/** Whether a server's sign-in service signs in with `provider`, when it has an address. */
+export function serviceSignsInWith(setting: SignInServiceSetting | undefined, provider: ProviderId): boolean {
+  return setting !== undefined && (setting.providers ?? ["google"]).includes(provider)
 }
 
 /** PUT /api/connections/sign-in-service — admin. An empty `url` goes back to the default. Answers `SignInServiceSetting`. */

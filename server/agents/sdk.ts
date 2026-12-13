@@ -7,6 +7,7 @@
  * naming the CLI itself.
  */
 import { query, type Options, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { codeModeSettings } from "./codeModeSettings"
 import { claudeLaunchOptions } from "./claudeExecutable"
 
 // The SDK warns on every query that bypass mode and allow rules shadow
@@ -29,10 +30,12 @@ export async function withControlQuery<T>(
   use: (q: Query) => Promise<T>,
 ): Promise<T> {
   const abort = new AbortController()
+  const codeMode = codeModeSettings()
   const q = query({
     // eslint-disable-next-line require-yield
     prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await new Promise(() => {}) })(),
-    options: { ...options, abortController: abort, ...claudeLaunchOptions() },
+    // Resuming a session started in Code Mode needs the same settings it runs with.
+    options: { ...options, abortController: abort, ...claudeLaunchOptions(), ...(codeMode.env ? { settings: codeMode } : {}) },
   })
   try {
     return await use(q)

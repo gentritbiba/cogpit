@@ -136,19 +136,18 @@ export function agentTerminalCommandIn(message: string): string | null {
   return line?.startsWith(TERMINAL_PREFIX) ? line.slice(TERMINAL_PREFIX.length) : null
 }
 
-function codeModeOnlyTitle(kind: AgentKind): string {
-  return `This session was started in Code Mode, so it can only be continued in ${descriptorFor(kind).displayName} in a terminal.`
-}
-
-/** A refusal to continue a session the agent started in Code Mode, which runs only in its own terminal. */
-export function agentCodeModeOnlyMessage(kind: AgentKind, command: string, detail: string): string {
-  return agentTerminalOnlyMessage(codeModeOnlyTitle(kind), command, detail)
-}
-
-/** Whether a message is the refusal from `agentCodeModeOnlyMessage`. */
-export function isAgentCodeModeOnly(message: string): boolean {
-  const title = message.split("\n")[0]
-  return AGENT_KINDS.some((kind) => title === codeModeOnlyTitle(kind))
+/**
+ * A refusal to continue a session the agent started in Code Mode. When the
+ * launch only lacked the request the setting adds, the title says to turn it
+ * on; any other cause (policy, model, an override) is in the agent's own words
+ * on the detail line. Without a command it offers no terminal.
+ */
+export function agentCodeModeOnlyMessage(kind: AgentKind, command: string | null, detail: string, settingTurnsItOn: boolean): string {
+  const { displayName } = descriptorFor(kind)
+  const title = settingTurnsItOn
+    ? `This session was started in Code Mode. Turn on Code Mode in Settings to continue it here${command ? `, or continue it in a terminal with ${displayName}` : ""}.`
+    : `This session was started in Code Mode, which can't run here now.${command ? ` Continue it in a terminal with ${displayName}.` : ""}`
+  return command ? agentTerminalOnlyMessage(title, command, detail) : [title, detail].join("\n")
 }
 
 /** One line for a status label, in the same plain words the card uses. */

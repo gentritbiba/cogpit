@@ -1,9 +1,10 @@
 import { listenerSet } from "../lib/listenerSet"
-import type { Connector, ConnectionStatus, SignInApp } from "../../shared/contracts/connections"
+import type { Connector, ConnectorPreset, ConnectionStatus, SignInApp } from "../../shared/contracts/connections"
 import { connectionsDirectory } from "./directory"
 import { openVault } from "./vault"
+import { providerLabel } from "./vault/providers"
 import type { CredentialOwner, StoredConnection, UpstreamTool, Vault, VaultConnector } from "./vault/types"
-import { identifyFor, presetById } from "./presets"
+import { identifyFor, presetById, presetScopes } from "./presets"
 import { SERVICE_ADDRESS_PROBLEM, signInServiceSetting } from "./signInService"
 import { connectorById, listConnectors, mayUse, wasOnDisk } from "./store"
 
@@ -144,11 +145,18 @@ export function vaultConnector(connector: Connector): VaultConnector {
     id: connector.id,
     name: connector.name,
     services: connector.services.map(({ slug, label, url }) => ({ slug, label, url })),
-    auth: connector.auth,
+    auth: currentAuth(connector, preset),
     provider: provider ?? apps.find((app) => connector.auth.type === "oauth" && app.id === connector.auth.appId)?.provider ?? null,
     sameTools: hasSameTools(connector),
     identify: identifyFor(connector.presetId),
   }
+}
+
+/** A preset's connection asks for what its preset asks today, not what it asked when it was added. */
+function currentAuth(connector: Connector, preset: ConnectorPreset | null): Connector["auth"] {
+  if (!preset || connector.auth.type !== "oauth") return connector.auth
+  const chosen = preset.services.filter(({ slug }) => connector.services.some((service) => service.slug === slug))
+  return chosen.length === 0 ? connector.auth : { ...connector.auth, scopes: presetScopes(preset, chosen) }
 }
 
 /** A custom personal connection may list what only its person has; a preset lists the same for everyone, and a shared one has one account. */
@@ -156,10 +164,16 @@ function hasSameTools(connector: Connector): boolean {
   return connector.presetId !== null || connector.kind === "shared"
 }
 
-/** Google's, without an app of its own. */
-function signsInThroughService(connector: Connector): boolean {
+/** Whose sign-in page a connector's sign-in shows: Google's, Slack's, or the service's own. */
+export function signInPageName(connector: Connector): string {
+  const { provider } = vaultConnector(connector)
+  return provider === null ? connector.name : providerLabel(provider)
+}
+
+/** Google's or Slack's, without an app of its own: Cogpit's own app there, through the sign-in service. */
+export function signsInThroughService(connector: Connector): boolean {
   const { auth } = connector
-  return auth.type === "oauth" && auth.appId === null && vaultConnector(connector).provider === "google"
+  return auth.type === "oauth" && auth.appId === null && vaultConnector(connector).provider !== null
 }
 
 /** The sign-in service a connector signs in through; null for one that does not, or while the service's address is wrong. */
@@ -193,6 +207,9 @@ export async function toolsOf(connector: Connector, service: string, owner: Cred
     if (listed !== null) toolLists.set(key, listed)
   } catch (error) {
     if (!toolLists.has(key)) throw error
+  } finally {
+    // A list asked with a login may have found its service refusing it, or serving it again.
+    if (owner) await refresh()
   }
   return toolLists.get(key) ?? null
 }

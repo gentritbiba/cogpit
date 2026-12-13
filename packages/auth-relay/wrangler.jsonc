@@ -7,7 +7,10 @@
   "vars": {
     // The client ID of "Cogpit sign-in service" in the Google Cloud project cogpit-signin. It is public.
     // Its secret is set with: bunx wrangler@4 secret put GOOGLE_CLIENT_SECRET
-    "GOOGLE_CLIENT_ID": "352117091766-cfbarpa8jle5ouphf0ctfn1ri9tfm3t3.apps.googleusercontent.com"
+    "GOOGLE_CLIENT_ID": "352117091766-cfbarpa8jle5ouphf0ctfn1ri9tfm3t3.apps.googleusercontent.com",
+    // The client ID of the "Cogpit" Slack app in the Cogpit Slack workspace. It is public.
+    // Its secret is set with: bunx wrangler@4 secret put SLACK_CLIENT_SECRET
+    "SLACK_CLIENT_ID": "12890448163120.12860135620758"
   },
   "durable_objects": {
     "bindings": [{ "name": "SIGN_INS", "class_name": "SignIn" }]

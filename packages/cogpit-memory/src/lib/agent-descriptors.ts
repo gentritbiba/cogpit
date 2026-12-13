@@ -233,19 +233,14 @@ export interface AgentSignIn {
 }
 
 /**
- * A mode the CLI turns on only in its own interactive terminal, refusing it to
- * every programmatic launch Cogpit makes. Cogpit can still start a session in
- * it, by running the CLI in the terminal panel instead of driving it.
+ * An experimental mode the CLI turns on for a session Cogpit drives only when
+ * its environment arrives in the launch's own settings (for Claude Code, the
+ * `env` block of the Agent SDK's `settings` option); the same variable in the
+ * process environment is not enough.
  */
-export interface AgentTerminalMode {
-  /** Environment that asks the CLI for the mode. */
+export interface AgentCodeMode {
+  /** Environment, in the launch's settings, that asks the CLI for the mode. */
   readonly env: Readonly<Record<string, string>>
-  /** argv that starts a new session under an id Cogpit chose. */
-  newSession(sessionId: string): string[]
-  /** argv every launch carries: the settings Cogpit gives its own sessions. */
-  readonly settingsArgs: readonly string[]
-  /** argv that submits a first prompt, kept apart from the flags before it. */
-  prompt(text: string): string[]
   /** What the mode needs that a person may not have, said where it is turned on. */
   readonly requirement: string
 }
@@ -313,8 +308,8 @@ export interface AgentCli {
   /** Null for an agent Cogpit is told how to launch rather than one a person installs. */
   readonly install: AgentInstallGuide | null
   readonly signIn: AgentSignIn | null
-  /** Code Mode, which runs only in the CLI's own terminal; null for a CLI without one. */
-  readonly codeMode: AgentTerminalMode | null
+  /** Code Mode, which the setting turns on for this CLI's sessions; null for a CLI without one. */
+  readonly codeMode: AgentCodeMode | null
 }
 
 // ── Config-file layout ──────────────────────────────────────────────────────
@@ -452,6 +447,11 @@ export interface AgentDescriptor {
   readonly kind: AgentKind
   /** Human-facing product name. */
   readonly displayName: string
+  /**
+   * Where a person turns off model training on their chats in the account this
+   * agent signs in with, said as a step for them to take; null when none is known.
+   */
+  readonly modelTraining: string | null
   /** Executable name, as invoked on PATH. */
   readonly binName: string
   readonly dirName: AgentDirNameCodec
@@ -617,6 +617,7 @@ function claudeTranscriptRoot(relativePath: string): TranscriptRoot | null {
 const claude: AgentDescriptor = {
   kind: "claude",
   displayName: "Claude Code",
+  modelTraining: "in Claude, Settings → Privacy → Help improve Claude off",
   binName: "claude",
   dirName: {
     lossy: true,
@@ -732,11 +733,7 @@ const claude: AgentDescriptor = {
     },
     codeMode: {
       env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
-      newSession: (sessionId) => ["--session-id", sessionId],
-      // The same layer server/sdk-session.ts gives the sessions it starts.
-      settingsArgs: ["--settings", JSON.stringify({ autoCompactEnabled: true })],
-      prompt: (text) => ["--", text],
-      requirement: "It needs Opus 5.5, Sonnet 5.5 or a later model.",
+      requirement: "It needs Claude Code 2.1.337 or later and Opus 5.5, Sonnet 5.5 or a later model.",
     },
   },
   config: {
@@ -831,6 +828,7 @@ const CODEX_SERVICE_TIER: AgentServiceTier = {
 const codex: AgentDescriptor = {
   kind: "codex",
   displayName: "Codex",
+  modelTraining: "in ChatGPT, Settings → Data controls → Improve the model for everyone off",
   binName: "codex",
   dirName: base64DirNameCodec(CODEX_DIR_PREFIX),
   projectWorktreeDir: null,
@@ -998,6 +996,7 @@ function copilotSessionId(fileName: string): string | null {
 const copilot: AgentDescriptor = {
   kind: "copilot",
   displayName: "GitHub Copilot CLI",
+  modelTraining: null,
   binName: "copilot",
   dirName: base64DirNameCodec(COPILOT_DIR_PREFIX),
   projectWorktreeDir: null,

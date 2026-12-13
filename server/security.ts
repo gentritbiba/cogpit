@@ -4,8 +4,9 @@ import { timingSafeEqual, randomBytes } from "node:crypto"
 import { getConfig } from "./config"
 import { closeInStages, prefixMatches, requestTargetPath, sendJson, MAX_REQUEST_BODY_BYTES, type NextFn } from "./http"
 import {
-  SESSION_ABSOLUTE_TTL_MS,
-  SESSION_IDLE_TTL_MS,
+  isSessionExpired,
+  sessionAbsoluteTtlMs,
+  type SessionLifetime,
   type SessionPrincipal,
 } from "./sessionConstants"
 import { editionModule, editionOwnsSignIn, type PersistentSessionStore, type SocketTransport } from "./edition"
@@ -34,7 +35,7 @@ const SESSION_ACTIVITY_PERSIST_INTERVAL_MS = 60 * 1000
 // Defined in ./sessionConstants so an edition's session modules can share them
 // without importing this file back (security.ts imports them — the reverse
 // edge would be an import cycle). This module stays their public home.
-export { SESSION_ABSOLUTE_TTL_MS, SESSION_IDLE_TTL_MS }
+export { SESSION_ABSOLUTE_TTL_MS, SESSION_IDLE_TTL_MS } from "./sessionConstants"
 export type { SessionPrincipal }
 
 export function isLocalRequest(req: IncomingMessage): boolean {
@@ -161,16 +162,16 @@ export function getRequestSessionToken(req: IncomingMessage): string | null {
   return bearerToken(req) ?? cookieValue(req, BROWSER_SESSION_COOKIE)
 }
 
-function writeSessionCookie(res: ServerResponse, name: string, token: string | null): void {
-  const maxAge = token === null ? 0 : Math.floor(SESSION_ABSOLUTE_TTL_MS / 1000)
+function writeSessionCookie(res: ServerResponse, name: string, token: string | null, remembered = false): void {
+  const maxAge = token === null ? 0 : Math.floor(sessionAbsoluteTtlMs(remembered) / 1000)
   res.setHeader(
     "Set-Cookie",
     `${name}=${token ?? ""}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`,
   )
 }
 
-export function setBrowserSessionCookie(res: ServerResponse, token: string): void {
-  writeSessionCookie(res, BROWSER_SESSION_COOKIE, token)
+export function setBrowserSessionCookie(res: ServerResponse, token: string, remembered = false): void {
+  writeSessionCookie(res, BROWSER_SESSION_COOKIE, token, remembered)
 }
 
 export function clearBrowserSessionCookie(res: ServerResponse): void {
@@ -283,11 +284,9 @@ export function safeCompare(a: string, b: string): boolean {
 
 // ── Session token system ────────────────────────────────────────────
 
-interface SessionInfo {
-  createdAt: number
+interface SessionInfo extends SessionLifetime {
   ip: string
   userAgent: string
-  lastActivity: number
   persistedActivityAt: number
   principal?: SessionPrincipal
 }
@@ -449,7 +448,12 @@ function discardSessionBestEffort(token: string): void {
   void discardSession(token).catch(logPersistenceFailure)
 }
 
-export function createSessionToken(ip: string, userAgent?: string, principal?: SessionPrincipal): string {
+export function createSessionToken(
+  ip: string,
+  userAgent?: string,
+  principal?: SessionPrincipal,
+  remembered = false,
+): string {
   const token = randomBytes(32).toString("hex")
   const now = Date.now()
   activeSessions.set(token, {
@@ -459,10 +463,11 @@ export function createSessionToken(ip: string, userAgent?: string, principal?: S
     lastActivity: now,
     persistedActivityAt: now,
     principal,
+    remembered,
   })
   const persistent = persistentSessions()
   if (principal && persistent) {
-    void persistent.persist(token, principal, now).catch(logPersistenceFailure)
+    void persistent.persist(token, principal, now, remembered).catch(logPersistenceFailure)
   }
   return token
 }
@@ -471,15 +476,21 @@ export function createSessionToken(ip: string, userAgent?: string, principal?: S
 function getLiveSession(token: string): SessionInfo | null {
   const session = activeSessions.get(token)
   if (!session) return null
-  const now = Date.now()
-  if (
-    now - session.createdAt > SESSION_ABSOLUTE_TTL_MS
-    || now - session.lastActivity > SESSION_IDLE_TTL_MS
-  ) {
+  if (isSessionExpired(session, Date.now())) {
     discardSessionBestEffort(token)
     return null
   }
   return session
+}
+
+/** The versions a user agent reports: products (`Chrome/151.0`), Gecko's `rv:`, and the operating system's. */
+const VERSION_FIELDS = /(?<=\/|\brv:|\bOS (?:X )?|\bWindows NT |\bAndroid )\d[\w.]*/g
+
+/** A remembered sign-in outlives browser and system updates, which change only the reported versions. */
+function isPinnedUserAgent(session: SessionInfo, userAgent: string): boolean {
+  if (session.userAgent === userAgent) return true
+  const withoutVersions = (value: string) => value.replace(VERSION_FIELDS, "")
+  return session.remembered === true && withoutVersions(session.userAgent) === withoutVersions(userAgent)
 }
 
 /**
@@ -496,12 +507,7 @@ function restorePersistedSession(
 ): SessionInfo | null {
   const restored = store.restore(token)
   if (!restored) return null
-  const now = Date.now()
-  if (
-    now - restored.createdAt > SESSION_ABSOLUTE_TTL_MS
-    || now - restored.lastActivity > SESSION_IDLE_TTL_MS
-    || !restored.principal
-  ) {
+  if (isSessionExpired(restored, Date.now()) || !restored.principal) {
     discardSessionBestEffort(token)
     return null
   }
@@ -512,6 +518,7 @@ function restorePersistedSession(
     lastActivity: restored.lastActivity,
     persistedActivityAt: restored.lastActivity,
     principal: restored.principal,
+    remembered: restored.remembered,
   }
   activeSessions.set(token, session)
   return session
@@ -522,7 +529,7 @@ export function validateSessionToken(token: string, userAgent?: string): boolean
   const session = getLiveSession(token)
     ?? (persistent ? restorePersistedSession(persistent, token, userAgent) : null)
   if (!session) return false
-  if (userAgent !== undefined && session.userAgent !== userAgent) {
+  if (userAgent !== undefined && !isPinnedUserAgent(session, userAgent)) {
     discardSessionBestEffort(token)
     return false
   }
@@ -577,10 +584,7 @@ export function getConnectedDevices(): Array<{ ip: string; userAgent: string; de
   const now = Date.now()
   const devices: Array<{ ip: string; userAgent: string; deviceName: string; connectedAt: number; lastActivity: number }> = []
   for (const [token, session] of activeSessions) {
-    if (
-      now - session.createdAt > SESSION_ABSOLUTE_TTL_MS
-      || now - session.lastActivity > SESSION_IDLE_TTL_MS
-    ) {
+    if (isSessionExpired(session, now)) {
       discardSessionBestEffort(token)
       continue
     }
@@ -614,10 +618,7 @@ function parseDeviceName(ua: string): string {
 setInterval(() => {
   const now = Date.now()
   for (const [token, session] of activeSessions) {
-    if (
-      now - session.createdAt > SESSION_ABSOLUTE_TTL_MS
-      || now - session.lastActivity > SESSION_IDLE_TTL_MS
-    ) discardSessionBestEffort(token)
+    if (isSessionExpired(session, now)) discardSessionBestEffort(token)
   }
 }, 60_000).unref()
 
@@ -713,11 +714,7 @@ export function createShareToken(sessionId: string, ip: string, userAgent: strin
 function getLiveShare(token: string): ShareTokenInfo | null {
   const share = shareTokens.get(token)
   if (!share) return null
-  const now = Date.now()
-  if (
-    now - share.createdAt > SESSION_ABSOLUTE_TTL_MS
-    || now - share.lastActivity > SESSION_IDLE_TTL_MS
-  ) {
+  if (isSessionExpired(share, Date.now())) {
     discardShareToken(token)
     return null
   }

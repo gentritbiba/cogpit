@@ -2,8 +2,8 @@ import type { SignInServiceSetting } from "../../shared/contracts/connections"
 import { chosenSignInService } from "./store"
 
 /**
- * Where Google sign-ins go while nobody here has set up a Google app of their
- * own: Cogpit's sign-in service, or a deployment of the same Worker
+ * Where Google and Slack sign-ins go while nobody here has set up an app of
+ * their own there: Cogpit's sign-in service, or a deployment of the same Worker
  * (packages/auth-relay) that an operator names with COGPIT_SIGNIN_SERVICE_URL,
  * or an admin under Connections → Manage → Sign-in apps.
  */
@@ -11,7 +11,7 @@ import { chosenSignInService } from "./store"
 export const COGPIT_SIGN_IN_SERVICE = "https://auth.cogpit.dev"
 
 /** Said while COGPIT_SIGNIN_SERVICE_URL names no service and no admin chose one: Cogpit's own is never put in its place. */
-export const SERVICE_ADDRESS_PROBLEM = "COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address. Fix it, or set up a Google app of your own"
+export const SERVICE_ADDRESS_PROBLEM = "COGPIT_SIGNIN_SERVICE_URL is not a sign-in service's address. Fix it, or set up a sign-in app of your own"
 
 /** A sign-in service's address: an https origin, or one on this computer. Null for anything else. */
 export function readServiceUrl(value: string): string | null {
@@ -32,5 +32,5 @@ export function defaultSignInService(): string | null {
 
 export function signInServiceSetting(): SignInServiceSetting {
   const defaultUrl = defaultSignInService()
-  return { url: chosenSignInService() ?? defaultUrl, defaultUrl }
+  return { url: chosenSignInService() ?? defaultUrl, defaultUrl, providers: ["google", "slack"] }
 }

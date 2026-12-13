@@ -44,7 +44,7 @@ function instructions(connector: Connector): string {
 function connectTool(connector: Connector): UpstreamTool {
   return {
     name: CONNECT_TOOL,
-    description: `Ask the person to connect their ${connector.name} account. Use it when ${connector.name} is needed; its tools appear after that.`,
+    description: `Use it when ${connector.name} is needed: it asks the person to connect their ${connector.name} account, or says why ${connector.name} will not work with the one they connected. Its tools appear after that.`,
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true },
   }

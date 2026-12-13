@@ -245,11 +245,15 @@ export function succeedAttempt(state: string, account: string | null): void {
   changed(attempt)
 }
 
-/** It ends without a connection: `message` says why to whoever started it, until it would have run out, and to whoever waits on it now. */
-export function failAttempt(state: string, message: string): void {
+/**
+ * It ends without a connection: `message` says why to whoever started it, until
+ * it would have run out, and to whoever waits on it now, an agent included.
+ * `detail`, a service's own words, goes to the person only.
+ */
+export function failAttempt(state: string, message: string, detail: string | null = null): void {
   const attempt = attempts.get(state)
   if (!attempt || !isLive(attempt)) return
-  attempt.failed = message
+  attempt.failed = detail === null ? message : `${message} ${detail}`
   release(state)
   attempt.controller.abort()
   changed(attempt)
