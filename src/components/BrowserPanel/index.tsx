@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/Spinner"
 import { useBrowserSessions, type BrowserActionResult } from "@/hooks/useBrowserSessions"
 import { useBrowserSocket } from "@/hooks/useBrowserSocket"
