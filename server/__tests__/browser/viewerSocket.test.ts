@@ -614,6 +614,25 @@ describe("BrowserViewerManager", () => {
   })
 
   describe("client messages", () => {
+    it("holds a profile for one driver and releases it on return or disconnect", async () => {
+      const setManualControl = vi.fn()
+      harness = makeHarness({ setManualControl })
+      const first = await connectLive(harness)
+      const second = await connectLive(harness)
+      first.receive({ type: "takeover", enabled: true })
+      expect(setManualControl).toHaveBeenCalledWith("default", true)
+      expect(first.messages().at(-1)).toEqual({ type: "control", owner: "you" })
+      expect(second.messages().at(-1)).toEqual({ type: "control", owner: "other" })
+      second.receive({ type: "takeover", enabled: false })
+      second.receive({ type: "reload" })
+      expect(harness.last().viewer.names()).not.toContain("reload")
+      first.receive({ type: "takeover", enabled: false })
+      expect(second.messages().at(-1)).toEqual({ type: "control", owner: "shared" })
+      second.receive({ type: "takeover", enabled: true })
+      second.close()
+      expect(setManualControl).toHaveBeenLastCalledWith("default", false)
+    })
+
     it("forwards every input message to the viewer", async () => {
       const ws = await connectLive(harness)
       const viewer = harness.last().viewer

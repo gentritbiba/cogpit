@@ -15,11 +15,11 @@ export function filledSections(board: SessionBoard): BoardSection[] {
 }
 
 /** How many items the board says wait on the user. */
-export function needsYouCount(board: SessionBoard): number {
+export function warningCount(board: SessionBoard): number {
   return board.sections.reduce((count, section) => count + (section.tone === "warning" ? section.items.length : 0), 0)
 }
 
-/** "1 needs you", "3 need you". */
-export function needsYouLabel(count: number): string {
-  return `${count} ${count === 1 ? "needs" : "need"} you`
+/** "1 note", "3 notes". */
+export function warningLabel(count: number): string {
+  return `${count} ${count === 1 ? "note" : "notes"}`
 }

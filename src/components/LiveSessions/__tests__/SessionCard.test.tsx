@@ -235,8 +235,8 @@ describe("SessionCard in a crew", () => {
     const onToggle = vi.fn()
     renderCard({ lastActivityAt: minutesAgo(90), agentStatus: "completed" }, { crew: crew(false, onToggle) })
 
-    const line = screen.getByRole("button", { name: "Show crew: Crew of 4, 1 need you, 1 working" })
-    expect(line).toHaveTextContent("Crew· 4· 1 need you· 1 working")
+    const line = screen.getByRole("button", { name: "Show crew: Crew of 4, 1 blocked, 1 working" })
+    expect(line).toHaveTextContent("Crew· 4· 1 blocked· 1 working")
     expect(document.querySelector("[data-status-dot]")).toHaveAttribute("data-status-dot", "attention")
     expect(document.querySelector("[data-crew-activity]")).toHaveTextContent("crew active now")
     expect(document.querySelector("[data-crew-member]")).toBeNull()

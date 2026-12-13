@@ -106,8 +106,8 @@ in to the CLI before a resend can work. After `model_unavailable`, a plain
 
 ## Status board
 
-Keep your own status current with `board`. The user reads every agent's board
-in Cogpit's Status panel without opening its conversation, and the session list
+Keep your own status current with `board`. **Tools → Session notes** shows
+updates in the current crew. Warnings are notes. The session list
 shows a one-line summary under each session that keeps one. Only you can change
 your board; anyone may read it with `board get ID`.
 

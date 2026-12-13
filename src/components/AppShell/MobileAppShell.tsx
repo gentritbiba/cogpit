@@ -1,7 +1,5 @@
 import { WorktreeStartupStatus } from "@/components/WorktreeStartupStatus"
 import { lazy, Suspense, useState, type ReactNode } from "react"
-import { TerminalSquare } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import { ChatArea } from "@/components/ChatArea"
 import { DeviceSwitcher } from "@/components/DeviceSwitcher"
 import { AgentCheckHost } from "@/components/AgentCheck/AgentCheckHost"
@@ -15,13 +13,11 @@ import { useOpenSession, useSessionControls } from "@/contexts/SessionContext"
 import { useEditionUi } from "@/edition/hooks"
 import { useMainView } from "@/hooks/useMainViews"
 import { useSwipeNavigation } from "@/hooks/useSwipeNavigation"
-import { useCan } from "@/hooks/useCapability"
 import { hapticLight } from "@/lib/haptics"
 import { cn } from "@/lib/utils"
 import type { MobileAppShellProps } from "./mobileTypes"
 import { adjacentMobileTab, MOBILE_TAB_ORDER } from "./mobileView"
 import { MobileWorkspace } from "./MobileWorkspace"
-import { NewSessionHeadline } from "./NewSessionHero"
 import {
   ExtensionMainView,
   PrimarySessionBrowser,
@@ -171,8 +167,7 @@ interface MobileChatProps extends MobileAppShellProps {
 function MobileChat({
   navigation, sessionView, project, chrome, headerAccessory, searchOpen, onSearchOpenChange,
 }: MobileChatProps) {
-  const can = useCan()
-  const { state, config } = useAppContext()
+  const { state } = useAppContext()
   const { isSubAgentView } = useSessionControls()
   const hasSession = useOpenSession((open) => open !== null)
 
@@ -211,26 +206,7 @@ function MobileChat({
               {sessionView.pendingTurns}
             </div>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4">
-              <NewSessionHeadline
-                projectPath={sessionView.pendingPath ?? null}
-                switcher={{
-                  onNewSession: navigation.onStartNewSession,
-                  onNewFolder: navigation.onStartNewFolder,
-                  defaultAgentKind: config.defaultAgentKind,
-                }}
-              />
-              {can("terminal") && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={project.onOpenTerminal}
-                >
-                  <TerminalSquare data-icon="inline-start" />
-                  Terminal
-                </Button>
-              )}
-            </div>
+            <MissionControlView navigation={navigation} pendingComposer={sessionView.pendingComposer} />
           )}
         </div>
       ) : (
@@ -238,7 +214,7 @@ function MobileChat({
       )}
       <div className="shrink-0">
         {chrome.processPanel}
-        {(hasSession || state.pendingDirName) && (
+        {(hasSession || (state.pendingDirName && sessionView.pendingTurns.length > 0)) && (
           <>
             {sessionView.todoProgress}
             {!hasSession && <WorktreeStartupStatus projectCwd={sessionView.pendingPath} />}

@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Ellipsis } from "lucide-react"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { BUILT_IN_WORKSPACE_PANEL_IDS as ids } from "@/plugins/builtInPanelIds"
 import { cn } from "@/lib/utils"
 import type {
   RegisteredWorkspacePanel,
@@ -15,83 +16,16 @@ interface WorkspaceActivityBarProps {
   activePanelId: string | null
   onTogglePanel: (panelId: string) => void
   actions?: readonly WorkspaceActivityAction[]
-  /** Pinned to the rail's bottom: what belongs to the app rather than a panel. */
+  /** App-wide controls at the end of the header. */
   footer?: ReactNode
-  /** Names under the icons, for a rail with few buttons. */
-  labelled?: boolean
 }
 
 export interface WorkspaceActivityAction {
   id: string
   title: string
-  /** Shorter than the title, for under the icon. */
-  label?: string
   icon: LucideIcon
   active: boolean
   onSelect: () => void
-}
-
-function ActivityBarButton({
-  title,
-  label,
-  icon: Icon,
-  active,
-  onClick,
-  children,
-}: {
-  title: string
-  label?: string
-  icon: LucideIcon
-  active: boolean
-  onClick: () => void
-  children?: ReactNode
-}) {
-  if (label) {
-    return (
-      <button
-        type="button"
-        aria-label={title}
-        aria-pressed={active}
-        onClick={onClick}
-        className={cn(
-          "relative flex w-full flex-col items-center gap-1 rounded-lg py-2 text-[11px] leading-none outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-          active ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
-        )}
-      >
-        <span className="relative">
-          <Icon className="size-[18px]" aria-hidden />
-          {children}
-        </span>
-        <span className="max-w-full truncate px-0.5">{label}</span>
-      </button>
-    )
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={(
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={title}
-            aria-pressed={active}
-            onClick={onClick}
-            className={cn(
-              "relative rounded-md",
-              active
-                ? "bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90 hover:text-sidebar-primary-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          />
-        )}
-      >
-        <Icon data-icon="inline-start" />
-        {children}
-      </TooltipTrigger>
-      <TooltipContent side="left">{title}</TooltipContent>
-    </Tooltip>
-  )
 }
 
 export function availableWorkspacePanels(
@@ -101,68 +35,71 @@ export function availableWorkspacePanels(
   return panels.filter((panel) => panel.when?.(context) ?? true)
 }
 
+const primary = new Map<string, string>([
+  [ids.fileChanges, "Changes"], [ids.browser, "Browser"], [ids.projectFiles, "Files"],
+])
+
 export function WorkspaceActivityBar({
-  panels,
-  context,
-  activePanelId,
-  onTogglePanel,
-  actions = [],
-  footer,
-  labelled = false,
+  panels, context, activePanelId, onTogglePanel, actions = [], footer,
 }: WorkspaceActivityBarProps) {
   const available = availableWorkspacePanels(panels, context)
-  if (available.length === 0 && actions.length === 0 && !footer) return null
-
+  const home = actions.find((action) => action.id === "mission-control")
+  const destinations = actions.filter((action) => action !== home)
+  const tools = available.filter((panel) => !primary.has(panel.id) && panel.id !== ids.crew)
+  const crew = available.find((panel) => panel.id === ids.crew)
+  if (!available.length && !actions.length && !footer) return null
   return (
-    <aside
-      aria-label="Workspace panels"
-      className={cn(
-        "electron-no-drag flex shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2 text-sidebar-foreground",
-        labelled ? "w-[5.25rem] px-1.5" : "w-11",
+    <aside aria-label="Workspace panels" className="electron-drag window-inset-start flex h-11 shrink-0 items-center gap-1 border-b bg-canvas px-3">
+      {home && <Button className="electron-no-drag" size="sm" variant="ghost" aria-pressed={home.active} onClick={home.onSelect}>
+        <home.icon data-icon="inline-start" />Home
+      </Button>}
+      {crew && context.crew && (
+        <Button className="electron-no-drag min-w-0" size="sm" variant="ghost" aria-pressed={activePanelId === crew.id} onClick={() => onTogglePanel(crew.id)}>
+          <crew.icon data-icon="inline-start" />
+          <span className="truncate">Crew · {context.crew.size} <span className="hidden lg:inline"> · {context.crew.working} running</span>
+            {context.crew.needsYou > 0 && <span className="text-warning"> · {context.crew.needsYou} blocked</span>}
+          </span>
+        </Button>
       )}
-    >
-      {actions.map((action) => (
-        <ActivityBarButton
-          key={action.id}
-          title={action.title}
-          label={labelled ? action.label ?? action.title : undefined}
-          icon={action.icon}
-          active={action.active}
-          onClick={action.onSelect}
-        />
-      ))}
-
-      {!labelled && actions.length > 0 && available.length > 0 && (
-        <div aria-hidden className="my-1 h-px w-6 bg-sidebar-border" />
-      )}
-
-      {available.map((panel) => {
-        const active = panel.id === activePanelId
-        const badge = panel.badge?.(context)
-        const Indicator = panel.indicator
-        return (
-          <ActivityBarButton
-            key={panel.id}
-            title={panel.title}
-            label={labelled ? panel.title : undefined}
-            icon={panel.icon}
-            active={active}
-            onClick={() => onTogglePanel(panel.id)}
-          >
-            {Indicator ? (
-              <Indicator {...panel.indicatorProps} context={context} active={active} />
-            ) : badge !== null && badge !== undefined && (
-              <Badge className="absolute -right-1 -top-1 min-w-4 px-1 text-[9px]" variant="secondary">
-                {badge}
-              </Badge>
-            )}
-          </ActivityBarButton>
-        )
-      })}
-
-      {footer && (
-        <div className="mt-auto flex flex-col items-center gap-1 text-muted-foreground">{footer}</div>
-      )}
+      <div className="flex-1" />
+      <div className="electron-no-drag flex items-center gap-0.5">
+        {Array.from(primary, ([id, label]) => {
+          const panel = available.find((entry) => entry.id === id)
+          if (!panel) return null
+          const Indicator = panel.indicator
+          return <Button key={id} size="sm" variant={activePanelId === id ? "secondary" : "ghost"}
+            aria-label={panel.title} title={panel.title} aria-pressed={activePanelId === id}
+            className="relative" onClick={() => onTogglePanel(id)}>
+            <panel.icon data-icon="inline-start" /><span className="hidden lg:inline">{label}</span>
+            {Indicator && <Indicator {...panel.indicatorProps} context={context} active={activePanelId === id} />}
+          </Button>
+        })}
+        {(tools.length > 0 || destinations.length > 0) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="Tools" title="Tools" />}>
+              <Ellipsis />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Tools</DropdownMenuLabel>
+                {tools.map((panel) => (
+                  <DropdownMenuItem key={panel.id} onClick={() => onTogglePanel(panel.id)}>
+                    <panel.icon />{panel.title}
+                    {activePanelId === panel.id && <span className="ml-auto text-xs">Close</span>}
+                  </DropdownMenuItem>
+                ))}
+                {destinations.map((action) => (
+                  <DropdownMenuItem key={action.id} onClick={action.onSelect}>
+                    <action.icon />{action.title}
+                    {action.active && <span className="ml-auto text-xs">Close</span>}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      {footer && <div className="electron-no-drag flex items-center gap-0.5 border-l pl-1 text-muted-foreground">{footer}</div>}
     </aside>
   )
 }

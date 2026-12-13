@@ -48,13 +48,10 @@
 - Panels beside the chat show the files you changed per turn, git worktrees,
   terminals and project scripts, the [Browser panel](browser.md), and
   integrations such as GitHub pull requests, ClickUp, Vercel and Cloudflare.
-- Someone in **Simple view** (the ⋯ menu switches it; people who sign in to a
-  server they do not run start with it) has a shorter rail with named buttons,
-  without worktrees, session details or scheduled tasks, and no speed, context
-  or goal controls. Do not send them to a panel they cannot see. They are
-  often not developers: answer in plain words.
-- Search in the sidebar (the magnifier in its header row opens the field) and in a
-  project’s dashboard filters session names immediately.
+- Use **Changes**, **Browser** or **Files** in a desktop session. **Files →
+  From agents** opens Library. **Tools** holds other panels and Connections.
+  On a phone use Workspace. Controls depend on the user’s permissions.
+- Home and sidebar search share session history and find current board notes.
   With at least two characters, **In conversations** also finds stored conversation
   text. Select a snippet to open its turn; archived text opens read-only. Meaning
   matches have a small marker. Without embeddings, keyword matches still work.

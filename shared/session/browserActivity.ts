@@ -19,6 +19,7 @@ export interface BrowserAgentActivity {
   /** Managed browser the call drove: `--session <name>`, else the default one. */
   session: string
   /** The invocation, from `agent-browser` up to the first command separator. */
+  url?: string
   command: string
   timestamp: string
   toolCallId: string
@@ -41,13 +42,15 @@ function shellCommands(call: ToolCall): string[] {
     .map((inner) => getCommandText(inner.input))
 }
 
-function activityOf(call: ToolCall): BrowserAgentActivity | null {
+export function activityOf(call: ToolCall): BrowserAgentActivity | null {
   for (const command of shellCommands(call)) {
-    const [invocation] = findBrowserInvocations(command)
-    if (invocation === undefined || isThrowawayName(invocation.browser)) continue
+    const invocation = findBrowserInvocations(command).find((item) => !isThrowawayName(item.browser))
+    if (invocation === undefined) continue
     const { text } = invocation
+    const url = /\b(?:open|goto|navigate|tab new)\s+["']?(https?:\/\/[^\s"']+)/.exec(text)?.[1]
     return {
       session: invocation.browser,
+      ...(url && { url }),
       command: text.length > MAX_COMMAND_LENGTH ? `${text.slice(0, MAX_COMMAND_LENGTH - 1)}…` : text,
       timestamp: call.timestamp,
       toolCallId: call.id,

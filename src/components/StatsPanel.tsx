@@ -48,7 +48,7 @@ function SearchHeader({ searchInputRef }: SearchHeaderProps): React.JSX.Element 
   return (
     <div className="sticky top-0 border-b bg-popover px-3 py-3">
       <div className="mb-2 flex items-center justify-between">
-        <span className="text-sm font-medium text-foreground">Session details</span>
+        <span className="text-sm font-medium text-foreground">Activity</span>
         <Button
           variant="ghost"
           size="icon-sm"

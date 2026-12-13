@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ProjectSwitcherList, type ProjectSwitcherView } from "@/components/ProjectSwitcherList"
-import type { ProjectInfo } from "@/components/Dashboard/types"
+import type { ProjectInfo } from "@/lib/projectsStore"
 
 /**
  * The folder browser as the project switcher shows it, against a fake server

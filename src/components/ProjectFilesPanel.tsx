@@ -1,3 +1,4 @@
+import { useViewPanel } from "./views/ViewPanelContext"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowLeft, FileCode2, FolderTree, GitBranch, MessageSquarePlus, RefreshCw, Save, Search, X } from "lucide-react"
 import ReactMarkdown from "react-markdown"
@@ -176,6 +177,7 @@ export function ProjectFilesPanel({
   onAddToPrompt,
   openRequest,
 }: ProjectFilesPanelProps) {
+  const library = useViewPanel()
   const panelRef = useRef<HTMLElement>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const pendingFocusRef = useRef<{ text: string; line?: number } | null>(null)
@@ -591,6 +593,7 @@ export function ProjectFilesPanel({
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={cwd}>
           {cwd}
         </span>
+        {library && <Button size="xs" variant="ghost" onClick={() => library.open(null)}>From agents</Button>}
         <Button variant="ghost" size="icon-sm" onClick={closePanel} aria-label="Close project files">
           <X data-icon="inline-start" />
         </Button>

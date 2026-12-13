@@ -12,7 +12,7 @@ interface CacheState {
   entries: Record<string, CacheEntry>
 }
 
-export interface CachedSessionPage<T> {
+interface CachedSessionPage<T> {
   sessions: T[]
   total: number
 }
@@ -137,19 +137,6 @@ export function writeCachedList<T>(key: string, value: T[]): void {
 /** Several lists in one storage write. */
 export function writeCachedLists(values: ReadonlyArray<readonly [string, unknown[]]>): void {
   writeEntries(values)
-}
-
-function sessionPageKey(dirName: string, filterKey: string | null): string {
-  return filteredCacheKey(`sessions:${dirName}`, filterKey)
-}
-
-export function readCachedSessionPage<T>(dirName: string, filterKey: string | null): CachedSessionPage<T> | undefined {
-  const value = readEntry(sessionPageKey(dirName, filterKey))
-  return isSessionPage(value) ? value as CachedSessionPage<T> : undefined
-}
-
-export function writeCachedSessionPage<T>(dirName: string, filterKey: string | null, value: CachedSessionPage<T>): void {
-  writeEntries([[sessionPageKey(dirName, filterKey), value]])
 }
 
 /** Drop a session from every list cached for the active device and user: each filter's list and each project's page. */

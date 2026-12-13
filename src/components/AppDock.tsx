@@ -30,7 +30,7 @@ interface AppDockProps {
 }
 
 /**
- * The bottom of the rail: everything that is about the app or the machine
+ * The end of the workspace header holds everything that is about the app or the machine
  * rather than the open session. Each readout shows only while it has
  * something to say, so at rest this is a terminal toggle and a menu.
  */
@@ -79,7 +79,7 @@ export function AppDock({
           >
             <TerminalSquare data-icon="inline-start" />
           </TooltipTrigger>
-          <TooltipContent side="left">Terminal ({terminalShortcut})</TooltipContent>
+          <TooltipContent side="bottom">Terminal ({terminalShortcut})</TooltipContent>
         </Tooltip>
       )}
       <AppMenu

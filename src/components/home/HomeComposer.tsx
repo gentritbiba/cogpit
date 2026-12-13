@@ -89,7 +89,9 @@ export function HomeComposer({
   const noAgent = instanceId === "default" && noAgentSetUp(availability)
   const { imageInput, options: modelOptions } = useModelCapabilities(agentKind, start.model.selectedModel, instanceId)
   const { images, uploading, isDragOver, imageError, hasUnsupportedAttachments, dismissImageError, removeImage, clearImages, handleDragOver, handleDragLeave, handleDrop, handlePaste } = useImageUpload(imageInput)
-  const canStart = Boolean(project && (message || images.length > 0)) && !noAgent && !uploading && !hasUnsupportedAttachments
+  const submitting = useRef(false)
+  const [starting, setStarting] = useState(false)
+  const canStart = !starting && Boolean(project && (message || images.length > 0)) && !noAgent && !uploading && !hasUnsupportedAttachments
 
   // A model chosen for another agent is not one this agent has.
   const selectedModel = modelOptions.some((option) => option.value === start.model.selectedModel) ? start.model.selectedModel : ""
@@ -106,12 +108,19 @@ export function HomeComposer({
   // The text is the user's work: it stays until the session has it.
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (!project || !canStart) return
+    if (!project || !canStart || submitting.current) return
     const dirName = project.cwd && agentKind !== projectKind ? projectDirNameFor(agentKind, project.cwd) : project.dirName
-    const sent = await start.onStart(dirName, project.cwd, message, images.length > 0 ? images.map(({ data, mediaType }) => ({ data, mediaType })) : undefined, accessDraft[agentKind])
-    if (!sent) return
-    setText("")
-    clearImages()
+    submitting.current = true
+    setStarting(true)
+    try {
+      const sent = await start.onStart(dirName, project.cwd, message, images.length > 0 ? images.map(({ data, mediaType }) => ({ data, mediaType })) : undefined, accessDraft[agentKind])
+      if (!sent) return
+      setText("")
+      clearImages()
+    } finally {
+      submitting.current = false
+      setStarting(false)
+    }
   }
   const permissionModeFor = start.model.permissionModeFor
   const fill = (example: string) => {
@@ -153,7 +162,7 @@ export function HomeComposer({
         <ImageNotice message={imageError} onDismiss={hasUnsupportedAttachments ? undefined : dismissImageError} />
         <div className="flex flex-col rounded-2xl border bg-popover shadow-lg shadow-black/5 transition-[border-color,box-shadow] duration-150 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
           <Textarea
-            ref={fieldRef}
+            ref={fieldRef} readOnly={starting}
             autoFocus
             aria-label="First message"
             value={text}
@@ -210,7 +219,7 @@ function folderProject(agentKind: AgentKind, cwd: string): HomeProject {
  * opens straight on the folder browser. It only selects: the message starts
  * the session.
  */
-function ProjectPicker({
+export function ProjectPicker({
   defaultAgentKind,
   project,
   onChoose,

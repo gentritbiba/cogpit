@@ -28,7 +28,7 @@ describe("projectScopeOptions", () => {
       session("wt-b", { dirName: "-home-me-app--claude-worktrees-b", cwd: "/home/me/app/.claude/worktrees/b" }),
     ]
 
-    const [option, ...rest] = projectScopeOptions(sessions, new Map(), { "-home-me-app": "App" }, new Set())
+    const [option, ...rest] = projectScopeOptions(sessions, new Map(), { "-home-me-app": "App" }, new Map())
 
     expect(rest).toEqual([])
     expect(option).toMatchObject({
@@ -49,7 +49,7 @@ describe("projectScopeOptions", () => {
     ]
     const procs = new Map([["app-1", proc("app-1")]])
 
-    const options = projectScopeOptions(sessions, procs, {}, new Set(["app-2"]))
+    const options = projectScopeOptions(sessions, procs, {}, new Map([["app-2", 2]]))
 
     expect(options.map((option) => option.key)).toEqual(["me/app", "me/lib"])
     expect(options[0]).toMatchObject({
@@ -58,7 +58,7 @@ describe("projectScopeOptions", () => {
       dirNames: ["-home-me-app"],
       total: 2,
       live: 1,
-      needsYou: 1,
+      needsYou: 2,
     })
     expect(options[1]).toMatchObject({ total: 1, live: 0, needsYou: 0 })
   })
@@ -73,7 +73,7 @@ describe("projectScopeOptions", () => {
       session("main"),
     ]
 
-    const [option] = projectScopeOptions(sessions, new Map(), { "-home-me-app": "App" }, new Set())
+    const [option] = projectScopeOptions(sessions, new Map(), { "-home-me-app": "App" }, new Map())
 
     expect(option).toMatchObject({
       key: "me/app",
@@ -120,7 +120,7 @@ describe("scopeSessions with crews", () => {
   })
 
   it("counts the sessions in a project that carry a crew", () => {
-    const [option] = projectScopeOptions([coordinator], new Map(), {}, new Set(), new Map([["coordinator", [lane]]]))
+    const [option] = projectScopeOptions([coordinator], new Map(), {}, new Map(), new Map([["coordinator", [lane]]]))
     expect(option).toMatchObject({ key: "me/ops", total: 1, crews: 1 })
   })
 })

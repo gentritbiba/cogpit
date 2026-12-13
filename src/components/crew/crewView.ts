@@ -129,8 +129,15 @@ export interface CrewRequest {
 /** Every request the crew, root included, is blocked on, the longest waiting first. */
 export function crewRequests(crew: SessionCrew): CrewRequest[] {
   const waitedSince = ({ member, pending }: CrewRequest) => pending.askedAt ?? (Date.parse(member.lastActivityAt ?? "") || 0)
+  const seen = new Set<string>()
   return crew.members.flatMap((member) => member.waiting.map((pending) => ({ member, pending })))
     .sort((a, b) => waitedSince(a) - waitedSince(b))
+    .filter(({ member, pending }) => {
+      const id = JSON.stringify([member.sessionId, pending.kind, pending.requestId])
+      if (seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
 }
 
 export interface CrewTally {

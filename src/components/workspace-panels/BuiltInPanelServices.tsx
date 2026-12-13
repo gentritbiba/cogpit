@@ -35,6 +35,10 @@ export function BuiltInPanelServicesProvider({
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
 
+export function useOptionalPanelServices() {
+  return useContext(Context)
+}
+
 export function useBuiltInPanelServices(): BuiltInPanelServices {
   const value = useContext(Context)
   if (!value) throw new Error("Built-in workspace panel services are unavailable")

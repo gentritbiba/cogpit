@@ -6,9 +6,11 @@
 
 Mission Control is the first screen: start a task in any project folder, answer what your sessions are waiting on, and find your sessions. Until a new install has its first session, it leads with a **Get started** checklist that ticks itself as an agent is ready, a folder is chosen and a task is sent; dismiss it at any time. The box holds the choices for the next session: its folder, its access and its model. **Choose a folder** goes straight to the folder browser; once there is a folder, its name opens your projects, with the folder browser at their foot. A server can name the folder people start in, so they can type straight away. Type a path there, `~/code/app` included, or browse to it. Cogpit warns before you choose your whole home folder or the top of a disk, because the agent can then reach everything in it. Choosing the folder only selects it; the first message starts the session. Press `Cmd+Enter` or `Ctrl+Enter` to choose the folder shown.
 
-## Simple view
+## Workspace
 
-**Simple view** in the ⋯ menu keeps what it takes to ask for something and read the answer: it names the rail's buttons and puts away worktrees, session details, scheduled tasks, speed and context controls, goals and the server monitor. Someone who signs in to a server they do not run starts with it. The choice is kept per account in the browser.
+On desktop, open **Changes**, **Browser** or **Files** from a session. **Files → From agents** opens the Library. The **Tools** menu holds other panels and integrations. The header shows crew activity when you have linked sessions. Select it to see blocked members, search by parent or open their results. On mobile, use the Workspace tab.
+
+**Needs you** counts requests you can answer, oldest first. Completed work and session notes are separate. **All projects** uses the same history, search and archive controls as the sidebar. **New session** opens Home with the project selected. Press Escape before sending to return.
 
 ## Agent support
 
@@ -39,7 +41,7 @@ Archive a finished session to keep the sidebar short: hover a row and use the ar
 
 The timeline contains messages, expandable thinking blocks, tool calls, diffs, and compaction markers. Images and videos that an agent references with markdown image syntax render inline: images open in a zoomable viewer, and `mp4`, `m4v`, `webm` and `mov` files play with controls. Local files are served by the Cogpit server, so they show up on remote devices too. Expand a command to inspect its output. Adjacent shell calls share a card, and failures stay attached to the command that produced them.
 
-Work stays expanded while a turn is live. Completed turns fold behind a duration row. Each turn has a separate file summary. Cogpit virtualizes long transcripts so you can scroll through large sessions.
+Work stays expanded while a turn is live. Completed turns fold behind a duration row. Coding turns show changed files, recognized checks and pull requests. A missing or incomplete result is unverified. Expand a diff and choose a turn to return to its source. Cogpit virtualizes long transcripts so you can scroll through large sessions.
 
 Claude token streaming is on by default. Set `COGPIT_STREAM_PARTIAL=0`, `false`, `off`, or `no` before launching Cogpit to disable partial messages while keeping completed session updates.
 
@@ -67,7 +69,7 @@ A file edit marked "Awaiting review" is a proposal. Its proposed change and resu
 
 Claude Code and Codex sessions use Cogpit's history graph and file-operation reversal for undo, redo, and branches. Copilot uses native fork and rewind, with optional file restoration and no redo. Review the restoration controls before rewinding work.
 
-The Worktrees panel in the right rail lists active git worktrees, whether they have uncommitted changes, commits ahead, and linked sessions. It also offers PR creation and cleanup controls.
+The Worktrees panel under Tools lists active git worktrees, whether they have uncommitted changes, commits ahead, and linked sessions. It also offers PR creation and cleanup controls.
 
 ## Browser, terminal, and file editor
 
@@ -83,9 +85,11 @@ Enable **Configuration → Open files in Cogpit** to route file links, file-chan
 
 ## Usage and process monitoring
 
-Session analytics show available input, output, cache, and context usage, plus tool counts, errors, and duration. Cost estimates use published model prices. If a GPT model has no published USD price, Cogpit leaves cost unavailable. Account plan, credit, and rate-limit data appears where the provider exposes it.
+Under **Usage & cost**, select **This session** to see costs for the open conversation and its visible subagents. The day ranges show machine-wide totals. Under **Tools → Activity**, session analytics show available input, output, cache, and context usage, plus tool counts, errors, and duration. Cost estimates use published model prices. If a GPT model has no published USD price, Cogpit leaves cost unavailable. Account plan, credit, and rate-limit data appears where the provider exposes it.
 
-The header performance monitor shows CPU, memory, event-loop, stream, and API activity. The desktop app also breaks down Electron process usage. It polls while open.
+Review an emergency stop in the app menu or command palette. Check the machine and running work before confirming. The result reports failed interruptions and remaining work.
+
+The performance monitor shows CPU, memory, event-loop, stream, and API activity. The desktop app also breaks down Electron process usage. It polls while open.
 
 The process leak monitor flags suspected orphaned agents, browsers, and scripts, with CPU usage, age, and severity. It scans every agent process on the machine, so its header badge appears only once you have a session. On macOS and Linux, Cogpit automatically cleans up orphaned agent session trees only after they are at least 30 minutes old and appear in two consecutive sweeps. Review and clean up other suspected leaks from the monitor.
 
@@ -136,9 +140,9 @@ Claude Code and Codex sessions can be shared with a guest through a passphrase-p
 
 ## Configuration, integrations, and shortcuts
 
-**Connections** in the rail connects your accounts on other services, such as Gmail, ClickUp, Notion or Slack, so Claude and Codex sessions can use them. See [Connections](connections.md).
+**Connections** under Tools connects your accounts on other services, such as Gmail, ClickUp, Notion or Slack, so Claude and Codex sessions can use them. See [Connections](connections.md).
 
-**Agent files** in the rail beside the workspace browses and edits the installed CLIs' instruction files, settings, and skills at global and project scope. Commands, agents, themes, and MCP configuration appear for CLIs that support them. Cogpit writes changes to disk when you save.
+**Agent files** in the app menu browses and edits the installed CLIs' instruction files, settings, and skills at global and project scope. Commands, agents, themes, and MCP configuration appear for CLIs that support them. Cogpit writes changes to disk when you save.
 
 GitHub, ClickUp, Vercel, and Cloudflare panels are read-only integrations. GitHub uses your authenticated `gh` CLI for Actions, pull requests, and issues. ClickUp uses a personal API token and supports a linked list per project. Vercel uses CLI 50.5.1 or newer and the project linked at the exact session root. Cloudflare uses Wrangler 4.65.0 or newer and the nearest Wrangler configuration in the workspace. The [plugin guide](plugins.md) covers setup, installation from signed `.cogpit-plugin` files, and the SDK for building custom panels. Runtime plugins can be installed through Plugins → Install from file without rebuilding Cogpit.
 

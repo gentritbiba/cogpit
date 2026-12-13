@@ -33,7 +33,7 @@ import {
 } from "./paths"
 import { writeIfChanged } from "./files"
 
-export const SHIM_VERSION = 4
+export const SHIM_VERSION = 5
 
 const BINARY_NAME = "agent-browser"
 const NODE_SHIM_NAME = "agent-browser-shim.mjs"
@@ -201,6 +201,10 @@ if [[ "$name" == ${THROWAWAY_PREFIX}* ]]; then
 fi
 ${renderOwnedDefault()}profile="$home/profiles/$name"
 mkdir -p "$profile" "$home/run/${SHARED_RUN_NAME}"
+if [ -n "\${COGPIT_SESSION_ID+set}" ] && [ -f "$profile/.manual-until" ] && [ "$(cat "$profile/.manual-until")" -gt "$(date +%s)" ]; then
+  echo "A person has taken over this browser. Wait for them to return control." >&2
+  exit 1
+fi
 if [ -n "\${COGPIT_SESSION_ID+set}" ]; then printf '%s\\n' "$COGPIT_SESSION_ID" > "$profile/.driver"; fi
 export AGENT_BROWSER_SOCKET_DIR="$home/run/${SHARED_RUN_NAME}"
 export AGENT_BROWSER_PROFILE="$profile"
@@ -349,6 +353,10 @@ const profile = join(home, "profiles", name)
 const sharedRun = join(home, "run", ${JSON.stringify(SHARED_RUN_NAME)})
 mkdirSync(profile, { recursive: true })
 mkdirSync(sharedRun, { recursive: true })
+if (env.COGPIT_SESSION_ID !== undefined && Number(readText(join(profile, ".manual-until"))) > Date.now() / 1000) {
+  console.error("A person has taken over this browser. Wait for them to return control.")
+  process.exit(1)
+}
 if (env.COGPIT_SESSION_ID !== undefined) writeFileSync(join(profile, ".driver"), \`\${env.COGPIT_SESSION_ID}\\n\`)
 env.AGENT_BROWSER_SOCKET_DIR = sharedRun
 env.AGENT_BROWSER_PROFILE = profile

@@ -1,3 +1,4 @@
+import { useOptionalPanelServices } from "../workspace-panels/BuiltInPanelServices"
 import { useState, useRef, useEffect, memo, useCallback, startTransition } from "react"
 import { useRevealNearViewport } from "@/hooks/useRevealNearViewport"
 import { ChevronDown, ChevronRight, Code2, GitCompareArrows } from "lucide-react"
@@ -187,9 +188,14 @@ const DiffContent = memo(function DiffContent({
   edits: IndividualEdit[]
   netStartLine: number
 }): React.ReactElement | null {
+  const services = useOptionalPanelServices()
   if (showDiff) {
     return (
       <div key={diffMode} ref={diffRef} className="motion-enter overflow-hidden rounded-b">
+        {services && <div className="flex flex-wrap items-center gap-1 p-1">
+          {[...new Set(edits.map((edit) => edit.turnIndex))].map((index) =>
+            <Button size="xs" variant="ghost" key={index} onClick={() => services.jumpToTurn(index)}>Turn {index + 1} ↗</Button>)}
+        </div>}
         {diffMode === "per-edit" ? (
           <PerEditDiffs edits={edits} filePath={filePath} />
         ) : (

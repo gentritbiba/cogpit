@@ -55,8 +55,6 @@ vi.mock("@/components/ChatInput/ChatInputSettings", () => ({
 import { MissionHome } from "../MissionHome"
 import { _resetAgentAvailabilityForTests } from "@/lib/agents/availability"
 import { projectDirNameFor } from "@/lib/agents"
-import { AppProvider, type AppContextValue } from "@/contexts/AppContext"
-import { connection } from "@/components/connections/__tests__/connectionsUi"
 import { __resetEditionUiForTest } from "@/edition/registry"
 import { __resetCapabilitiesForTest, setMe } from "@/lib/capabilities"
 import { resetDynamicModelOptions, setDynamicModelOptions } from "@/lib/utils"
@@ -563,37 +561,9 @@ describe("MissionHome", () => {
     })
   })
 
-  it("asks the person to connect their tools, and opens Connections", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/connections"
-      ? new Response(JSON.stringify({ connections: [connection("clickup", "ClickUp")], manage: true }), { status: 200 })
-      : new Response("Not found", { status: 404 })))
-    try {
-      const dispatch = vi.fn()
-      render(
-        <AppProvider value={{ dispatch } as unknown as AppContextValue}>
-          <MissionHome onOpenSession={vi.fn()} start={start()} />
-        </AppProvider>,
-      )
-      const card = within(await screen.findByRole("region", { name: "Connect the tools you use" }))
-      expect(card.getByRole("button", { name: "Connect ClickUp" })).toBeInTheDocument()
-      fireEvent.click(card.getByRole("button", { name: "All connections" }))
-      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "OPEN_EXTENSION_VIEW", id: "connections" })
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it("leaves the shortcuts and the project list out of the simple view", () => {
-    const home = <MissionHome onOpenSession={vi.fn()} onBrowseProjects={vi.fn()} start={start()} />
-    const { unmount } = render(home)
-    expect(screen.getByRole("button", { name: "All projects" })).toBeInTheDocument()
-    unmount()
-
-    signIn()
-    render(home)
-    expect(screen.queryByText(/for shortcuts/)).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "All projects" })).not.toBeInTheDocument()
-    expect(screen.getByRole("region", { name: "Your sessions" })).toBeInTheDocument()
+  it("keeps optional account setup off Home", () => {
+    render(<MissionHome onOpenSession={vi.fn()} start={start()} />)
+    expect(screen.queryByText("Connect the tools you use")).toBeNull()
   })
 
   it("never shows getting started on an install from before", () => {
@@ -606,17 +576,14 @@ describe("MissionHome", () => {
   it("searches every session, including ones too old to list, and clears with Escape", () => {
     const old = new Date(Date.now() - 30 * 86_400_000).toISOString()
     state.sessions = [row("lead"), row("today"), row("recent"), row("ancient", { lastModified: old, lastActivityAt: old, lastUserMessage: "migrate billing" })]
-    render(<MissionHome onOpenSession={vi.fn()} />)
+    render(<MissionHome searchResults={(query) => <span>History for {query}</span>} onOpenSession={vi.fn()} />)
     const yours = screen.getByRole("region", { name: "Your sessions" })
     expect(within(yours).queryByRole("button", { name: /^ancient/ })).not.toBeInTheDocument()
     fireEvent.keyDown(window, { key: "/" })
     const search = screen.getByRole("searchbox", { name: "Search sessions" })
     expect(search).toHaveFocus()
     fireEvent.change(search, { target: { value: "billing" } })
-    expect(within(yours).getAllByRole("listitem")).toHaveLength(1)
-    expect(within(yours).getByRole("button", { name: /^ancient/ })).toBeInTheDocument()
-    fireEvent.change(search, { target: { value: "nothing here" } })
-    expect(within(yours).getByText("No session matches “nothing here”.")).toBeInTheDocument()
+    expect(within(yours).getByText("History for billing")).toBeInTheDocument()
     fireEvent.keyDown(search, { key: "Escape" })
     expect(search).toHaveValue("")
     expect(within(yours).getAllByRole("listitem")).toHaveLength(3)

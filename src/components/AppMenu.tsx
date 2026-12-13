@@ -5,7 +5,6 @@ import {
   BookOpen,
   Bug,
   ChartColumn,
-  Check,
   Globe,
   Keyboard,
   Puzzle,
@@ -13,7 +12,6 @@ import {
   Settings,
   Skull,
   SlidersHorizontal,
-  Sparkle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -33,7 +31,6 @@ import { useCapability } from "@/hooks/useCapability"
 import { useCogpitUpdate } from "@/hooks/useCogpitUpdate"
 import { useCan } from "@/hooks/useCapability"
 import { shortcutLabel } from "@/lib/keybindings"
-import { useSimpleView } from "@/lib/simpleView"
 import { copyToClipboard } from "@/lib/utils"
 import { DOCUMENTATION_URL, REPORT_ISSUE_URL } from "../../shared/helpLinks"
 
@@ -67,7 +64,6 @@ export function AppMenu({
   const canViewUsage = useCapability("viewUsage")
   const { update } = useCogpitUpdate()
   const [usageOpen, setUsageOpen] = useState(false)
-  const [simple, setSimple] = useSimpleView()
 
   function handleCopyNetworkUrl(): void {
     if (!networkUrl) return
@@ -84,7 +80,7 @@ export function AppMenu({
         >
           <Settings data-icon="inline-start" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="left" align="end" sideOffset={6} className="w-64">
+        <DropdownMenuContent side="bottom" align="end" sideOffset={6} className="w-64">
           <DropdownMenuGroup>
             <DropdownMenuItem onClick={onOpenCommandPalette}>
               <Search />
@@ -112,21 +108,16 @@ export function AppMenu({
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem role="menuitemcheckbox" aria-checked={simple} onClick={() => setSimple(!simple)}>
-              <Sparkle />
-              Simple view
-              {simple && <Check className="ml-auto" />}
-            </DropdownMenuItem>
             {canViewUsage && (
               <DropdownMenuItem onClick={() => setUsageOpen(true)}>
                 <ChartColumn />
                 Usage &amp; cost…
               </DropdownMenuItem>
             )}
-            {!simple && (
+            {can("killAny") && (
               <DropdownMenuItem onClick={() => onMonitorOpenChange(true)}>
                 <Activity />
-                Server monitor…
+                Diagnostics…
               </DropdownMenuItem>
             )}
             {networkUrl && (
@@ -167,7 +158,7 @@ export function AppMenu({
               <DropdownMenuGroup>
                 <DropdownMenuItem variant="destructive" onClick={onKillAll} disabled={killing}>
                   <Skull />
-                  {killing ? "Stopping processes…" : "Stop all agent processes"}
+                  {killing ? "Stopping processes…" : "Review emergency stop…"}
                 </DropdownMenuItem>
               </DropdownMenuGroup>
             </>

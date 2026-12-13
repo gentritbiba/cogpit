@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { startTransition, useCallback, useEffect, useRef, useState } from "react"
 import { openProjectTerminal } from "@/lib/openTerminal"
 import { useProcessPanel } from "@/hooks/useProcessPanel"
 import {
@@ -6,7 +6,6 @@ import {
   resolveBuiltInEditorTarget,
   type BuiltInEditorRequest,
   type FileOpenTarget,
-  type ProjectRef,
 } from "@/lib/fileOpener"
 import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
 
@@ -66,12 +65,6 @@ export function useProjectWorkspace({
     && rightWorkspace.anchorCwd === (currentCwd ?? null)
     ? rightWorkspace
     : null
-
-  /** The project a pending (not yet started) session would run in. */
-  const pendingProject = useMemo<ProjectRef>(
-    () => ({ path: pendingPath, dirName: pendingDirName }),
-    [pendingPath, pendingDirName],
-  )
 
   const terminalTarget = useCallback(() => ({
     path: sessionCwd ?? pendingPath ?? undefined,
@@ -168,7 +161,6 @@ export function useProjectWorkspace({
     projectFilesRoot: projectFiles?.root,
     projectFilesRequest: projectFiles?.request ?? null,
     launchTerminalRequest,
-    pendingProject,
     handleOpenTerminal,
     handleMcpAuth,
     handleToggleIntegratedTerminal,

@@ -1,7 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConnectionsView } from "../ConnectionsView"
-import { ConnectToolsCard } from "../ConnectToolsCard"
 import { ConnectionsChip } from "../composer/ConnectionsChip"
 import { connection, connectionsServer, json, resetConnections, type ConnectionsServer } from "./connectionsUi"
 
@@ -43,7 +42,6 @@ describe("a machine that predates Connections", () => {
   it("keeps the home card and the composer's chip away, without asking it anything", async () => {
     const { container } = render(
       <>
-        <ConnectToolsCard onOpenConnections={vi.fn()} />
         <ConnectionsChip sessionId="s1" agentKind="claude" isNewSession={false} onOpenConnections={vi.fn()} />
       </>,
     )

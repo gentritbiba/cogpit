@@ -11,10 +11,8 @@ import { STATUS_DOT } from "@/components/LiveSessions/statusDot"
 import { sessionGroupKey, sessionTitle } from "@/components/LiveSessions/sessionListView"
 import type { ActiveSessionInfo } from "@/components/LiveSessions/types"
 import { usePendingHumanInput } from "@/contexts/PendingHumanInputContext"
+import { useDeviceId, useMachines } from "@/contexts/DevicePaneContext"
 import { useSessionInventory } from "@/contexts/SessionInventoryContext"
-import { useAppContextOptional } from "@/contexts/AppContext"
-import { ConnectToolsCard } from "@/components/connections/ConnectToolsCard"
-import { CONNECTIONS_VIEW_ID } from "@/components/connections/registration"
 import { useEditionIdentity } from "@/edition/hooks"
 import { useAgentCheck } from "@/hooks/useAgentCheck"
 import { useListedPermissions } from "@/hooks/useListedPermissions"
@@ -25,14 +23,13 @@ import { formatRelativeTime, projectName } from "@/lib/format"
 import { shortcutLabel } from "@/lib/keybindings"
 import { checkoutOf } from "@/lib/projectWorktrees"
 import { revealSessionById } from "@/lib/revealSession"
-import { useSimpleView } from "@/lib/simpleView"
 import { cn } from "@/lib/utils"
 import type { AccountPublic } from "../../../shared/contracts/identity"
 import { agentSummary, dismissGetStarted, EXAMPLE_TASKS, getStartedDismissed, OFFICE_TASKS, showsGetStarted } from "./firstRun"
 import { GetStarted } from "./GetStarted"
 import { HomeComposer, type HomeGuideControls, type HomeProject, type HomeStart } from "./HomeComposer"
 import { HomeRequestPrompt } from "./HomeRequestPrompt"
-import { homeQueue, homeRequestId, homeSessionRows, homeSessions, recentHomeProjects, searchHomeSessions, type HomeRequest, type HomeSession } from "./homeView"
+import { homeQueue, homeRequestId, homeSessionRows, homeSessions, recentHomeProjects, type HomeRequest, type HomeSession } from "./homeView"
 
 const MEMBER_DOT: Record<MemberState, string> = {
   "needs-you": STATUS_DOT.attention,
@@ -44,6 +41,8 @@ const MEMBER_STATE: Record<MemberState, string> = { "needs-you": "needs you", wo
 const CREW_CHIPS = 3
 
 export interface MissionHomeProps {
+  searchResults?: (query: string) => React.ReactNode
+  scopedComposer?: React.ReactNode
   onOpenSession: (dirName: string, fileName: string) => void
   /** The full list of projects and their history. */
   onBrowseProjects?: () => void
@@ -76,7 +75,7 @@ function isShortcutTarget(event: globalThis.KeyboardEvent): boolean {
  * all of them. The composer and search stay put; only the lists scroll, and
  * the queue takes a column only while something is waiting.
  */
-export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInstall = false }: MissionHomeProps) {
+export function MissionHome({ searchResults, scopedComposer, onOpenSession, onBrowseProjects, start, freshInstall = false }: MissionHomeProps) {
   const inventory = useSessionInventory()
   const input = usePendingHumanInput()
   const { names, rename } = useSessionNames()
@@ -95,26 +94,14 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
   const statusOf = (member: ActiveSessionInfo) => memberStatus(member, inventory.procBySession, pending)
   const canAnswer = (sessionId: string) => {
     const session = byId.get(sessionId)
-    return permissionsOf(session?.access).canInteract
+    return Boolean(session && permissionsOf(session.access).canInteract)
   }
   const queue = homeQueue(input, sessions, canAnswer)
   const nameOf = (sessionId: string) => crewSessionTitle(sessionId, byId, names)
   const projectLabel = (session: ActiveSessionInfo) => projectNames[session.dirName] ?? sessionGroupKey(session)
   const rows = homeSessionRows(sessions, statusOf)
   const searching = query.trim().length > 0
-  const yours = searching
-    ? searchHomeSessions(rows, query, (entry) => [
-      nameOf(entry.session.sessionId),
-      projectLabel(entry.session),
-      entry.session.gitBranch,
-      entry.session.cwd,
-      entry.session.lastUserMessage,
-      entry.session.firstUserMessage,
-      entry.landed?.title,
-      entry.landed && `#${entry.landed.number}`,
-      ...entry.crew.map(({ member }) => nameOf(member.sessionId)),
-    ])
-    : homeSessions(rows)
+  const yours = homeSessions(rows)
   // Where the user works, never a project only shared with them.
   const recent = recentHomeProjects(rows.filter((entry) => entry.session.access?.mine !== false), (session) => suggestedProject(session, projectNames))
   const open = (sessionId: string) => {
@@ -125,8 +112,6 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
   // Agents of the sessions listed here; the machine's other agent processes are not the user's work in Cogpit.
   const running = inventory.processes.filter((process) => process.sessionId && byId.has(process.sessionId)).length
   const { user, can } = useEditionIdentity()
-  const dispatch = useAppContextOptional()?.dispatch
-  const [simple] = useSimpleView()
   const startFolder = useStartFolder(Boolean(start) && !inventory.loading && recent.length === 0)
   const [guideDismissed, setGuideDismissed] = useState(getStartedDismissed)
   // Setting an agent up is for whoever runs the server.
@@ -149,12 +134,12 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="mx-auto flex w-full max-w-5xl shrink-0 flex-col gap-6 px-6 pt-[clamp(3rem,9vh,6rem)] lg:px-10">
+      <div className="mx-auto flex w-full max-w-5xl shrink-0 flex-col gap-6 px-6 pt-[clamp(2.5rem,6vh,5rem)] lg:px-10">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">{greeting(user)}</h1>
           {running > 0 && <p className="text-xs text-muted-foreground">{running} {running === 1 ? "agent" : "agents"} running</p>}
         </div>
-        {start && (
+        {scopedComposer ?? (start && (
           <HomeComposer
             recent={recent}
             startFolder={startFolder}
@@ -164,20 +149,13 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
             ) : undefined}
             examples={examples}
           />
-        )}
-        {!simple && (
+        ))}
           <p className="-mt-2 hidden text-right text-[11px] text-muted-foreground/70 sm:block">
             Press <kbd className="font-sans">{shortcutLabel("keyboardShortcuts")}</kbd> for shortcuts · <kbd className="font-sans">{shortcutLabel("commandPalette")}</kbd> for commands
           </p>
-        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-6 pb-10 pt-8 lg:h-full lg:px-10">
-          {dispatch && (
-            <div className="shrink-0 empty:hidden">
-              <ConnectToolsCard onOpenConnections={() => dispatch({ type: "OPEN_EXTENSION_VIEW", id: CONNECTIONS_VIEW_ID })} />
-            </div>
-          )}
           <div
             className={cn(
               "flex min-w-0 flex-col gap-8 lg:min-h-72 lg:flex-1",
@@ -188,6 +166,7 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
               <NeedsYouQueue queue={queue} input={input} byId={byId} nameOf={nameOf} onOpen={open} canAnswer={canAnswer} />
             )}
             {(rows.length > 0 || searching || !newToCogpit) && <YourSessions
+              results={searching && searchResults?.(query)}
               sessions={yours}
               total={rows.length}
               query={query}
@@ -197,7 +176,7 @@ export function MissionHome({ onOpenSession, onBrowseProjects, start, freshInsta
               projectLabel={projectLabel}
               onOpen={open}
               onRename={rename}
-              onBrowseProjects={simple ? undefined : onBrowseProjects}
+              onBrowseProjects={onBrowseProjects}
             />}
           </div>
         </div>
@@ -277,6 +256,8 @@ function NeedsYouQueue({
 }) {
   const [index, setIndex] = useState(0)
   const answering = useRef(new Set<string>())
+  const deviceId = useDeviceId()
+  const machine = useMachines().find((entry) => entry.id === deviceId)?.name ?? deviceId
   const at = Math.min(index, queue.length - 1)
   const request = queue[at]!
   const session = byId.get(request.sessionId)
@@ -325,13 +306,15 @@ function NeedsYouQueue({
             waiting {formatRelativeTime(new Date(request.since).toISOString())}
           </span>
         </div>
-        <p className="px-0.5 text-xs text-muted-foreground">{KIND_LABEL[request.kind]}</p>
-        <HomeRequestPrompt key={homeRequestId(request)} request={request} input={input} canAnswer={canAnswer(request.sessionId)} onOpen={() => onOpen(request.sessionId)} />
+        <p className="break-words px-0.5 text-xs text-muted-foreground">
+          {KIND_LABEL[request.kind]} · {machine}{session && <> · {sessionGroupKey(session)}</>}
+        </p>
+        <HomeRequestPrompt key={request.sessionId + ":" + homeRequestId(request)} request={request} input={input} canAnswer={canAnswer(request.sessionId)} onOpen={() => onOpen(request.sessionId)} />
       </div>
       {queue.length > 1 && (
         <ol className="mt-3 flex flex-col" aria-label="Also waiting">
           {queue.map((other, position) => position === at ? null : (
-            <li key={homeRequestId(other)}>
+            <li key={other.sessionId + ":" + homeRequestId(other)}>
               <button
                 type="button"
                 onClick={() => setIndex(position)}
@@ -366,6 +349,7 @@ function rowDot(entry: HomeSession): string | null {
 }
 
 function YourSessions({
+  results,
   sessions,
   total,
   query,
@@ -377,6 +361,7 @@ function YourSessions({
   onRename,
   onBrowseProjects,
 }: {
+  results?: React.ReactNode
   sessions: HomeSession[]
   total: number
   query: string
@@ -395,7 +380,7 @@ function YourSessions({
   }
   return (
     <section aria-label="Your sessions" className="flex min-w-0 flex-col lg:min-h-0 lg:flex-1">
-      <SectionHeading title="Your sessions" count={searching ? sessions.length : total}>
+      <SectionHeading title="Your sessions" count={total}>
         <div className="relative w-full max-w-64">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input
@@ -423,7 +408,7 @@ function YourSessions({
           </Button>
         )}
       </SectionHeading>
-      {sessions.length === 0 ? (
+      {results ? <div className="min-h-64 flex-1 lg:min-h-0">{results}</div> : sessions.length === 0 ? (
         <Empty>
           <EmptyHeader>
             <EmptyDescription>
@@ -474,7 +459,7 @@ function SessionRow({
         {entry.counts ? (
           <>
             {entry.counts.working > 0 && <span><span className="font-medium text-foreground tabular-nums">{entry.counts.working}</span> working</span>}
-            {entry.counts.needsYou > 0 && <span className="text-warning"><span className="font-medium tabular-nums">{entry.counts.needsYou}</span> need you</span>}
+            {entry.counts.needsYou > 0 && <span className="text-warning"><span className="font-medium tabular-nums">{entry.counts.needsYou}</span> blocked</span>}
             <span><span className="font-medium text-foreground tabular-nums">{entry.counts.size}</span> in crew</span>
           </>
         ) : (
@@ -486,7 +471,7 @@ function SessionRow({
           <Badge variant="outline" className="shrink-0">#{entry.landed.number}</Badge>
         )}
         <span className="truncate">
-          {entry.landed ? `${entry.landed.title ?? "Pull request"} · ${nameOf(entry.landed.by.sessionId) ?? ""}` : session.lastUserMessage ?? ""}
+          {entry.landed ? `${entry.landed.title ?? "Pull request"} · ${nameOf(entry.landed.by.sessionId) ?? ""}` : session.lastUserMessage === title ? session.gitBranch : session.lastUserMessage ?? ""}
         </span>
       </span>
       <span className="text-[11px] tabular-nums text-muted-foreground/80">

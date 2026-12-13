@@ -572,3 +572,16 @@ describe("findRealAgentBrowser", () => {
     expect(findRealAgentBrowser({})).toBeNull()
   })
 })
+
+it.skipIf(process.platform === "win32")("holds the named profile only while manual control is active", () => {
+  const env = { HOME: root, PATH: process.env.PATH ?? "", COGPIT_BROWSER_HOME: home, COGPIT_SESSION_ID: "s1" }
+  const profile = join(home, "profiles", "shop")
+  mkdirSync(profile, { recursive: true })
+  const lease = join(profile, ".manual-until")
+  const command = ["--session", "shop", "snapshot"]
+  writeFileSync(lease, String(Math.floor(Date.now() / 1000) + 120))
+  expect(spawnShim(shimFile, command, env).stderr).toContain("taken over")
+  expect(spawnShim(shimFile, ["snapshot"], env).status).toBe(0)
+  writeFileSync(lease, "0")
+  expect(spawnShim(shimFile, command, env).status).toBe(0)
+})

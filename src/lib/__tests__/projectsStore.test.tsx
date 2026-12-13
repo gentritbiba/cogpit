@@ -1,6 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ProjectInfo } from "@/components/Dashboard/types"
+import type { ProjectInfo } from "@/lib/projectsStore"
 import { __resetProjectsStoreForTest, loadProjects, useProjects } from "@/lib/projectsStore"
 import { clearSessionListCache, sessionListCacheKeys, writeCachedList } from "@/lib/sessionListCache"
 import { REFUSED_RETRY_MS, __resetSessionListEventsForTest } from "@/lib/sessionListEvents"

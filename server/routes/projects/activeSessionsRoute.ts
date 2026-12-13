@@ -127,6 +127,7 @@ interface ActiveSessionsRequest {
   totalLimit: number
   /** Optional: load sessions for a specific project only (used by "show more") */
   projectFilter: string
+  offset: number | null
   includeArchived: boolean
 }
 
@@ -138,6 +139,7 @@ function readActiveSessionsRequest(params: URLSearchParams): ActiveSessionsReque
     perProject: Math.min(parseInt(params.get("perProject") || String(DEFAULT_PER_PROJECT), 10), 100),
     perProjectIsCap: params.has("perProject"),
     totalLimit: Math.min(parseInt(params.get("limit") || String(search ? 50 : DEFAULT_TOTAL), 10), 200),
+    offset: params.has("offset") ? Math.max(0, Number.parseInt(params.get("offset")!, 10) || 0) : null,
     projectFilter: params.get("project")?.trim() || "",
     // Archived sessions stay out of the default list so they never crowd the
     // per-project cap; a search always looks through them.
@@ -217,6 +219,8 @@ async function buildActiveSessions(
     headers["X-Cogpit-PR-Index-Total"] = String(pullRequestIndex.total)
   }
 
+  const paged = !search && (Boolean(projectFilter) || request.offset !== null)
+  const offset = paged ? Math.min(request.offset ?? 0, candidates.length) : 0
   const rule: PoolRule = pullRequestSearch && pullRequestIndex
     ? {
         limit: Infinity,
@@ -225,15 +229,19 @@ async function buildActiveSessions(
         ) === true,
       }
     : search ? { limit: SEARCH_POOL }
-    // Loading more for a specific project — use totalLimit directly
-    : projectFilter ? { limit: totalLimit }
+    // Page the visible rows before reading transcript metadata.
+    : paged ? { limit: offset + totalLimit + 1 }
     // Left unset, the per-project cap only keeps one project from crowding out
     // the rest; an explicit perProject stays a hard cap.
     : { limit: totalLimit, perProject, fill: !request.perProjectIsCap }
-  const scanPool = [
-    ...await selectPool(visibleLive ?? visibleInOrder(live, check, listedSession), rule),
-    ...await selectPool(archivedPool, rule),
+  const pools = [
+    await selectPool(visibleLive ?? visibleInOrder(live, check, listedSession), rule),
+    await selectPool(archivedPool, rule),
   ]
+  if (paged && pools.some((pool) => pool.length > offset + totalLimit)) {
+    headers["X-Cogpit-Next-Offset"] = String(offset + totalLimit)
+  }
+  const scanPool = pools.flatMap((pool) => paged ? pool.slice(offset, offset + totalLimit) : pool)
 
   // Second pass: read metadata (+ search) in parallel for speed
   const query: ActiveSessionQuery = {

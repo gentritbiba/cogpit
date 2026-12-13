@@ -15,7 +15,7 @@ import type { useProcessPanel } from "@/hooks/useProcessPanel"
 import type { useSessionActions } from "@/hooks/useSessionActions"
 import type { TodoProgress } from "@/hooks/useTodoProgress"
 import type { useWorktrees } from "@/hooks/useWorktrees"
-import type { BuiltInEditorRequest, ProjectRef } from "@/lib/fileOpener"
+import type { BuiltInEditorRequest } from "@/lib/fileOpener"
 
 export type DesktopPanels = Pick<
   ReturnType<typeof usePanelState>,
@@ -114,8 +114,6 @@ export interface DesktopProject {
   projectFilesRoot: string | undefined
   projectFilesRequest: BuiltInEditorRequest | null
   launchTerminalRequest: number
-  /** Project a pending (not yet started) session would run in. */
-  pendingProject: ProjectRef
   onOpenTerminal: () => void
   onToggleIntegratedTerminal: () => void
   onTogglePreview: () => void

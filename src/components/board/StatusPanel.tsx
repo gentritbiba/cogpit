@@ -2,7 +2,6 @@ import { useEffect, useState } from "react"
 import { ArrowUpRight, ChevronRight, ListChecks, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { FilterChip, FilterChipCount } from "@/components/ui/filter-chip"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useSessionBoards } from "@/hooks/useSessionBoards"
 import { useSessionNamer } from "@/hooks/useSessionNamer"
@@ -12,33 +11,23 @@ import { cn } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import type { ListedBoard } from "../../../shared/contracts/board"
 import { BoardItemText } from "./BoardItemText"
-import { filledSections, needsYouCount, needsYouLabel, TONE_DOT, TONE_TEXT } from "./boardView"
+import { filledSections, warningCount, warningLabel, TONE_DOT, TONE_TEXT } from "./boardView"
 import { useStatusPanel } from "./StatusPanelContext"
 
-type Scope = "crew" | "all"
 
 const CLOCK_TICK_MS = 30_000
 
-/**
- * What each agent says about its own work, read without opening its
- * conversation: the session the panel leads with, open, and every other
- * board in its crew or on this machine, newest first.
- */
 export function StatusPanel({ context, closePanel }: WorkspacePanelProps) {
   const boards = useSessionBoards()
   const statusPanel = useStatusPanel()
   const nameOf = useSessionNamer()
-  const [scope, setScope] = useState<Scope>("crew")
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   useClockTick()
 
   const focusId = statusPanel?.target ?? context.sessionId ?? null
   const focus = focusId ? boards.get(focusId) ?? null : null
   const crewRoot = focus?.rootId ?? context.crew?.rootId ?? focusId
-  const all = [...boards.values()]
-  const crew = all.filter((board) => board.rootId === crewRoot)
-  const shownScope: Scope = crew.length > 0 ? scope : "all"
-  const listed = shownScope === "crew" ? crew : all
+  const listed = [...boards.values()].filter((board) => board.rootId === crewRoot || board.sessionId === focusId)
   const ordered = focus && listed.includes(focus) ? [focus, ...listed.filter((board) => board !== focus)] : listed
   const label = (board: ListedBoard) => nameOf(board.sessionId) ?? board.name ?? `Session ${board.sessionId.slice(0, 8)}`
 
@@ -52,17 +41,7 @@ export function StatusPanel({ context, closePanel }: WorkspacePanelProps) {
     <aside aria-label="Status" className="flex size-full min-h-0 flex-col bg-canvas">
       <div className="flex h-10 shrink-0 items-center gap-1.5 px-3">
         <ListChecks aria-hidden="true" className="size-4 text-muted-foreground" />
-        <h2 className="mr-1 text-sm font-medium">Status</h2>
-        {all.length > 0 && (
-          <div role="group" aria-label="Which statuses" className="flex min-w-0 items-center gap-0.5">
-            <FilterChip pressed={shownScope === "crew"} disabled={crew.length === 0} onClick={() => setScope("crew")}>
-              Crew <FilterChipCount>{crew.length}</FilterChipCount>
-            </FilterChip>
-            <FilterChip pressed={shownScope === "all"} onClick={() => setScope("all")}>
-              All <FilterChipCount>{all.length}</FilterChipCount>
-            </FilterChip>
-          </div>
-        )}
+        <h2 className="mr-1 text-sm font-medium">Session notes</h2>
         <div className="flex-1" />
         <Button variant="ghost" size="icon-sm" onClick={closePanel} aria-label="Close status">
           <X data-icon="inline-start" />
@@ -74,8 +53,7 @@ export function StatusPanel({ context, closePanel }: WorkspacePanelProps) {
             <EmptyMedia variant="icon"><ListChecks /></EmptyMedia>
             <EmptyTitle>No status yet</EmptyTitle>
             <EmptyDescription>
-              Agents publish what they are doing with <code className="font-mono text-[11px]">cogpit-session board set</code>,
-              and it shows here.
+              No updates from this session or its crew.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -108,7 +86,7 @@ function StatusCard({ board, name, open, focused, onToggle }: {
   onToggle?: () => void
 }) {
   const sections = filledSections(board)
-  const needsYou = needsYouCount(board)
+  const warnings = warningCount(board)
   const title = board.title ?? sections[0]?.title ?? "Status"
   const summary = (
     <>
@@ -122,10 +100,10 @@ function StatusCard({ board, name, open, focused, onToggle }: {
         <span className="font-medium text-foreground">{title}</span>
         <span className="text-muted-foreground"> · {name}</span>
       </span>
-      {!open && needsYou > 0 && (
-        <span className="flex shrink-0 items-center gap-1 font-medium tabular-nums text-warning" aria-label={needsYouLabel(needsYou)}>
+      {!open && warnings > 0 && (
+        <span className="flex shrink-0 items-center gap-1 font-medium tabular-nums text-warning" aria-label={warningLabel(warnings)}>
           <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
-          {needsYou}
+          {warnings}
         </span>
       )}
       {!open && board.progress && (

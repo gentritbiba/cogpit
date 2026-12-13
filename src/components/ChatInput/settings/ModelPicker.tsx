@@ -9,7 +9,6 @@ import { useCapability } from "@/hooks/useCapability"
 import { capabilitiesFor, type AgentKind } from "@/lib/agents"
 import { refreshAgentAvailability } from "@/lib/agents/availability"
 import { loadModelCatalog } from "@/hooks/useModelOptions"
-import { useSimpleView } from "@/lib/simpleView"
 import { cn, type ServiceTierOption } from "@/lib/utils"
 import { SettingsSlider } from "./SettingsSlider"
 import { AGENT_OPTIONS, useProviderOptions } from "./modelOptions"
@@ -81,11 +80,10 @@ export function ModelPicker({
   // A row for every option the provider has, greyed out when the selected
   // model lacks it, so switching models explains what changed instead of
   // silently dropping a control.
-  const [simple] = useSimpleView()
   const showEffort = capabilities.reasoningEffort
-  const showContext = !simple && capabilities.configurableContextWindow && !!onContextWindowTokensChange
-  const showFast = !simple && capabilities.fastTier
-  const showUltracode = !simple && capabilities.ultracode
+  const showContext = capabilities.configurableContextWindow && !!onContextWindowTokensChange
+  const showFast = capabilities.fastTier
+  const showUltracode = capabilities.ultracode
   const fastAvailable = !!fastTier && !!onFastModeEnabledChange
   const ultracodeAvailable = !!onUltracodeEnabledChange
   const fastOn = fastModeEnabled && fastAvailable
@@ -116,6 +114,7 @@ export function ModelPicker({
       >
         {ProviderIcon && <ProviderIcon data-icon="inline-start" />}
         <span className="flex min-w-0 items-center gap-1">
+          {isNewSession && <span className="hidden shrink-0 sm:inline">{providerLabel} ·</span>}
           <span className="truncate">{modelLabel}</span>
           {selectedEffortOption && (
             <>

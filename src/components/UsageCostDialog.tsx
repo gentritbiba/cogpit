@@ -8,6 +8,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/Spinner"
+import { SessionCostPanel } from "./stats/SessionCostPanel"
+import { useSessionControlsOptional } from "@/contexts/SessionContext"
 import { useUsageCost } from "@/hooks/useUsageCost"
 import { cn } from "@/lib/utils"
 import { formatCost, formatTokenCount } from "@/lib/format"
@@ -379,6 +381,9 @@ interface UsageCostDialogProps {
 /** Raw API-equivalent spend across all sessions. Opened from the overflow menu. */
 export function UsageCostDialog({ open, onOpenChange }: UsageCostDialogProps) {
   const [days, setDays] = useState<number>(30)
+  const [currentOnly, setCurrentOnly] = useState(false)
+  const source = useSessionControlsOptional()?.sessionSource
+  const current = currentOnly && source
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -388,16 +393,18 @@ export function UsageCostDialog({ open, onOpenChange }: UsageCostDialogProps) {
             <div>
               <DialogTitle>API usage</DialogTitle>
               <DialogDescription>
-                What this machine's agent usage would cost at raw API prices.
+                {current ? "Usage for the open session and visible subagents." : "Estimated API costs across this machine."}
               </DialogDescription>
             </div>
-            <div className="flex rounded-md border p-0.5">
+            <div className="flex flex-wrap rounded-md border p-0.5">
+              {source && <Button size="xs" aria-pressed={!!current} variant={current ? "secondary" : "ghost"}
+                onClick={() => setCurrentOnly(true)}>This session</Button>}
               {WINDOW_OPTIONS.map((option) => (
                 <Button
                   key={option.days}
-                  variant={days === option.days ? "secondary" : "ghost"}
+                  variant={!current && days === option.days ? "secondary" : "ghost"}
                   size="xs"
-                  onClick={() => setDays(option.days)}
+                  onClick={() => { setCurrentOnly(false); setDays(option.days) }}
                 >
                   {option.label}
                 </Button>
@@ -405,7 +412,9 @@ export function UsageCostDialog({ open, onOpenChange }: UsageCostDialogProps) {
             </div>
           </div>
         </DialogHeader>
-        {open && <UsageCostBody days={days} />}
+        {open && (current
+          ? <SessionCostPanel key={current.dirName + "/" + current.fileName} dirName={current.dirName} fileName={current.fileName} revision="dialog" />
+          : <UsageCostBody days={days} />)}
       </DialogContent>
     </Dialog>
   )

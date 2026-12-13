@@ -214,7 +214,7 @@ describe("CommandPalette", () => {
     await user.click(screen.getByText("Duplicate this session"))
     await user.click(screen.getByText("Copy resume command"))
     await user.click(screen.getByText("Find in conversation"))
-    await user.click(screen.getByText("Kill all agent processes"))
+    await user.click(screen.getByText("Review emergency stop…"))
 
     expect(props.onDuplicateSession).toHaveBeenCalledOnce()
     expect(props.onCopyResumeCommand).toHaveBeenCalledOnce()
@@ -228,7 +228,7 @@ describe("CommandPalette", () => {
     expect(screen.queryByText("Duplicate this session")).not.toBeInTheDocument()
     expect(screen.queryByText("Copy resume command")).not.toBeInTheDocument()
     expect(screen.queryByText("Find in conversation")).not.toBeInTheDocument()
-    expect(screen.queryByText("Kill all agent processes")).not.toBeInTheDocument()
+    expect(screen.queryByText("Review emergency stop…")).not.toBeInTheDocument()
   })
 
   it("always offers device management so the first device can be added without the header switcher", async () => {

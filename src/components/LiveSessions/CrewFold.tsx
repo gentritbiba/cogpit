@@ -51,7 +51,7 @@ export function CrewFold({
 }: CrewFoldProps) {
   const [showAllDone, setShowAllDone] = useState(false)
   const fold = open ? foldOrder(host, members, statusOf) : null
-  const summary = `Crew of ${counts.size}${counts.needsYou ? `, ${counts.needsYou} need you` : ""}${counts.working ? `, ${counts.working} working` : ""}`
+  const summary = `Crew of ${counts.size}${counts.needsYou ? `, ${counts.needsYou} blocked` : ""}${counts.working ? `, ${counts.working} working` : ""}`
 
   return (
     <div data-crew-fold className="mx-3 mb-2 ml-[26px] border-t border-border/60 pt-1.5">
@@ -65,7 +65,7 @@ export function CrewFold({
         <ChevronRight className={cn("size-3 shrink-0 transition-transform duration-150", open && "rotate-90")} aria-hidden="true" />
         <span className="font-medium text-foreground">Crew</span>
         <span className="tabular-nums">· {counts.size}</span>
-        {counts.needsYou > 0 && <span className="tabular-nums text-warning">· {counts.needsYou} need you</span>}
+        {counts.needsYou > 0 && <span className="tabular-nums text-warning">· {counts.needsYou} blocked</span>}
         {counts.working > 0 && <span className="tabular-nums">· {counts.working} working</span>}
       </button>
       {fold && (

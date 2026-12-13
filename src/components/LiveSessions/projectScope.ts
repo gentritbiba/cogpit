@@ -47,7 +47,7 @@ export function projectScopeOptions(
   sessions: ActiveSessionInfo[],
   procBySession: Map<string, RunningProcess>,
   projectNames: Record<string, string>,
-  needsYou: ReadonlySet<string>,
+  requestCounts: ReadonlyMap<string, number>,
   crewOf: ReadonlyMap<string, readonly ActiveSessionInfo[]> = new Map(),
 ): ProjectScopeOption[] {
   return [...groupByProject(sessions).entries()].map(([key, group]) => {
@@ -60,7 +60,7 @@ export function projectScopeOptions(
       dirNames: [...new Set(group.map((s) => s.dirName))],
       total: group.length,
       live: countLiveSessions(group, procBySession),
-      needsYou: group.filter((s) => needsYou.has(s.sessionId)).length,
+      needsYou: group.reduce((sum, session) => sum + (requestCounts.get(session.sessionId) ?? 0), 0),
       worktrees: worktreeCount(group),
       crews: group.filter((s) => crewOf.has(s.sessionId)).length,
     }

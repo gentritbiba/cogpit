@@ -13,6 +13,8 @@ export const SessionBrowser = memo(function SessionBrowser({
   defaultAgentKind,
   creatingSession,
   isMobile,
+  historyProject,
+  externalSearch,
   onDuplicateSession,
   onDeleteSession,
   pendingSession,
@@ -24,11 +26,12 @@ export const SessionBrowser = memo(function SessionBrowser({
     <aside
       className={cn(
         "flex h-full shrink-0 flex-col bg-sidebar",
-        isMobile ? "w-full" : "w-80",
+        isMobile || historyProject !== undefined ? "w-full" : "w-80",
       )}
       aria-label="Session browser"
     >
       <LiveSessions
+        historyProject={historyProject} externalSearch={externalSearch}
         activeSessionKey={activeSessionKey}
         onSelectSession={onSelectSession}
         onOpenQuoteSource={onOpenQuoteSource}

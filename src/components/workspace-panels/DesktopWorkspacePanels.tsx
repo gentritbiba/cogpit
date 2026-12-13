@@ -14,11 +14,7 @@ import {
   BuiltInPanelServicesProvider,
   type BuiltInPanelServices,
 } from "./BuiltInPanelServices"
-import {
-  WorkspaceActivityBar,
-  WorkspacePanelHost,
-  type WorkspaceActivityAction,
-} from "./WorkspaceActivityBar"
+import { WorkspacePanelHost } from "./WorkspaceActivityBar"
 
 interface DesktopWorkspacePanelsProps {
   children: ReactNode
@@ -27,11 +23,6 @@ interface DesktopWorkspacePanelsProps {
   activePanel: RegisteredWorkspacePanel | null
   services: BuiltInPanelServices
   onClosePanel: () => void
-  onTogglePanel: (panelId: string) => void
-  actions?: readonly WorkspaceActivityAction[]
-  railFooter?: ReactNode
-  /** Names under the rail's icons. */
-  labelled?: boolean
 }
 
 function mainPanelDefaultSize(panelSize?: string): string {
@@ -48,54 +39,38 @@ export function DesktopWorkspacePanels({
   activePanel,
   services,
   onClosePanel,
-  onTogglePanel,
-  actions,
-  railFooter,
-  labelled,
 }: DesktopWorkspacePanelsProps) {
   useReportFeature(panelFeature(activePanel?.id), activePanel !== null)
   return (
-    <>
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 w-auto flex-1">
-        <ResizablePanel
-          defaultSize={activePanel
-            ? mainPanelDefaultSize(activePanel.defaultSize)
-            : "100%"}
-          minSize="320px"
-        >
-          {children}
-        </ResizablePanel>
+    <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 w-auto flex-1">
+      <ResizablePanel
+        defaultSize={activePanel
+          ? mainPanelDefaultSize(activePanel.defaultSize)
+          : "100%"}
+        minSize="320px"
+      >
+        {children}
+      </ResizablePanel>
 
-        {activePanel && (
-          <>
-            <ResizableHandle withHandle />
-            <ResizablePanel
-              defaultSize={activePanel.defaultSize ?? "36%"}
-              minSize={activePanel.minSize ?? "300px"}
-              maxSize={activePanel.maxSize ?? "70%"}
-            >
-              <BuiltInPanelServicesProvider value={services}>
-                <WorkspacePanelHost
-                  panels={panels}
-                  context={context}
-                  activePanelId={activePanel.id}
-                  onClosePanel={onClosePanel}
-                />
-              </BuiltInPanelServicesProvider>
-            </ResizablePanel>
-          </>
-        )}
-      </ResizablePanelGroup>
-
-      <WorkspaceActivityBar
-        panels={panels}
-        context={context}
-        activePanelId={activePanel?.id ?? null}
-        onTogglePanel={onTogglePanel}
-        actions={actions}
-        footer={railFooter}
-        labelled={labelled}
-      />
-    </>
+      {activePanel && (
+        <>
+          <ResizableHandle withHandle />
+          <ResizablePanel
+            defaultSize={activePanel.defaultSize ?? "36%"}
+            minSize={activePanel.minSize ?? "300px"}
+            maxSize={activePanel.maxSize ?? "70%"}
+          >
+            <BuiltInPanelServicesProvider value={services}>
+              <WorkspacePanelHost
+                panels={panels}
+                context={context}
+                activePanelId={activePanel.id}
+                onClosePanel={onClosePanel}
+              />
+            </BuiltInPanelServicesProvider>
+          </ResizablePanel>
+        </>
+      )}
+    </ResizablePanelGroup>
   )
 }

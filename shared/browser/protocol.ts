@@ -11,12 +11,14 @@ export type BrowserClientMessage =
   | { type: "back" } | { type: "forward" } | { type: "reload" }
   | { type: "follow"; targetId: string }
   | { type: "close-tab"; targetId: string }
+  | { type: "takeover"; enabled: boolean }
   | { type: "launch"; url: string }
 
 export interface BrowserTab { targetId: string; url: string; title: string }
 
 export type BrowserServerMessage =
   | { type: "status"; state: "not-installed" | "stopped" | "connecting" | "live"; session: string; message?: string }
+  | { type: "control"; owner: "you" | "other" | "shared" }
   | { type: "tabs"; tabs: BrowserTab[]; followed: string | null }
   | { type: "page"; targetId: string; url: string; title: string; canGoBack: boolean; canGoForward: boolean }
   | { type: "error"; message: string }
@@ -57,6 +59,7 @@ const CLIENT_MESSAGE_FIELDS: { [T in ClientMessageType]: FieldChecks<ClientMessa
   reload: {},
   follow: { targetId: string },
   "close-tab": { targetId: (value) => string(value) && (value as string).trim().length > 0 },
+  takeover: { enabled: (value) => typeof value === "boolean" },
   launch: { url },
 }
 

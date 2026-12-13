@@ -963,7 +963,7 @@ export function buildTurnsWithStarts(messages: RawMessage[]): BuiltTurns {
       current.attribution = mergeAttribution(current.attribution, msg)
       // Only merge usage once per unique message ID (deduplication)
       const msgId = msg.message.id
-      if (!seenMessageIds.has(msgId)) {
+      if (msg.message.usage && !seenMessageIds.has(msgId)) {
         seenMessageIds.add(msgId)
         current.tokenUsage = mergeTokenUsage(current.tokenUsage, msg.message.usage)
       }

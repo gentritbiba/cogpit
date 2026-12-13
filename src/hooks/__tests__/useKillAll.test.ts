@@ -1,113 +1,41 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { describe, it, expect, vi, beforeEach } from "vitest"
 import { renderHook, act } from "@testing-library/react"
-
-vi.mock("@/lib/auth", () => ({
-  authFetch: vi.fn(),
-}))
-
+import { toast } from "sonner"
 import { authFetch } from "@/lib/auth"
 import { useKillAll } from "../useKillAll"
 
-const mockedAuthFetch = vi.mocked(authFetch)
+vi.mock("@/lib/auth", () => ({ authFetch: vi.fn() }))
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+const request = vi.mocked(authFetch)
+const processes = [{ pid: 3, sessionId: "a", managed: true }, { pid: 4, managed: false }]
+beforeEach(() => { vi.resetAllMocks() })
 
-describe("useKillAll", () => {
-  beforeEach(() => {
-    vi.resetAllMocks()
-    vi.useFakeTimers()
+describe("emergency stop", () => {
+  it("only previews managed work until explicit confirmation", async () => {
+    request.mockResolvedValueOnce(Response.json(processes))
+    const { result } = renderHook(useKillAll)
+    await act(() => result.current.handleKillAll())
+    expect(result.current.review?.processes).toEqual([processes[0]])
+    act(() => result.current.cancelStop())
+    await act(() => result.current.confirmStop())
+    expect(request).toHaveBeenCalledTimes(1)
   })
-
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it("returns initial state with killing=false", () => {
-    const { result } = renderHook(() => useKillAll())
-    expect(result.current.killing).toBe(false)
-    expect(typeof result.current.handleKillAll).toBe("function")
-  })
-
-  it("sets killing=true immediately when handleKillAll is called", async () => {
-    mockedAuthFetch.mockResolvedValue(new Response())
-
-    const { result } = renderHook(() => useKillAll())
-
-    await act(async () => {
-      result.current.handleKillAll()
-    })
-
-    // killing is true until the 1500ms timeout fires
-    expect(result.current.killing).toBe(true)
-  })
-
-  it("calls authFetch with POST /api/kill-all", async () => {
-    mockedAuthFetch.mockResolvedValue(new Response())
-
-    const { result } = renderHook(() => useKillAll())
-
-    await act(async () => {
-      result.current.handleKillAll()
-    })
-
-    expect(mockedAuthFetch).toHaveBeenCalledWith("/api/kill-all", {
-      method: "POST",
-    })
-  })
-
-  it("resets killing to false after 1500ms timeout", async () => {
-    mockedAuthFetch.mockResolvedValue(new Response())
-
-    const { result } = renderHook(() => useKillAll())
-
-    await act(async () => {
-      result.current.handleKillAll()
-    })
-
-    expect(result.current.killing).toBe(true)
-
-    act(() => {
-      vi.advanceTimersByTime(1500)
-    })
-
+  it("reports interrupt failures and surviving sessions even on a 200", async () => {
+    request.mockResolvedValueOnce(Response.json(processes))
+      .mockResolvedValueOnce(Response.json({ success: false, nativeInterruptFailures: 1 }))
+      .mockResolvedValueOnce(Response.json(processes))
+    const { result } = renderHook(useKillAll)
+    await act(() => result.current.handleKillAll())
+    await act(() => result.current.confirmStop())
+    expect(request).toHaveBeenCalledWith("/api/kill-all", expect.objectContaining({ method: "POST" }))
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("1 failed"), expect.objectContaining({ description: "Still running: a" }))
     expect(result.current.killing).toBe(false)
   })
-
-  it("resets killing after timeout even when authFetch rejects", async () => {
-    mockedAuthFetch.mockRejectedValue(new Error("Network error"))
-
-    const { result } = renderHook(() => useKillAll())
-
-    await act(async () => {
-      result.current.handleKillAll()
-    })
-
-    expect(result.current.killing).toBe(true)
-
-    act(() => {
-      vi.advanceTimersByTime(1500)
-    })
-
-    expect(result.current.killing).toBe(false)
-  })
-
-  it("does not reset killing before 1500ms", async () => {
-    mockedAuthFetch.mockResolvedValue(new Response())
-
-    const { result } = renderHook(() => useKillAll())
-
-    await act(async () => {
-      result.current.handleKillAll()
-    })
-
-    act(() => {
-      vi.advanceTimersByTime(1000)
-    })
-
-    expect(result.current.killing).toBe(true)
-
-    act(() => {
-      vi.advanceTimersByTime(500)
-    })
-
-    expect(result.current.killing).toBe(false)
+  it("does not proceed after a failed preview", async () => {
+    request.mockRejectedValueOnce(new Error())
+    const { result } = renderHook(useKillAll)
+    await act(() => result.current.handleKillAll())
+    expect(result.current.review).toBeNull()
+    expect(toast.error).toHaveBeenCalled()
   })
 })

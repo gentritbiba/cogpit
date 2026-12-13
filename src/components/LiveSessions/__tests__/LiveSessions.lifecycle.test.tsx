@@ -861,7 +861,7 @@ describe("LiveSessions across every project", () => {
       fireEvent.click(screen.getByRole("button", { name: "Load older sessions" }))
     })
 
-    expect(mocks.authFetch).toHaveBeenCalledWith("/api/active-sessions?limit=200&perProject=100")
+    expect(mocks.authFetch).toHaveBeenCalledWith("/api/active-sessions?limit=200&offset=0")
     expect(screen.getAllByTestId(/^card-/).map((card) => card.getAttribute("data-testid"))).toEqual(["card-app-1", "card-lib-old"])
   })
 })
@@ -1025,7 +1025,7 @@ describe("LiveSessions list filter", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Load older sessions" }))
     })
-    expect(mocks.authFetch).toHaveBeenCalledWith("/api/active-sessions?limit=200&perProject=100&filter=narrow")
+    expect(mocks.authFetch).toHaveBeenCalledWith("/api/active-sessions?limit=200&offset=0&filter=narrow")
   })
 
   it("shows the edition's empty state for a list the filter left empty", async () => {

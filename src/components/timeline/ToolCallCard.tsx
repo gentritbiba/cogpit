@@ -1,3 +1,4 @@
+import { WatchBrowser } from "@/components/BrowserPanel/WatchBrowser"
 import { useMemo, memo, useId } from "react"
 import {
   ChevronRight,
@@ -264,6 +265,7 @@ function ToolCallCardBody({
 
   return (
     <div className="min-w-0" data-tool-call-id={toolCall.id} data-scroll-anchor="">
+      <div className="flex items-center gap-1">
       <button
         type="button"
         className={cn(
@@ -315,6 +317,8 @@ function ToolCallCardBody({
         <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[transform,opacity] group-hover/tool:opacity-100 group-focus-visible/tool:opacity-100", showPanel && "rotate-90 opacity-100")} aria-hidden="true" />
         {timeLabel && <time className="sr-only" dateTime={timeIso}>{timeLabel}</time>}
       </button>
+      <WatchBrowser call={toolCall} />
+      </div>
 
       {hasImagePreview && (
         <LocalImage

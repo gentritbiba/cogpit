@@ -87,15 +87,4 @@ describe("the composer's connections", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "OPEN_EXTENSION_VIEW", id: "connections" })
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Session controls" })).not.toBeInTheDocument())
   })
-
-  it("stay in the simple view", async () => {
-    localStorage.setItem("cogpit:simple-view", "1")
-    try {
-      renderSettings()
-
-      expect(await screen.findByRole("button", { name: "Connections" })).toBeInTheDocument()
-    } finally {
-      localStorage.removeItem("cogpit:simple-view")
-    }
-  })
 })

@@ -2,9 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react"
 import { CalendarClock, FileCode2, FolderTree, GitBranch, Globe, Library, ListChecks, Network, PanelRight } from "lucide-react"
 import { FileChangesPanel } from "@/components/FileChangesPanel"
 import { StatsPanel } from "@/components/StatsPanel"
-import { needsYouCount } from "@/components/board/boardView"
 import { Spinner } from "@/components/ui/Spinner"
-import { useSessionBoards } from "@/hooks/useSessionBoards"
 import {
   definePlugin,
   type WorkspacePanelIndicatorProps,
@@ -135,21 +133,6 @@ function StatusWorkspacePanel(props: WorkspacePanelProps) {
   return <Suspense fallback={<PanelFallback />}><StatusPanel {...props} /></Suspense>
 }
 
-/** A dot on the rail while a status in the open session's crew says something waits on the user. */
-function StatusIndicator({ context }: WorkspacePanelIndicatorProps) {
-  const boards = useSessionBoards()
-  const rootId = context.crew?.rootId ?? context.sessionId
-  const waiting = [...boards.values()].some((board) => board.rootId === rootId && needsYouCount(board) > 0)
-  if (!waiting) return null
-  return (
-    <span
-      role="status"
-      aria-label="A status says something waits on you"
-      className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-warning"
-    />
-  )
-}
-
 function CrewWorkspacePanel(props: WorkspacePanelProps) {
   return (
     <Suspense fallback={<PanelFallback />}>
@@ -169,7 +152,7 @@ function CrewIndicator({ context }: WorkspacePanelIndicatorProps) {
     return (
       <span
         role="status"
-        aria-label={`${crew.needsYou} ${crew.needsYou === 1 ? "session needs" : "sessions need"} you`}
+        aria-label={`${crew.needsYou} blocked ${crew.needsYou === 1 ? "member" : "members"}`}
         className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-warning px-1 text-[9px] font-semibold text-warning-foreground"
       >
         {crew.needsYou}
@@ -227,10 +210,10 @@ export const builtInWorkspacePlugin = definePlugin({
     },
     {
       id: "status",
-      title: "Status",
+      title: "Session notes",
       icon: ListChecks,
       component: StatusWorkspacePanel,
-      indicator: StatusIndicator,
+      when: (context) => context.sessionId !== null,
       order: 2,
       defaultSize: "30%",
       minSize: "320px",
@@ -304,7 +287,7 @@ export const builtInWorkspacePlugin = definePlugin({
     },
     {
       id: "session-info",
-      title: "Session details",
+      title: "Activity",
       icon: PanelRight,
       component: SessionInfoWorkspacePanel,
       order: 30,

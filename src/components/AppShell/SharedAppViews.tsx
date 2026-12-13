@@ -1,7 +1,8 @@
 import { lazy, Suspense, useState, type MutableRefObject, type ReactNode } from "react"
 import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Dashboard } from "@/components/Dashboard"
+import { ProjectPicker } from "@/components/home/HomeComposer"
+import { dirNameToPath, projectName } from "@/lib/format"
 import { SessionBrowser } from "@/components/session-browser"
 import { Spinner } from "@/components/ui/Spinner"
 import { useAppContext } from "@/contexts/AppContext"
@@ -56,6 +57,8 @@ interface ShellNavigation {
 interface PrimarySessionBrowserProps {
   navigation: ShellNavigation
   mobile?: boolean
+  historyProject?: string | null
+  externalSearch?: string
   headerActions?: ReactNode
 }
 
@@ -63,6 +66,8 @@ interface PrimarySessionBrowserProps {
 export function PrimarySessionBrowser({
   navigation,
   mobile = false,
+  historyProject,
+  externalSearch,
   headerActions,
 }: PrimarySessionBrowserProps) {
   const { sessionSource, actions } = useSessionControls()
@@ -87,49 +92,46 @@ export function PrimarySessionBrowser({
       liveSessionsRefreshRef={navigation.liveSessionsRefreshRef}
       onPrefetchSession={navigation.onPrefetchSession}
       isMobile={mobile}
+      historyProject={historyProject} externalSearch={externalSearch}
       headerActions={headerActions}
     />
   )
 }
 
-/** Canonical empty/home dashboard shared by desktop and mobile shells. */
-export function ProjectDashboard({ navigation }: { navigation: ShellNavigation }) {
-  const { state } = useAppContext()
-  const { actions } = useSessionControls()
-  return (
-    <Dashboard
-      onSelectSession={navigation.actions.handleDashboardSelect}
-      onOpenQuoteSource={actions.handleOpenQuoteSource}
-      onNewSession={navigation.onStartNewSession}
-      creatingSession={navigation.creatingSession}
-      selectedProjectDirName={state.dashboardProject}
-      onSelectProject={navigation.onSelectProject}
-      onDuplicateSession={navigation.handlers.handleDuplicateSessionByPath}
-      onDeleteSession={navigation.handlers.handleDeleteSession}
-    />
-  )
-}
-
-/** The home and its project history, shared by desktop and mobile shells. */
-export function MissionControlView({ navigation, showProjectHistory = false }: { navigation: ShellNavigation; showProjectHistory?: boolean }) {
+export function MissionControlView({ navigation, pendingComposer }: { navigation: ShellNavigation; pendingComposer?: ReactNode }) {
   const { state, config } = useAppContext()
   const [browsing, setBrowsing] = useState(false)
+  const dir = state.pendingDirName
+  const cwd = state.pendingCwd ?? (dir ? dirNameToPath(dir) : undefined)
+  const scoped = pendingComposer && dir ? (
+    <section aria-label="Start a session" className="flex flex-col gap-2">
+      <div>
+        <ProjectPicker defaultAgentKind={config.defaultAgentKind} project={{ dirName: dir, cwd, name: cwd ? projectName(cwd) : dir }}
+          onChoose={navigation.onStartNewSession} onChooseFolder={navigation.onStartNewFolder} anyListed primary={false} />
+      </div>
+      {pendingComposer}
+    </section>
+  ) : null
   return (
-    <Suspense fallback={<LazyViewFallback label="Loading Mission Control…" />}>
+    <Suspense fallback={<LazyViewFallback label="Loading Home…" />}>
       <div className="motion-session-enter flex min-h-0 flex-1 flex-col">
-        {browsing || (showProjectHistory && state.dashboardProject) ? (
-          <>
-            <div className="px-4 pt-12">
+        {browsing || state.dashboardProject ? (
+          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 pt-10">
+            <div className="mb-2">
               <Button variant="ghost" size="sm" onClick={() => { navigation.onSelectProject(null); setBrowsing(false) }}>
-                <ArrowLeft data-icon="inline-start" /> Mission Control
+                <ArrowLeft data-icon="inline-start" /> Back to Home
               </Button>
             </div>
-            <ProjectDashboard navigation={navigation} />
-          </>
+            <div className="min-h-0 flex-1">
+              <PrimarySessionBrowser navigation={navigation} historyProject={state.dashboardProject ?? null} />
+            </div>
+          </div>
         ) : (
           <MissionHome
             onOpenSession={navigation.actions.handleDashboardSelect}
+            searchResults={(query) => <PrimarySessionBrowser navigation={navigation} historyProject={null} externalSearch={query} />}
             onBrowseProjects={() => setBrowsing(true)}
+            scopedComposer={scoped}
             start={{ defaultAgentKind: config.defaultAgentKind, model: navigation.newSessionModel, onStart: navigation.onStartNewSessionWith }}
             freshInstall={config.freshInstall}
           />

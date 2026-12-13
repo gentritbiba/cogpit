@@ -95,11 +95,10 @@ describe("StatusPanel", () => {
     expect(member.getByRole("button", { expanded: true })).toBeInTheDocument()
   })
 
-  it("shows every agent's status on request, naming sessions the list does not carry by the name they were started with", async () => {
-    await renderPanel("pm", "pm")
-    fireEvent.click(screen.getByRole("button", { name: /^All/ }))
-    expect(screen.getAllByRole("article")).toHaveLength(3)
-    expect(screen.getByText(/Docs sweep/)).toBeInTheDocument()
+  it("never falls back to unrelated boards when the session has none", async () => {
+    await renderPanel("empty")
+    expect(screen.queryByRole("article")).toBeNull()
+    expect(screen.queryByRole("button", { name: /^All/ })).toBeNull()
   })
 
   it("leads with the session a row asked for and reveals the panel", async () => {
@@ -159,7 +158,7 @@ describe("status links", () => {
     )
     const line = await screen.findByRole("button", { name: "Show status: Release 52" })
     expect(line).toHaveTextContent("34/41")
-    expect(line).toHaveTextContent("2 need you")
+    expect(line).toHaveTextContent("2 notes")
     fireEvent.click(line)
     fireEvent.click(screen.getByRole("button", { name: "Show the status of STOREFRONT lead" }))
     expect(reveal).toHaveBeenCalledTimes(2)

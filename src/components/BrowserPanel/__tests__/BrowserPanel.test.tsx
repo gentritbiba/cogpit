@@ -2,6 +2,7 @@ import type { ComponentProps } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { BrowserTargetProvider, WatchBrowser } from "../WatchBrowser"
 import { BrowserPanel } from "@/components/BrowserPanel"
 import { InSession } from "@/__tests__/InSession"
 import type { UseBrowserSessions } from "@/hooks/useBrowserSessions"
@@ -91,6 +92,7 @@ function socketDouble(session: string | null): UseBrowserSocket {
     state: session === null ? null : { type: "status", state: socketState, session },
     page,
     tabs,
+    owner: "shared",
     followed: null,
     frame,
     lastFrameAt,
@@ -571,4 +573,21 @@ describe("BrowserPanel annotation", () => {
     await user.click(screen.getByRole("button", { name: "Annotate this frame for the message" }))
     expect(frozen.props).toBeNull()
   })
+})
+
+it("opens the requested profile and unique matching tab from a tool call", async () => {
+  const user = userEvent.setup()
+  browsers = [browserOf(), SHOP]
+  tabs = [{ targetId: "tab", url: "https://shop.test/", title: "Store" }]
+  const open = vi.fn()
+  const session = sessionDriving("agent-browser --session shop open https://shop.test")
+  render(<BrowserTargetProvider sessionId="cogpit-1" open={open}>
+    <WatchBrowser call={session.turns[0].toolCalls[0]} />{panel()}
+  </BrowserTargetProvider>)
+  await user.click(screen.getByRole("button", { name: "Watch · shop" }))
+  expect(open).toHaveBeenCalledWith("cogpit.browser")
+  expect(socketSessions.at(-1)).toBe("shop")
+  expect(send).toHaveBeenCalledWith({ type: "follow", targetId: "tab" })
+  await user.click(screen.getByRole("button", { name: "Take over" }))
+  expect(send).toHaveBeenCalledWith({ type: "takeover", enabled: true })
 })

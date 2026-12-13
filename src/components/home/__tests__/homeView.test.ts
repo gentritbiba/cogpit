@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { ActiveSessionInfo } from "@/components/LiveSessions/types"
 import type { MemberStatus } from "@/components/LiveSessions/crew"
-import { homeQueue, homeRequestId, homeSessionRows, homeSessions, recentHomeProjects, searchHomeSessions, type HomePending } from "../homeView"
+import { homeQueue, homeRequestId, homeSessionRows, homeSessions, recentHomeProjects, type HomePending } from "../homeView"
 
 const NOW = Date.parse("2026-10-07T16:00:00")
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString()
@@ -100,17 +100,5 @@ describe("homeSessions", () => {
     expect(homeSessions(homeSessionRows(week, statusOf), NOW)).toHaveLength(30)
     const sparse = [row("a", { lastActivityAt: ago(8 * 24 * 60) }), row("b", { lastActivityAt: ago(9 * 24 * 60) }), row("c", { lastActivityAt: ago(10 * 24 * 60) }), row("d", { lastActivityAt: ago(11 * 24 * 60) })]
     expect(homeSessions(homeSessionRows(sparse, statusOf), NOW).map((entry) => entry.session.sessionId)).toEqual(["a", "b", "c"])
-  })
-
-  it("searches every session by every word, keeping the newest first", () => {
-    const rows = homeSessionRows([
-      row("fresh", { lastActivityAt: ago(5), lastUserMessage: "fix the login form" }),
-      row("stale", { lastActivityAt: ago(60 * 24 * 60), gitBranch: "login-redesign" }),
-      row("other", { lastActivityAt: ago(10), lastUserMessage: "release notes" }),
-    ], statusOf)
-    const textOf = (entry: ReturnType<typeof homeSessionRows>[number]) => [entry.session.sessionId, entry.session.lastUserMessage, entry.session.gitBranch]
-    expect(searchHomeSessions(rows, "login", textOf).map((entry) => entry.session.sessionId)).toEqual(["fresh", "stale"])
-    expect(searchHomeSessions(rows, "LOGIN redesign", textOf).map((entry) => entry.session.sessionId)).toEqual(["stale"])
-    expect(searchHomeSessions(rows, "   ", textOf)).toEqual([])
   })
 })

@@ -118,11 +118,11 @@ describe("AttentionStrip", () => {
 describe("AttentionStrip crews", () => {
   const root = makeSession({ sessionId: "root", firstUserMessage: "Wave 3 coordinator", agentStatus: "completed", isActive: false })
 
-  it("lists a crew as its root, saying how many members wait and since when", () => {
+  it("counts requests separately and shows the oldest waiting time", () => {
     const longestWaitSince = new Date(Date.now() - 42 * 60_000).toISOString()
     render(
       <AttentionStrip
-        items={[{ session: root, reason: "crew", crew: { size: 15, needsYou: 2, working: 2, done: 11, longestWaitSince } }]}
+        items={[{ session: root, reason: "permission", count: 2, since: longestWaitSince }]}
         activeSessionKey={null}
         procBySession={new Map()}
         killingPids={new Set()}
@@ -133,7 +133,7 @@ describe("AttentionStrip crews", () => {
     )
 
     expect(screen.getByText("Wave 3 coordinator")).toBeInTheDocument()
-    expect(screen.getByText("2 waiting")).toBeInTheDocument()
+    expect(screen.getByText("2 requests")).toBeInTheDocument()
     expect(screen.getByText("42m")).toBeInTheDocument()
   })
 })

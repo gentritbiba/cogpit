@@ -80,7 +80,7 @@ describe("usePanelState", () => {
   it("starts from the shipped defaults when nothing is stored", () => {
     const { result } = render()
     expect(result.current.showSidebar).toBe(true)
-    expect(result.current.activeWorkspacePanel).toBe(BUILT_IN_WORKSPACE_PANEL_IDS.fileChanges)
+    expect(result.current.activeWorkspacePanel).toBeNull()
     expect(result.current.showWorkflows).toBe(false)
   })
 
@@ -102,7 +102,7 @@ describe("usePanelState", () => {
     localStorage.setItem("workspace-panel-active", "{not json")
     const { result } = render()
     expect(result.current.showSidebar).toBe(true)
-    expect(result.current.activeWorkspacePanel).toBe(BUILT_IN_WORKSPACE_PANEL_IDS.fileChanges)
+    expect(result.current.activeWorkspacePanel).toBeNull()
   })
 
   it("never restores the transient overlays", () => {
@@ -152,7 +152,8 @@ describe("usePanelState", () => {
     expect(result.current.activeWorkspacePanel).toBe(BUILT_IN_WORKSPACE_PANEL_IDS.worktrees)
   })
 
-  it("keeps a persisted panel open when its rail button is selected from Config", () => {
+  it("keeps a persisted panel open when selected from Config", () => {
+    localStorage.setItem("workspace-panel-active", JSON.stringify(BUILT_IN_WORKSPACE_PANEL_IDS.fileChanges))
     const dispatch = vi.fn()
     const configState = { mainView: "config" } as SessionState
     const { result } = renderHook(() => usePanelState(configState, dispatch))

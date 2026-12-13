@@ -6,10 +6,8 @@ import {
   clearSessionListCache,
   evictSessionFromLists,
   readCachedList,
-  readCachedSessionPage,
   sessionListCacheKeys,
   writeCachedList,
-  writeCachedSessionPage,
 } from "@/lib/sessionListCache"
 
 
@@ -36,21 +34,6 @@ describe("sessionListCache", () => {
     expect(readCachedList(sessionListCacheKeys.activeSessions)).toEqual(sessions)
   })
 
-  it("caches a session page with its total, each filter's apart", () => {
-    writeCachedSessionPage("project-a", null, {
-      sessions: [{ sessionId: "session-1" }],
-      total: 12,
-    })
-    writeCachedSessionPage("project-a", "narrow", { sessions: [], total: 0 })
-
-    expect(readCachedSessionPage("project-a", null)).toEqual({
-      sessions: [{ sessionId: "session-1" }],
-      total: 12,
-    })
-    expect(readCachedSessionPage("project-a", "narrow")).toEqual({ sessions: [], total: 0 })
-    expect(readCachedSessionPage("project-a", "other")).toBeUndefined()
-  })
-
   it("isolates cached data by active device", () => {
     writeCachedList(sessionListCacheKeys.projects, [{ dirName: "local-project" }])
 
@@ -71,14 +54,13 @@ describe("sessionListCache", () => {
     expect(readCachedList(sessionListCacheKeys.projects)).toBeUndefined()
   })
 
-  it("drops a session from every filter's list and every project page, and nothing else", () => {
+  it("drops a session from every filter's list, and nothing else", () => {
     const keep = { sessionId: "kept" }
     const lost = { sessionId: "lost" }
     writeCachedList(activeSessionsCacheKey(null), [lost, keep])
     writeCachedList(activeSessionsCacheKey("narrow"), [lost])
     writeCachedList(sessionListCacheKeys.runningProcesses, [{ pid: 1, sessionId: "lost" }])
     writeCachedList(sessionListCacheKeys.projects, [{ dirName: "project-a" }])
-    writeCachedSessionPage("project-a", null, { sessions: [keep, lost], total: 30 })
 
     evictSessionFromLists("lost")
 
@@ -86,7 +68,6 @@ describe("sessionListCache", () => {
     expect(readCachedList(activeSessionsCacheKey("narrow"))).toEqual([])
     expect(readCachedList(sessionListCacheKeys.runningProcesses)).toEqual([])
     expect(readCachedList(sessionListCacheKeys.projects)).toEqual([{ dirName: "project-a" }])
-    expect(readCachedSessionPage("project-a", null)).toEqual({ sessions: [keep], total: 29 })
     clearSessionListCache()
     expect(readCachedList(activeSessionsCacheKey(null))).toBeUndefined()
   })

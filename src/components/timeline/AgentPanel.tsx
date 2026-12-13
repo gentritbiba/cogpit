@@ -268,6 +268,7 @@ function AgentReturnItem({
         {/* Header: agent label + stats + open button */}
         <div className="group/agent flex min-h-6 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span className="text-[13px] font-medium text-foreground/90">{agentLabel}</span>
+          {canNavigate && <span>Read-only</span>}
           {ending && <span className={ending === "Failed" ? "text-destructive" : "text-warning"}>{ending}</span>}
           {runLabel && <span>{runLabel}</span>}
           {stats?.durationMs != null && <span className="tabular-nums">{formatDuration(stats.durationMs)}</span>}

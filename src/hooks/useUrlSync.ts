@@ -168,6 +168,7 @@ export function useUrlSync({
           }
         } else if (parsed.type === "project" && parsed.dirName) {
           setPreviewLoadError(null)
+          dispatch({ type: "GO_HOME", isMobile })
           dispatch({ type: "SET_DASHBOARD_PROJECT", dirName: parsed.dirName })
         } else {
           setPreviewLoadError(null)

@@ -38,7 +38,7 @@ describe("ProjectScopePicker", () => {
     const list = within(screen.getByTestId("popover"))
     const app = list.getByText("App").closest("[cmdk-item]")!
     expect(app).toHaveTextContent("work/app")
-    expect(within(app as HTMLElement).getByLabelText("1 session waiting for you")).toBeInTheDocument()
+    expect(within(app as HTMLElement).getByLabelText("1 request waiting for you")).toBeInTheDocument()
     expect(within(app as HTMLElement).getByLabelText("2 live sessions")).toBeInTheDocument()
     expect(list.getByText("All projects").closest("[cmdk-item]")).toHaveAttribute("data-checked", "true")
 
@@ -72,9 +72,9 @@ describe("ProjectScopePicker", () => {
     expect(onChange).toHaveBeenCalledWith(null)
   })
 
-  it("shows how many sessions in other projects are waiting while focused", () => {
+  it("shows how many requests in other projects are waiting while focused", () => {
     render(<ProjectScopePicker options={options} value="work/lib" focused={options[1]} totalSessions={15} onChange={vi.fn()} />)
-    expect(screen.getByLabelText("1 session in another project is waiting for you")).toHaveTextContent("1")
+    expect(screen.getByLabelText("1 request in another project is waiting for you")).toHaveTextContent("1")
     cleanup()
 
     render(<ProjectScopePicker options={options} value="work/app" focused={options[0]} totalSessions={15} onChange={vi.fn()} />)

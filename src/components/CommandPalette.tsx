@@ -416,7 +416,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     action("collapse", "Collapse all", "conversation groups payloads details", ChevronsUpDown, props.onCollapseAll),
     props.onKillAll && action(
       "kill-all",
-      "Kill all agent processes",
+      "Review emergency stop…",
       "stop terminate halt everything runaway",
       Skull,
       props.onKillAll,

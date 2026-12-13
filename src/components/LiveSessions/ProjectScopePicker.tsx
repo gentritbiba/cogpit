@@ -77,7 +77,7 @@ function waitingElsewhere(options: ProjectScopeOption[], value: string | null): 
  * them. Focused, the trigger carries that project's icon and name, and the
  * list beneath narrows to its sessions alone; how much of it is live is the
  * trigger's hover text. Focus hides the attention strip, so the trigger
- * carries a count of sessions waiting in other projects; opening the picker
+ * carries a count of requests waiting in other projects; opening the picker
  * shows which.
  */
 export function ProjectScopePicker({
@@ -126,8 +126,8 @@ export function ProjectScopePicker({
         <WaitingCount
           count={elsewhere}
           label={elsewhere === 1
-            ? "1 session in another project is waiting for you"
-            : `${elsewhere} sessions in other projects are waiting for you`}
+            ? "1 request in another project is waiting for you"
+            : `${elsewhere} requests in other projects are waiting for you`}
           className="rounded-full border border-warning/30 bg-warning/10 px-1.5 py-0.5 text-[11px]"
         />
       )}
@@ -191,7 +191,7 @@ export function ProjectScopePicker({
                     {option.needsYou > 0 && (
                       <WaitingCount
                         count={option.needsYou}
-                        label={`${plural(option.needsYou, "session")} waiting for you`}
+                        label={`${plural(option.needsYou, "request")} waiting for you`}
                         className="text-xs"
                       />
                     )}

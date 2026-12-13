@@ -3,6 +3,8 @@
 The Library panel, beside the chat, keeps what agents share in their replies so
 you can find it again without scrolling back through a conversation.
 
+Open **Files → From agents** or choose **Library** from **Tools**.
+
 ## Tabs
 
 - **Media**: images and videos a reply shows with `![alt](/absolute/path)` or a

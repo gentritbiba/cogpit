@@ -57,6 +57,7 @@ describe("latestBrowserActivity", () => {
     expect(activityFor("agent-browser open https://x")).toEqual({
       session: "default",
       command: "agent-browser open https://x",
+      url: "https://x",
       timestamp: "2026-09-06T10:00:00.000Z",
       toolCallId: "tool-1",
       done: true,

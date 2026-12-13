@@ -7,16 +7,12 @@ tools, and the agent never sees your password or the service's tokens.
 
 ## Connect an account
 
-Open **Connections** from the side rail, or go to `#connections`. Pick a
+Open **Connections** from **Tools**, or go to `#connections`. Pick a
 service and choose **Connect**. Your browser opens the service's own sign-in
 page, then comes back to Cogpit, and the service shows as connected. Google
 sends you to a page that says you're signed in instead: go back to Cogpit,
 which connects it within a few seconds or says why it couldn't. Slack first
 walks you through its sign-in app, once; Keyword Tool asks for its API key.
-
-The home shows **Connect the tools you use**, with Google, ClickUp, Notion and
-Slack until you've added them, and any service you added but haven't connected
-yet. **Not now** hides it in that browser.
 
 You don't have to connect before you start. When an agent needs a service you
 haven't connected, a card appears in the chat. Sign in from the card and the

@@ -61,7 +61,13 @@ export function homeQueue(
       queue.push({ kind: "deferred", sessionId: session.sessionId, since: listedSince(session.sessionId) })
     }
   }
-  return queue.filter((request) => canAct(request.sessionId)).sort((a, b) => a.since - b.since)
+  const seen = new Set<string>()
+  return queue.sort((a, b) => a.since - b.since).filter((request) => {
+    const key = JSON.stringify([request.sessionId, request.kind, homeRequestId(request)])
+    if (seen.has(key) || !canAct(request.sessionId)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /** The request's own id, for keys and for answering it. */
@@ -95,7 +101,6 @@ export interface HomeSession {
 const WEEK_MS = 7 * 86_400_000
 const MIN_SESSIONS = 3
 const MAX_SESSIONS = 30
-const MAX_MATCHES = 50
 const STATE_ORDER: Record<MemberState, number> = { "needs-you": 0, working: 1, done: 2 }
 
 /** Every session the user started, each with its crew, newest crew activity first. */
@@ -153,22 +158,4 @@ export function recentHomeProjects<T extends { cwd?: string }>(
     if (projects.length === limit) break
   }
   return projects
-}
-
-/**
- * The sessions matching every word of the query somewhere in the text the
- * caller supplies for them: title, project, branch, crew member names, last
- * message. Order is kept, so the newest match comes first.
- */
-export function searchHomeSessions(
-  rows: readonly HomeSession[],
-  query: string,
-  textOf: (entry: HomeSession) => ReadonlyArray<string | null | undefined>,
-): HomeSession[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return []
-  return rows.filter((entry) => {
-    const haystack = textOf(entry).filter(Boolean).join("\n").toLowerCase()
-    return words.every((word) => haystack.includes(word))
-  }).slice(0, MAX_MATCHES)
 }

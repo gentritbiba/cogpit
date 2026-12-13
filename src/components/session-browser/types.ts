@@ -24,6 +24,8 @@ export interface SessionBrowserProps {
   defaultAgentKind?: AgentKind
   creatingSession?: boolean
   pendingSession?: PendingSessionInfo | null
+  historyProject?: string | null
+  externalSearch?: string
   isMobile?: boolean
   onDuplicateSession?: (dirName: string, fileName: string) => void
   onDeleteSession?: DeleteSession

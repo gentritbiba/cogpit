@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { Circle } from "lucide-react"
+import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import {
@@ -60,76 +61,18 @@ const panels: RegisteredWorkspacePanel[] = [
 ]
 
 describe("WorkspaceActivityBar", () => {
-  it("filters unavailable panels and reports the active selection", () => {
+  it("puts plugins behind Tools and excludes unavailable panels", async () => {
+    const user = userEvent.setup()
     const onTogglePanel = vi.fn()
-    const filtered = [
-      ...panels,
-      { ...panels[1], id: "test.hidden", title: "Hidden panel", when: () => false },
-    ]
-
+    const filtered = [...panels, { ...panels[1], id: "hidden", title: "Hidden", when: () => false }]
     expect(availableWorkspacePanels(filtered, context)).toHaveLength(2)
-    render(
-      <WorkspaceActivityBar
-        panels={filtered}
-        context={context}
-        activePanelId="test.first"
-        onTogglePanel={onTogglePanel}
-      />,
-    )
-
-    expect(screen.queryByRole("button", { name: "Hidden panel" })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "First panel" })).toHaveAttribute("aria-pressed", "true")
-    fireEvent.click(screen.getByRole("button", { name: "Second panel" }))
+    render(<WorkspaceActivityBar panels={filtered} context={context} activePanelId="test.first" onTogglePanel={onTogglePanel} />)
+    expect(screen.queryByText("First panel")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Tools" }))
+    expect(screen.queryByText("Hidden")).toBeNull()
+    expect(await screen.findByText("Close")).toBeInTheDocument()
+    await user.click(screen.getByText("Second panel"))
     expect(onTogglePanel).toHaveBeenCalledWith("test.second")
-  })
-
-  it("renders global destinations with the same active treatment as panels", () => {
-    const openConfig = vi.fn()
-    render(
-      <WorkspaceActivityBar
-        panels={panels}
-        context={context}
-        activePanelId={null}
-        onTogglePanel={vi.fn()}
-        actions={[
-          { id: "mission", title: "Mission Control", icon: Circle, active: true, onSelect: vi.fn() },
-          { id: "config", title: "Config", icon: Circle, active: false, onSelect: openConfig },
-        ]}
-      />,
-    )
-
-    expect(screen.getByRole("button", { name: "Mission Control" })).toHaveAttribute("aria-pressed", "true")
-    expect(screen.getByRole("button", { name: "Mission Control" })).toHaveClass("bg-sidebar-primary")
-    fireEvent.click(screen.getByRole("button", { name: "Config" }))
-    expect(openConfig).toHaveBeenCalledOnce()
-  })
-
-  it("names its buttons under their icons when labelled, the shorter name where there is one", () => {
-    const openHome = vi.fn()
-    const onTogglePanel = vi.fn()
-    const rail = (labelled: boolean) => (
-      <WorkspaceActivityBar
-        panels={panels}
-        context={context}
-        activePanelId="test.first"
-        onTogglePanel={onTogglePanel}
-        labelled={labelled}
-        actions={[{ id: "mission", title: "Mission Control", label: "Home", icon: Circle, active: false, onSelect: openHome }]}
-      />
-    )
-    const { rerender } = render(rail(false))
-    expect(screen.queryByText("Home")).not.toBeInTheDocument()
-    expect(screen.queryByText("Second panel")).not.toBeInTheDocument()
-
-    rerender(rail(true))
-
-    expect(screen.getByRole("button", { name: "Mission Control" })).toHaveTextContent("Home")
-    expect(screen.getByRole("button", { name: "Second panel" })).toHaveTextContent("Second panel")
-    expect(screen.getByRole("button", { name: "First panel" })).toHaveAttribute("aria-pressed", "true")
-    fireEvent.click(screen.getByText("Home"))
-    fireEvent.click(screen.getByText("Second panel"))
-    expect(openHome).toHaveBeenCalledOnce()
-    expect(onTogglePanel).toHaveBeenCalledExactlyOnceWith("test.second")
   })
 
   it("renders the footer slot at the end of the rail, after the panel buttons", () => {
@@ -145,7 +88,7 @@ describe("WorkspaceActivityBar", () => {
 
     const rail = screen.getByRole("complementary", { name: "Workspace panels" })
     const footer = screen.getByRole("button", { name: "Dock control" })
-    const lastPanel = screen.getByRole("button", { name: "Second panel" })
+    const lastPanel = screen.getByRole("button", { name: "Tools" })
     expect(rail.lastElementChild).toContainElement(footer)
     expect(lastPanel.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })

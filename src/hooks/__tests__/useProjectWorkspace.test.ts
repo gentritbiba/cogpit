@@ -101,21 +101,6 @@ describe("useProjectWorkspace", () => {
     }))
   })
 
-  it("exposes the pending project without borrowing active-session state", () => {
-    const { result } = renderHook(() => useTestWorkspace({
-      ...baseOptions,
-      sessionCwd: null,
-      sessionDirName: null,
-      pendingPath: "/pending/repo",
-      pendingDirName: "-pending-repo",
-    }))
-
-    expect(result.current.pendingProject).toEqual({
-      path: "/pending/repo",
-      dirName: "-pending-repo",
-    })
-  })
-
   it("requests a terminal when none exists, then toggles the latest terminal", () => {
     const { result } = renderHook(() => useTestWorkspace(baseOptions))
 

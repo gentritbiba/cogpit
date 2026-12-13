@@ -6,13 +6,20 @@
 // or the session list changes while anyone shows it.
 
 import { useCallback, useEffect, useSyncExternalStore } from "react"
-import type { ProjectInfo } from "@/components/Dashboard/types"
 import { authFetch } from "@/lib/auth"
 import { deviceScope, getActiveDeviceId, getActiveIdentity } from "@/lib/device"
 import { useDeviceId } from "@/contexts/DevicePaneContext"
 import { readCachedList, sessionListCacheKeys, writeCachedList } from "@/lib/sessionListCache"
 import { subscribeSessionListEvents } from "@/lib/sessionListEvents"
 import { shareList } from "@/lib/structuralShare"
+
+export interface ProjectInfo {
+  dirName: string
+  path: string
+  shortName: string
+  sessionCount: number
+  lastModified: string | null
+}
 
 export interface ProjectsSnapshot {
   projects: ProjectInfo[]

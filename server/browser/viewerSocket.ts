@@ -13,6 +13,8 @@
  * watch gets the page and never reaches it, and the answer is asked again at
  * every authorization recheck.
  */
+import { writeFileSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import type { IncomingMessage } from "node:http"
 import { WebSocket } from "ws"
 
@@ -27,7 +29,7 @@ import type { AuthorizableSocketManager, SocketAuthorizer } from "../pty-authori
 import { browserControlFor } from "./access"
 import { BrowserViewer, type ViewerEvents } from "./cdp"
 import { isRunning, launch, readDevToolsEndpoint } from "./daemons"
-import { assertNamedBrowser } from "./paths"
+import { assertNamedBrowser, profileDir } from "./paths"
 import { touchLastUrl } from "./registry"
 import { findRealAgentBrowser } from "./shim"
 
@@ -46,10 +48,11 @@ export interface ViewerSocketDeps {
   openViewer: (wsUrl: string, events: ViewerEvents) => Promise<BrowserViewerLike>
   launch: (name: string, url: string) => Promise<void>
   recordUrl: (name: string, url: string) => void
+  setManualControl?: (name: string, enabled: boolean) => void
 }
 
 type StatusState = Extract<BrowserServerMessage, { type: "status" }>["state"]
-type InputMessage = Exclude<BrowserClientMessage, { type: "launch" }>
+type InputMessage = Exclude<BrowserClientMessage, { type: "launch" | "takeover" }>
 type ViewportMessage = Extract<BrowserClientMessage, { type: "viewport" }>
 
 const POLL_INTERVAL_MS = 2_000
@@ -71,6 +74,11 @@ export const defaultViewerSocketDeps: ViewerSocketDeps = {
   openViewer: (wsUrl, events) => BrowserViewer.open(wsUrl, events),
   launch: (name, url) => launch(name, url),
   recordUrl: (name, url) => touchLastUrl(name, url),
+  setManualControl(name, enabled) {
+    const lease = join(profileDir(name), ".manual-until")
+    if (enabled) writeFileSync(lease, String(Math.floor(Date.now() / 1000) + 20))
+    else rmSync(lease, { force: true })
+  },
 }
 
 interface ViewerConnection {
@@ -111,6 +119,31 @@ function closeQuietly(viewer: BrowserViewerLike): void {
 
 export class BrowserViewerManager {
   private readonly connections = new Set<ViewerConnection>()
+  private readonly operators = new Map<string, ViewerConnection>()
+
+  private announceControl(connection: ViewerConnection): void {
+    const owner = this.operators.get(connection.session)
+    this.send(connection, { type: "control", owner: owner === connection ? "you" : owner ? "other" : "shared" })
+  }
+
+  private setOperator(connection: ViewerConnection, enabled: boolean): void {
+    const name = connection.session
+    const owner = this.operators.get(name)
+    if (owner && owner !== connection) return this.announceControl(connection)
+    if (!enabled && !owner) return
+    try {
+      this.deps.setManualControl?.(name, enabled)
+    } catch {
+      this.sendError(connection, "Could not update browser control. Check the browser profile.")
+      enabled = false
+    }
+    if (enabled) this.operators.set(name, connection)
+    else this.operators.delete(name)
+    if (enabled && owner === connection) return
+    for (const peer of this.connections) {
+      if (peer.session === name && peer.control !== "pending") this.announceControl(peer)
+    }
+  }
 
   constructor(private readonly deps: ViewerSocketDeps = defaultViewerSocketDeps) {}
 
@@ -144,11 +177,11 @@ export class BrowserViewerManager {
     }
     this.connections.add(connection)
 
-    if (authorize) {
-      connection.authTimer = this.interval(() => {
-        if (this.ensureAuthorized(connection, false)) void this.checkControl(connection)
-      }, AUTHORIZATION_RECHECK_MS)
-    }
+    connection.authTimer = this.interval(() => {
+      if ((authorize || this.operators.get(session) === connection) && this.ensureAuthorized(connection, false)) {
+        void this.checkControl(connection)
+      }
+    }, AUTHORIZATION_RECHECK_MS)
     ws.on("message", (raw) => {
       if (!this.ensureAuthorized(connection, true)) return
       this.handleMessage(connection, raw.toString())
@@ -225,7 +258,10 @@ export class BrowserViewerManager {
       return
     }
     const wasDriving = drives(connection)
+    const initial = connection.control === "pending"
     connection.control = control
+    if (this.operators.get(connection.session) === connection) this.setOperator(connection, drives(connection))
+    else if (initial && this.operators.has(connection.session)) this.announceControl(connection)
     const { viewer, viewport } = connection
     if (wasDriving !== drives(connection) && viewer && viewport) await this.deliver(connection, viewer, viewport)
   }
@@ -240,6 +276,7 @@ export class BrowserViewerManager {
     connection.viewer = null
     if (viewer) closeQuietly(viewer)
     this.connections.delete(connection)
+    if (this.operators.get(connection.session) === connection) this.setOperator(connection, false)
   }
 
   private canAttach(connection: ViewerConnection): boolean {
@@ -352,6 +389,12 @@ export class BrowserViewerManager {
       if (connection.control === "watch") this.sendError(connection, WATCH_ONLY)
       return
     }
+    if (message.type === "takeover") {
+      if (connection.viewer) this.setOperator(connection, message.enabled)
+      return
+    }
+    const owner = this.operators.get(connection.session)
+    if (owner && owner !== connection && !WATCHER_MESSAGES.has(message.type)) return this.announceControl(connection)
     if (message.type === "launch") {
       void this.handleLaunch(connection, message.url)
       return
@@ -378,7 +421,7 @@ export class BrowserViewerManager {
     try {
       switch (message.type) {
         case "viewport":
-          if (drives(connection)) await viewer.setViewport(message.width, message.height, message.dpr)
+          if (drives(connection) && (this.operators.get(connection.session) ?? connection) === connection) await viewer.setViewport(message.width, message.height, message.dpr)
           else await viewer.setStreamSize(message.width, message.height, message.dpr)
           break
         case "mouse":
@@ -435,6 +478,7 @@ export class BrowserViewerManager {
 
   private setStopped(connection: ViewerConnection, message?: string): void {
     if (connection.torn || connection.terminal) return
+    if (this.operators.get(connection.session) === connection) this.setOperator(connection, false)
     this.setStatus(connection, "stopped", message)
     this.startPolling(connection)
   }

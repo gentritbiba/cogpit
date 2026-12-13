@@ -21,6 +21,7 @@ import { hapticMedium } from "@/lib/haptics"
 import { cn } from "@/lib/utils"
 import { useCapability } from "@/hooks/useCapability"
 import { useListedPermissions } from "@/hooks/useListedPermissions"
+import { useSessionBoards } from "@/hooks/useSessionBoards"
 import { useSessionContentSearch } from "@/hooks/useSessionContentSearch"
 import { ConversationSearchResults } from "@/components/session-search/ConversationSearchResults"
 import { handleSearchKeyDown } from "@/components/session-search/searchKeyboard"
@@ -30,9 +31,10 @@ import { useEditionUi } from "@/edition/hooks"
 import { useSessionListFilter } from "@/lib/sessionListFilter"
 import { matchesSessionSearch } from "../../../shared/session/sessionSearch"
 import { agentKindForDirName, getResumeSpawn, type AgentKind } from "@/lib/agents"
+import { useProjects } from "@/lib/projectsStore"
 import { useSessionArchive } from "@/hooks/useSessionArchive"
 import { isSessionLive, listedSessions, projectGroupKey, sessionTitle } from "./sessionListView"
-import { classifyAttention, rollUpCrews } from "./attentionGroups"
+import { attentionBySession } from "./attentionGroups"
 import { foldCrewRows, memberStatus, type CrewPendingInput } from "./crew"
 import { AttentionStrip } from "./AttentionStrip"
 import { LiveSessionsFeedback, SessionListOptions, SessionSearchField } from "./LiveSessionsChrome"
@@ -47,6 +49,8 @@ export { SessionRow } from "./SessionRow"
 export type { ActiveSessionInfo, RunningProcess } from "./types"
 
 interface LiveSessionsProps {
+  historyProject?: string | null
+  externalSearch?: string
   activeSessionKey: string | null
   onSelectSession: (dirName: string, fileName: string) => void
   onOpenQuoteSource?: OpenSearchQuote
@@ -82,7 +86,7 @@ function projectAtHand(sessions: readonly ActiveSessionInfo[], activeSessionKey:
   return { dirName, cwd, label: projectName(cwd) }
 }
 
-export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, onNewInStartFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession, headerActions }: LiveSessionsProps) {
+export const LiveSessions = memo(function LiveSessions({ historyProject, externalSearch, activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, onNewInStartFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession, headerActions }: LiveSessionsProps) {
   const { names: sessionNames, rename: renameSession } = useSessionNames()
   const { names: projectNames, rename: renameProject } = useProjectNames()
   const pty = usePty()
@@ -105,29 +109,40 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
     setSearchActive,
     archivedCount,
   } = useSessionInventory()
+  const input = usePendingHumanInput()
   const {
     awaitingPermission,
     awaitingQuestion,
     awaitingElicitation,
     awaitingDialog,
     awaitingPlan,
-  } = usePendingHumanInput()
+  } = input
   const awaitingPrompt = useMemo(
     () => new Set([...awaitingElicitation, ...awaitingDialog]),
     [awaitingElicitation, awaitingDialog],
   )
   const [killingPids, setKillingPids] = useState<Set<number>>(new Set())
-  const [searchQuery, setSearchQuery] = useState("")
+  const [localQuery, setSearchQuery] = useState("")
+  const searchQuery = externalSearch ?? localQuery
+  const boards = useSessionBoards(Boolean(searchQuery.trim()))
   const [searchOpen, setSearchOpen] = useState(false)
   const searchToggleRef = useRef<HTMLButtonElement>(null)
   const [newSessionPickerOpen, setNewSessionPickerOpen] = useState(false)
   // Which project the sidebar is focused on; null lists every project. Kept
   // per device, since projects differ between devices and DeviceRoot remounts
   // on a device change.
-  const [projectScope, setProjectScope] = useLocalStorage<string | null>(
+  const [storedScope, setStoredScope] = useLocalStorage<string | null>(
     useDeviceScopedKey("live-sessions-project-scope"),
     null,
   )
+  const browsing = historyProject !== undefined
+  const { projects } = useProjects(browsing)
+  const [selection, setSelection] = useState<string | null>()
+  const path = projects.find((project) => project.dirName === historyProject)?.path
+  const projectScope = browsing
+    ? selection === undefined ? historyProject ? projectGroupKey(path ?? dirNameToPath(historyProject)) : null : selection
+    : storedScope
+  const setProjectScope = browsing ? setSelection : setStoredScope
   // Sessions another session started through Cogpit fold under it; a search lists every match on its own.
   const [groupCrewsSetting, setGroupCrews] = useLocalStorage<boolean>(
     useDeviceScopedKey("live-sessions-group-crews"),
@@ -201,46 +216,46 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
   // Crews always fold for triage: the strip lists the sessions the user started.
   const crews = useMemo(() => foldCrewRows(visibleSessions), [visibleSessions])
 
-  // Cross-project triage for the attention strip (independent of search)
-  const attention = useMemo(() => {
-    const canAct = (session: ActiveSessionInfo) => permissionsOf(session.access).canInteract
-    const own = classifyAttention(
-      crews.topLevel,
-      procBySession,
-      newlyCompleted,
-      awaitingPermission,
-      awaitingQuestion,
-      awaitingPrompt,
-      awaitingPlan,
-      canAct,
-    )
-    return rollUpCrews(own, crews.topLevel, crews.crewOf, memberStatusOf, canAct)
-  }, [
-    crews,
-    procBySession,
-    newlyCompleted,
-    awaitingPermission,
-    awaitingQuestion,
-    awaitingPrompt,
-    awaitingPlan,
-    permissionsOf,
-    memberStatusOf,
-  ])
-  const needsYouIds = useMemo(
-    () => new Set(attention.map((item) => item.session.sessionId)),
-    [attention],
-  )
+  const attention = useMemo(() => attentionBySession(input, sessions, (session) => permissionsOf(session.access).canInteract),
+    [input, sessions, permissionsOf])
+  const requestCounts = useMemo(() => {
+    const counts = new Map(attention.map((item) => [item.session.sessionId, item.count ?? 1]))
+    if (groupCrewsPreferred) {
+      for (const [root, members] of crews.crewOf) {
+        const total = members.reduce((sum, member) => sum + (counts.get(member.sessionId) ?? 0), counts.get(root) ?? 0)
+        counts.set(root, total)
+      }
+    }
+    return counts
+  }, [attention, crews, groupCrewsPreferred])
   const listedUnits = groupCrewsPreferred ? crews.topLevel : visibleSessions
-  const scopeOptions = useMemo(
-    () => projectScopeOptions(listedUnits, procBySession, projectNames, needsYouIds, crews.crewOf),
-    [listedUnits, procBySession, projectNames, needsYouIds, crews.crewOf],
-  )
+  const scopeOptions = useMemo(() => {
+    const options = projectScopeOptions(listedUnits, procBySession, projectNames, requestCounts, crews.crewOf)
+    if (!browsing) return options
+    const byKey = new Map(options.map((option) => [option.key, option]))
+    for (const project of projects) {
+      const key = projectGroupKey(project.path)
+      const entry = byKey.get(key)
+      if (entry) {
+        if (!entry.dirNames.includes(project.dirName)) entry.dirNames.push(project.dirName)
+      } else {
+        const option = { key, dirName: project.dirName, dirNames: [project.dirName], cwd: project.path,
+          customName: projectNames[project.dirName], total: project.sessionCount, live: 0, needsYou: 0, crews: 0, worktrees: 0 }
+        options.push(option)
+        byKey.set(key, option)
+      }
+    }
+    return options
+  }, [listedUnits, procBySession, projectNames, requestCounts, crews.crewOf, browsing, projects])
   const focusedProject = projectScope === null
     ? null
     : scopeOptions.find((option) => option.key === projectScope) ?? null
   const conversationSearch = useSessionContentSearch(searchQuery, listFilter, focusedProject?.cwd)
   const focusedProjectLabel = focusedProject?.customName ?? projectScope
   const older = useOlderSessions(projectScope === null ? ALL_PROJECTS : focusedProject, listArchived, listFilter)
+  useEffect(() => {
+    if (browsing && focusedProject && !older.loaded && !older.loading && !older.error) void older.load()
+  }, [browsing, focusedProject, older])
   const scopedSessions = useMemo(
     () => mergeSessions(scopeSessions(visibleSessions, projectScope, groupCrews), older.sessions),
     [visibleSessions, projectScope, groupCrews, older.sessions],
@@ -251,9 +266,11 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
     return scopedSessions.filter((session) => {
       const customSessionName = sessionNames[session.sessionId]
       const customProjectName = projectNames[session.dirName]
-      return matchesSessionSearch(session, searchQuery, [customSessionName, customProjectName])
+      const board = boards.get(session.sessionId)
+      const notes = board?.sections.flatMap((section) => [section.title, ...section.items]) ?? []
+      return matchesSessionSearch(session, searchQuery, [customSessionName, customProjectName, board?.title, ...notes])
     })
-  }, [scopedSessions, searching, searchQuery, sessionNames, projectNames])
+  }, [scopedSessions, searching, searchQuery, sessionNames, projectNames, boards])
   const filteredSessions = useMemo(
     () => (pullRequestResults.results
       ? scopeSessions(pullRequestResults.results, projectScope, groupCrews)
@@ -403,7 +420,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
 
   return (
     <div className="flex h-full min-h-0 flex-col" onKeyDown={searching ? handleSearchKeyDown : undefined}>
-      <ProjectScopePicker
+      {externalSearch === undefined && <ProjectScopePicker
         className={cn(!isMobile && "electron-drag window-inset-start")}
         options={scopeOptions}
         value={projectScope}
@@ -440,9 +457,9 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
           onRefresh={() => { hapticMedium(); fetchData() }}
         />
         {headerActions}
-      </ProjectScopePicker>
+      </ProjectScopePicker>}
 
-      {sessionStarts && (
+      {externalSearch === undefined && sessionStarts && (
         <div className="px-2.5 pb-2">
           <NewSessionButton
             {...sessionStarts}
@@ -457,7 +474,7 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
         </div>
       )}
 
-      {searchShown && (
+      {externalSearch === undefined && searchShown && (
         <SessionSearchField
           searchQuery={searchQuery}
           searchLoading={pullRequestResults.loading}
@@ -515,8 +532,8 @@ export const LiveSessions = memo(function LiveSessions({ activeSessionKey, onSel
             memberStatusOf={memberStatusOf}
             older={{
               // The inventory lists the newest sessions, so an empty one has nothing older behind it.
-              canLoad: (projectScope === null || Boolean(focusedProject)) && !older.loaded && !searching
-                && filteredSessions.length > 0,
+              canLoad: (projectScope === null || Boolean(focusedProject)) && (!older.loaded || older.next !== undefined) && !searching
+                && (filteredSessions.length > 0 || !!focusedProject),
               loading: older.loading,
               load: older.load,
             }}

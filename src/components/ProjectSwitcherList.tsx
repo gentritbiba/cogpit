@@ -24,7 +24,7 @@ import { useProjects } from "@/lib/projectsStore"
 import { useProjectNames } from "@/hooks/useProjectNames"
 import type { AgentKind } from "@/lib/agents"
 import { agentSwitcherName } from "@/lib/agents/presentation"
-import type { ProjectInfo } from "@/components/Dashboard/types"
+import type { ProjectInfo } from "@/lib/projectsStore"
 
 const BROWSE_FOLDERS = "browse-folders"
 

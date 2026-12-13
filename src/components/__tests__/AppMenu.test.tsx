@@ -4,7 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { AppMenu } from "@/components/AppMenu"
 import { __resetCapabilitiesForTest, setMe } from "@/lib/capabilities"
-import { __resetIdentityForTest, setActiveIdentity } from "@/lib/device"
+import { __resetIdentityForTest } from "@/lib/device"
 import { NO_CAPABILITIES } from "../../../shared/contracts/identity"
 import { DOCUMENTATION_URL, REPORT_ISSUE_URL } from "../../../shared/helpLinks"
 
@@ -110,37 +110,8 @@ describe("AppMenu", () => {
     await choose(user, "Usage & cost…")
     expect(screen.getByTestId("usage-dialog")).toBeInTheDocument()
 
-    await choose(user, "Server monitor…")
+    await choose(user, "Diagnostics…")
     expect(screen.getByTestId("power-monitor")).toBeInTheDocument()
-  })
-
-  it("turns the simple view on and off, which puts the server monitor away", async () => {
-    const user = userEvent.setup()
-    render(<Menu />)
-
-    await openMenu(user)
-    const toggle = screen.getByRole("menuitemcheckbox", { name: "Simple view" })
-    expect(toggle).toHaveAttribute("aria-checked", "false")
-    await user.click(toggle)
-
-    await openMenu(user)
-    expect(screen.getByRole("menuitemcheckbox", { name: "Simple view" })).toHaveAttribute("aria-checked", "true")
-    expect(screen.queryByRole("menuitem", { name: "Server monitor…" })).not.toBeInTheDocument()
-    await user.click(screen.getByRole("menuitemcheckbox", { name: "Simple view" }))
-
-    await openMenu(user)
-    expect(screen.getByRole("menuitem", { name: "Server monitor…" })).toBeInTheDocument()
-  })
-
-  it("starts in the simple view for an account that does not run the server", async () => {
-    setActiveIdentity("m")
-    setMe({ authenticated: true, edition: "team", user: { id: "m", username: "m", displayName: "M" }, capabilities: NO_CAPABILITIES })
-    const user = userEvent.setup()
-    render(<Menu />)
-
-    await openMenu(user)
-
-    expect(screen.getByRole("menuitemcheckbox", { name: "Simple view" })).toHaveAttribute("aria-checked", "true")
   })
 
   it("withholds usage from someone who may not view it", async () => {
@@ -196,7 +167,7 @@ describe("AppMenu", () => {
     const user = userEvent.setup()
     const { unmount } = render(<Menu />)
 
-    await choose(user, "Stop all agent processes")
+    await choose(user, "Review emergency stop…")
     expect(PROPS.onKillAll).toHaveBeenCalledOnce()
     unmount()
 
@@ -212,7 +183,7 @@ describe("AppMenu", () => {
 
     await openMenu(user)
 
-    expect(screen.queryByRole("menuitem", { name: "Stop all agent processes" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Review emergency stop…" })).not.toBeInTheDocument()
   })
 
   it("links an available Cogpit release's notes, quietly and only then", async () => {

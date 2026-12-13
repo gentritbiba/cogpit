@@ -35,6 +35,7 @@ export interface UseBrowserSocket {
   status: BrowserSocketStatus
   state: StatusMessage | null
   page: PageMessage | null
+  owner: "you" | "other" | "shared"
   tabs: BrowserTab[]
   followed: string | null
   frame: BrowserFrame | null
@@ -102,6 +103,7 @@ export function useBrowserSocket(
   const [status, setStatus] = useState<BrowserSocketStatus>("idle")
   const [state, setState] = useState<StatusMessage | null>(null)
   const [page, setPage] = useState<PageMessage | null>(null)
+  const [owner, setOwner] = useState<"you" | "other" | "shared">("shared")
   const [tabs, setTabs] = useState<BrowserTab[]>(NO_TABS)
   const [followed, setFollowed] = useState<string | null>(null)
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
@@ -124,6 +126,7 @@ export function useBrowserSocket(
     setPage(null)
     pageRef.current = { page: null, generation: pageRef.current.generation + 1 }
     setPageGeneration(pageRef.current.generation)
+    setOwner("shared")
     setTabs(NO_TABS)
     setFollowed(null)
     setError(null)
@@ -188,6 +191,9 @@ export function useBrowserSocket(
           setPage((current) => (current && samePage(current, message) ? current : message))
           break
         }
+        case "control":
+          setOwner(message.owner)
+          break
         case "tabs":
           setTabs((previous) => (sameTabs(previous, message.tabs) ? previous : message.tabs))
           setFollowed(message.followed)
@@ -229,6 +235,7 @@ export function useBrowserSocket(
       ws.onclose = () => {
         if (!run.alive) return
         wsRef.current = null
+        setOwner("shared")
         setStatus("disconnected")
         const wait = delay
         delay = Math.min(delay * 2, MAX_RECONNECT_DELAY)
@@ -260,5 +267,5 @@ export function useBrowserSocket(
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message))
   }, [])
 
-  return { status, state, page, tabs, followed, frame, lastFrameAt, pageGeneration, error, send }
+  return { status, state, page, owner, tabs, followed, frame, lastFrameAt, pageGeneration, error, send }
 }

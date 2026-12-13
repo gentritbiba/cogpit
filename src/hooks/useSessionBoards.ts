@@ -67,8 +67,10 @@ function subscribe(listener: () => void): () => void {
  * Every board the caller may see, by the session that keeps it, the most
  * recently updated first. One poll serves every component that asks.
  */
-export function useSessionBoards(): ReadonlyMap<string, ListedBoard> {
-  return useSyncExternalStore(subscribe, () => boards)
+const idle = () => () => {}
+
+export function useSessionBoards(enabled = true): ReadonlyMap<string, ListedBoard> {
+  return useSyncExternalStore(enabled ? subscribe : idle, () => enabled ? boards : NO_BOARDS)
 }
 
 export function __resetSessionBoardsForTest(): void {

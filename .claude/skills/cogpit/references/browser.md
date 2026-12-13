@@ -4,6 +4,16 @@ Use the normal `agent-browser` commands. Cogpit manages profiles and streams
 shared browsers in the Browser panel. Name the browser when starting or
 switching: "Working in the `default` browser — open the Browser panel to watch."
 
+## Watch and hand control back
+
+**Watch** on a browser call opens its profile on the current device. A unique
+matching URL selects the tab. If the original tab is unclear, check the tab
+strip. **Take over** holds the profile for this viewer and blocks new agent
+commands through the Cogpit shim. In-flight commands can still finish.
+**Return to agent** releases control. Closing the stream also releases it.
+Tell the agent when you are ready to continue. Agents should wait for that
+confirmation and take a fresh snapshot.
+
 ## Main session
 
 ```bash

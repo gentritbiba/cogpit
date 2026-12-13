@@ -7,7 +7,7 @@ interface ViewPanel {
   /** Whether the panel is on screen now. */
   shown: boolean
   /** Shows `target` in the panel and brings the panel up. */
-  open: (target: ViewReference) => void
+  open: (target: ViewReference | null) => void
   /** Changes what the panel shows without bringing it up. */
   select: (target: ViewReference | null) => void
 }
@@ -17,7 +17,7 @@ const ViewPanelContext = createContext<ViewPanel | null>(null)
 /** Lets the sidebar, a reply's view card and the panel share which view the panel shows. */
 export function ViewPanelProvider({ shown, onReveal, children }: { shown: boolean; onReveal: () => void; children: ReactNode }) {
   const [target, setTarget] = useState<ViewReference | null>(null)
-  const open = (next: ViewReference) => {
+  const open = (next: ViewReference | null) => {
     setTarget(next)
     onReveal()
   }

@@ -48,6 +48,7 @@ import { useAppConfig } from "@/hooks/useAppConfig"
 import { useMe } from "@/hooks/useMe"
 import { useWorktrees } from "@/hooks/useWorktrees"
 import { useKillAll } from "@/hooks/useKillAll"
+import { EmergencyStop } from "@/components/EmergencyStop"
 import { useMcpServers } from "@/hooks/useMcpServers"
 import { useTodoProgress } from "@/hooks/useTodoProgress"
 import { useBackgroundAgents } from "@/hooks/useBackgroundAgents"
@@ -74,6 +75,7 @@ import { useQuoteNavigation } from "@/hooks/useQuoteNavigation"
 import { turnsChangeFiles, workflowCallCount } from "@/lib/turnFacts"
 import { authFetch } from "@/lib/auth"
 import { getSessionConfigKey } from "@/lib/sessionConfig"
+import { BrowserTargetProvider } from "@/components/BrowserPanel/WatchBrowser"
 import { useCan } from "@/hooks/useCapability"
 import {
   agentKindForDirName,
@@ -264,7 +266,6 @@ export default function App() {
     projectFilesRoot,
     projectFilesRequest,
     launchTerminalRequest,
-    pendingProject,
     handleOpenTerminal,
     handleMcpAuth,
     handleToggleIntegratedTerminal,
@@ -545,10 +546,19 @@ export default function App() {
     if (!queuedFirstMessage || !state.pendingDirName) return
     setQueuedFirstMessage(null)
     const { message, images, settle } = queuedFirstMessage
-    void sendQueuedFirstMessage(message, images).then((sent) => {
-      if (!sent && !chatInputRef.current?.getText().trim()) chatInputRef.current?.setText(message)
+    const finish = (sent: boolean) => {
+      const input = chatInputRef.current
+      if (!sent && input && !input.getText().trim()) {
+        const draft = input.getDraft()
+        input.setDraft({ ...draft, text: message, attachments: [
+          ...draft.attachments,
+          ...(images ?? []).filter((image) => !draft.attachments.some((a) => a.data === image.data))
+            .map((image) => ({ ...image, id: crypto.randomUUID() })),
+        ] })
+      }
       settle(sent)
-    }, () => settle(false))
+    }
+    void sendQueuedFirstMessage(message, images).then(finish, () => finish(false))
   }, [queuedFirstMessage, state.pendingDirName, sendQueuedFirstMessage])
   const newSessionModel = {
     selectedModel,
@@ -744,7 +754,8 @@ export default function App() {
   })
 
   // Kill-all handler
-  const { killing, handleKillAll } = useKillAll()
+  const stop = useKillAll()
+  const { killing, handleKillAll } = stop
 
   // Navigate back to parent session when viewing a sub-agent
   // Team members also live under subagents/ but are NOT read-only subagent views —
@@ -952,11 +963,32 @@ export default function App() {
       historyBytes={chunkedSession.historyBytes}
       onSessionShown={sessionShown}
     >
-      {node}
+      <BrowserTargetProvider sessionId={sessionId} open={can("browser") && !previewSessionId ? openProjectWorkspacePanel : undefined}>
+        {node}
+      </BrowserTargetProvider>
     </OpenSessionProvider>
   )
 
   const isNewSession = !!state.pendingDirName && !hasSession
+
+  const previousSession = useRef(state.sessionSource)
+  useEffect(() => {
+    if (state.sessionSource) previousSession.current = state.sessionSource
+  }, [state.sessionSource])
+  const blankSession = isNewSession && !creatingSession && !queuedFirstMessage && !agentChat.pendingMessages.length
+  useEffect(() => {
+    if (!blankSession || state.mainView !== "sessions") return
+    function leaveStarter(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing ||
+          document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [role="alertdialog"]')) return
+      if (!chatInputRef.current) return
+      const previous = previousSession.current
+      if (previous) navigateToSession(previous.dirName, previous.fileName)
+      else dispatch({ type: "GO_HOME", isMobile })
+    }
+    window.addEventListener("keydown", leaveStarter)
+    return () => window.removeEventListener("keydown", leaveStarter)
+  }, [blankSession, dispatch, isMobile, navigateToSession, state.mainView])
 
   // Opening a new session should land the caret in the composer right away.
   // Stays above the early-return gates below so hook order never changes.
@@ -1366,6 +1398,7 @@ export default function App() {
     <AppProvider value={appContextValue}>
     <PtyProvider enabled={terminalEnabled}>
       <StreamingOverlayProvider store={streamingOverlayStore} agentProgress={agentProgress}>
+        {stop.review && <EmergencyStop {...stop} />}
         <DesktopAppShell
           navigation={{
             panels,
@@ -1412,7 +1445,6 @@ export default function App() {
             projectFilesRoot,
             projectFilesRequest,
             launchTerminalRequest,
-            pendingProject,
             onOpenTerminal: handleOpenTerminal,
             onToggleIntegratedTerminal: handleToggleIntegratedTerminal,
             onTogglePreview: handleTogglePreview,

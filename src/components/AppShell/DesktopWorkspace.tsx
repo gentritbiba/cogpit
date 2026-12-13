@@ -1,11 +1,9 @@
 import { WorktreeStartupStatus } from "@/components/WorktreeStartupStatus"
 import { resolvePluginPanelPreference } from "@/plugins/panelAliases"
 import { useOpenSessionCrew } from "@/hooks/useOpenSessionCrew"
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useState } from "react"
 import type { ReactNode } from "react"
-import { Code2, FolderSearch, House, LayoutGrid, PanelLeftClose, TerminalSquare } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { DisabledHint } from "@/components/ui/disabled-hint"
+import { House, PanelLeftClose } from "lucide-react"
 import { AppDock } from "@/components/AppDock"
 import { ChatArea } from "@/components/ChatArea"
 import { StickyPromptSlot } from "@/components/StickyPromptBanner"
@@ -15,18 +13,14 @@ import { TodoProgressPanel } from "@/components/TodoProgressPanel"
 import { DesktopWorkspacePanels } from "@/components/workspace-panels/DesktopWorkspacePanels"
 import { StatusPanelProvider } from "@/components/board/StatusPanelContext"
 import { ViewPanelProvider } from "@/components/views/ViewPanelContext"
-import { availableWorkspacePanels } from "@/components/workspace-panels/WorkspaceActivityBar"
+import { WorkspaceActivityBar, availableWorkspacePanels } from "@/components/workspace-panels/WorkspaceActivityBar"
 import { useAppContext } from "@/contexts/AppContext"
 import { useOpenSession, useSessionControls } from "@/contexts/SessionContext"
 import type { EditionMainView } from "@/edition/contract"
 import { useCoreMainViews, useMainView } from "@/hooks/useMainViews"
 import { useCan } from "@/hooks/useCapability"
-import { useIsRemoteDevice } from "@/contexts/DevicePaneContext"
-import { isBuiltInEditorEnabled, openProject, revealInFolder } from "@/lib/fileOpener"
 import { dirNameToPath } from "@/lib/format"
 import { shortcutLabel } from "@/lib/keybindings"
-import { useSimpleView } from "@/lib/simpleView"
-import { cn } from "@/lib/utils"
 import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
 import type { ProjectPromptContext, WorkspacePanelContext } from "@/plugin-api"
 import type { ComposerAttachment, ComposerContextItem } from "../../../shared/session/composerContext"
@@ -34,7 +28,6 @@ import { useRuntimePlugins } from "@/plugins/useRuntimePlugins"
 import { RuntimePluginContributions } from "@/plugins/RuntimePluginContributions"
 import { useRuntimeWorkspacePanels } from "@/plugins/runtimeWorkspacePanels"
 import { SessionInputFooter } from "./SessionInputFooter"
-import { NewSessionHeadline } from "./NewSessionHero"
 import {
   ExtensionMainView,
   PrimarySessionBrowser,
@@ -54,16 +47,9 @@ const ConfigBrowser = lazy(() => import("@/components/ConfigBrowser").then((modu
 const PreviewPanel = lazy(() => import("@/components/PreviewPanel").then((module) => ({ default: module.PreviewPanel })))
 const PluginsDialog = lazy(() => import("@/plugins/PluginsDialog").then((module) => ({ default: module.PluginsDialog })))
 
-/** What a session is made of, rather than what it was asked for: left out of the simple view. */
-const DETAIL_PANELS: ReadonlySet<string> = new Set([
-  BUILT_IN_WORKSPACE_PANEL_IDS.worktrees,
-  BUILT_IN_WORKSPACE_PANEL_IDS.sessionInfo,
-  BUILT_IN_WORKSPACE_PANEL_IDS.automations,
-])
-
 type DesktopViewProps = Pick<
   DesktopAppShellProps,
-  "navigation" | "sessionView" | "project"
+  "navigation" | "sessionView"
 >
 
 function DesktopSessionContent({
@@ -105,16 +91,13 @@ function DesktopSessionContent({
 function DesktopMainView({
   navigation,
   sessionView,
-  project,
   view,
   extensionView,
   floatingChrome,
 }: DesktopViewProps & { view: DesktopMainView; extensionView: EditionMainView | null; floatingChrome: ReactNode }) {
-  const can = useCan()
-  const { state, config } = useAppContext()
+  const { state } = useAppContext()
   const { sessionSource } = useSessionControls()
   const sessionCwd = useOpenSession((open) => open?.cwd)
-  const remoteDevice = useIsRemoteDevice()
   const pendingPath = state.pendingCwd
     ?? (state.pendingDirName ? dirNameToPath(state.pendingDirName) : null)
 
@@ -162,90 +145,21 @@ function DesktopMainView({
   }
 
   if (view === "pending") {
-    const hasPendingTurns = sessionView.pendingTurns.length > 0
-    // These reach into the host filesystem, so they stay visible but explain
-    // themselves when the active device is somewhere else.
-    const hostActionReason = remoteDevice
-      ? "Only on the machine running this session"
-      : undefined
-    // The built-in workspace reads the remote device's files over the proxy, so
-    // it is the one host action that still works from another machine.
-    const editorActionReason = isBuiltInEditorEnabled() ? undefined : hostActionReason
+    if (!sessionView.pendingTurns.length) {
+      return <MissionControlView navigation={navigation} pendingComposer={sessionView.pendingComposer} />
+    }
     return (
-      <div
-        className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col",
-          // Before the first message there is no transcript to sit above, so the
-          // composer becomes the page instead of hugging the bottom edge.
-          !hasPendingTurns && "justify-center gap-4",
-        )}
-      >
-        {hasPendingTurns ? (
-          <div className="flex-1 overflow-y-auto px-4 pb-6 pt-14">
-            <div className="mx-auto w-full max-w-[var(--chat-width)]">
-              {sessionView.pendingTurns}
-            </div>
-          </div>
-        ) : (
-          <NewSessionHeadline
-            projectPath={pendingPath}
-            switcher={{
-              onNewSession: navigation.onStartNewSession,
-              onNewFolder: navigation.onStartNewFolder,
-              defaultAgentKind: config.defaultAgentKind,
-            }}
-          />
-        )}
-        {hasPendingTurns && <WorktreeStartupStatus projectCwd={pendingPath} />}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex-1 overflow-y-auto px-4 pb-6 pt-14">
+          <div className="mx-auto w-full max-w-[var(--chat-width)]">{sessionView.pendingTurns}</div>
+        </div>
+        <WorktreeStartupStatus projectCwd={pendingPath} />
         <SessionInputFooter>{sessionView.pendingComposer}</SessionInputFooter>
-        {!hasPendingTurns && (
-          <div className="flex items-center justify-center gap-2">
-            {can("terminal") && (
-              <DisabledHint reason={hostActionReason}>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  disabled={Boolean(hostActionReason)}
-                  onClick={project.onOpenTerminal}
-                >
-                  <TerminalSquare data-icon="inline-start" />
-                  Terminal
-                </Button>
-              </DisabledHint>
-            )}
-            {can("hostFiles") && (
-              <>
-                <DisabledHint reason={editorActionReason}>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={Boolean(editorActionReason)}
-                    onClick={() => openProject(project.pendingProject)}
-                  >
-                    <Code2 data-icon="inline-start" />
-                    Open in editor
-                  </Button>
-                </DisabledHint>
-                <DisabledHint reason={hostActionReason}>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={Boolean(hostActionReason)}
-                    onClick={() => revealInFolder(project.pendingProject)}
-                  >
-                    <FolderSearch data-icon="inline-start" />
-                    Reveal in files
-                  </Button>
-                </DisabledHint>
-              </>
-            )}
-          </div>
-        )}
       </div>
     )
   }
 
-  return <MissionControlView navigation={navigation} showProjectHistory />
+  return <MissionControlView navigation={navigation} />
 }
 
 export function DesktopWorkspace({
@@ -255,7 +169,6 @@ export function DesktopWorkspace({
   chrome,
 }: DesktopAppShellProps) {
   const can = useCan()
-  const [simple] = useSimpleView()
   const railViews = useCoreMainViews()
   const { state, config } = useAppContext()
   const { sessionSource } = useSessionControls()
@@ -310,14 +223,8 @@ export function DesktopWorkspace({
     />
   )
 
-  const isHome = view === "mission" || (view === "dashboard" && !state.dashboardProject)
-  const visitedCrews = useRef(new Set<string>())
+  const isHome = view === "mission" || view === "dashboard" || (view === "pending" && !sessionView.pendingTurns.length)
   const openWorkspacePanel = navigation.panels.openWorkspacePanel
-  useEffect(() => {
-    if (isHome || !openCrew || visitedCrews.current.has(openCrew.rootId)) return
-    visitedCrews.current.add(openCrew.rootId)
-    openWorkspacePanel(BUILT_IN_WORKSPACE_PANEL_IDS.crew)
-  }, [isHome, openCrew, openWorkspacePanel])
   const sidebarRendered = navigation.panels.showSidebar && state.mainView !== "config" && !isHome
 
   const panelContext: WorkspacePanelContext = {
@@ -338,10 +245,14 @@ export function DesktopWorkspace({
     crew: openCrew,
   }
   const visiblePanels = availableWorkspacePanels(workspacePanels, panelContext)
-    .filter((panel) => !simple || !DETAIL_PANELS.has(panel.id))
-  const activePanel = state.mainView === "sessions" && !isHome
-    ? resolvePluginPanelPreference(navigation.panels.activeWorkspacePanel, visiblePanels)
-    : null
+
+  const [homePanel, setHomePanel] = useState<string | null>(null)
+  if (!isHome && homePanel) setHomePanel(null)
+  const homeTools = visiblePanels.filter(({ id }) =>
+    id === BUILT_IN_WORKSPACE_PANEL_IDS.automations || id === BUILT_IN_WORKSPACE_PANEL_IDS.library)
+  const activePanel = isHome
+    ? resolvePluginPanelPreference(homePanel, homeTools)
+    : state.mainView === "sessions" ? resolvePluginPanelPreference(navigation.panels.activeWorkspacePanel, visiblePanels) : null
   const worktreeDirName = sessionSource?.dirName
     ?? state.pendingDirName
     ?? state.dashboardProject
@@ -349,12 +260,14 @@ export function DesktopWorkspace({
 
   function toggleWorkspacePanel(panelId: string): void {
     if (project.showPreview) project.onCloseRightWorkspace()
-    navigation.panels.toggleWorkspacePanel(panelId)
+    if (isHome) setHomePanel((current) => current === panelId ? null : panelId)
+    else navigation.panels.toggleWorkspacePanel(panelId)
   }
 
   function revealViewPanel(): void {
     if (project.showPreview) project.onCloseRightWorkspace()
-    openWorkspacePanel(BUILT_IN_WORKSPACE_PANEL_IDS.library)
+    if (isHome) setHomePanel(BUILT_IN_WORKSPACE_PANEL_IDS.library)
+    else openWorkspacePanel(BUILT_IN_WORKSPACE_PANEL_IDS.library)
   }
 
   function revealStatusPanel(): void {
@@ -389,6 +302,46 @@ export function DesktopWorkspace({
     <RuntimePluginContributions runtime={runtimePlugins} workspacePath={project.currentCwd ?? null}>
     <ViewPanelProvider shown={activePanel?.id === BUILT_IN_WORKSPACE_PANEL_IDS.library} onReveal={revealViewPanel}>
     <StatusPanelProvider openSessionId={sessionId} onReveal={revealStatusPanel}>
+    <WorkspaceActivityBar
+        panels={isHome ? homeTools : view === "config" || view === "extension" ? [] : visiblePanels}
+        context={panelContext}
+        activePanelId={activePanel?.id ?? null}
+        onTogglePanel={toggleWorkspacePanel}
+        actions={[
+          {
+            id: "mission-control",
+            title: "Mission Control",
+            icon: House,
+            active: isHome,
+            onSelect: navigation.panels.handleToggleMission,
+          },
+          ...railViews.map((view) => {
+            const active = view.id === extensionView?.id
+            return {
+              id: `main-view-${view.id}`,
+              title: view.label,
+              icon: view.icon,
+              active,
+              onSelect: active ? navigation.panels.closeMainView : () => navigation.panels.openMainView(view.id),
+            }
+          }),
+        ]}
+        footer={(
+          <AppDock
+            killing={chrome.killing}
+            onKillAll={chrome.onKillAll}
+            onOpenSettings={config.openConfigDialog}
+            onOpenCommandPalette={chrome.onOpenCommandPalette}
+            onOpenKeyboardShortcuts={() => chrome.onKeyboardShortcutsOpenChange(true)}
+            onOpenPlugins={() => setPluginsOpen(true)}
+            onOpenAgentFiles={navigation.panels.handleToggleConfig}
+            onToggleTerminal={can("terminal") ? project.onToggleIntegratedTerminal : undefined}
+            terminalShortcut={shortcutLabel("integratedTerminal")}
+            onLogout={chrome.onLogout}
+            onOpenMainView={navigation.panels.openMainView}
+          />
+        )}
+    />
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {sidebarRendered && (
         <div className="view-transition-sidebar panel-enter w-80 shrink-0 border-r bg-sidebar text-sidebar-foreground">
@@ -415,44 +368,7 @@ export function DesktopWorkspace({
           worktreeDirName,
           openWorktreeSession,
         }}
-        onClosePanel={navigation.panels.closeWorkspacePanel}
-        onTogglePanel={toggleWorkspacePanel}
-        actions={[
-          {
-            id: "mission-control",
-            title: "Mission Control",
-            label: "Home",
-            icon: simple ? House : LayoutGrid,
-            active: isHome,
-            onSelect: navigation.panels.handleToggleMission,
-          },
-          ...railViews.map((view) => {
-            const active = view.id === extensionView?.id
-            return {
-              id: `main-view-${view.id}`,
-              title: view.label,
-              icon: view.icon,
-              active,
-              onSelect: active ? navigation.panels.closeMainView : () => navigation.panels.openMainView(view.id),
-            }
-          }),
-        ]}
-        labelled={simple}
-        railFooter={(
-          <AppDock
-            killing={chrome.killing}
-            onKillAll={chrome.onKillAll}
-            onOpenSettings={config.openConfigDialog}
-            onOpenCommandPalette={chrome.onOpenCommandPalette}
-            onOpenKeyboardShortcuts={() => chrome.onKeyboardShortcutsOpenChange(true)}
-            onOpenPlugins={() => setPluginsOpen(true)}
-            onOpenAgentFiles={navigation.panels.handleToggleConfig}
-            onToggleTerminal={can("terminal") ? project.onToggleIntegratedTerminal : undefined}
-            terminalShortcut={shortcutLabel("integratedTerminal")}
-            onLogout={chrome.onLogout}
-            onOpenMainView={navigation.panels.openMainView}
-          />
-        )}
+        onClosePanel={isHome ? () => setHomePanel(null) : navigation.panels.closeWorkspacePanel}
       >
         <main className="app-view-transition relative flex size-full min-w-0 flex-col overflow-hidden">
           {view !== "session" && floatingChrome}
@@ -460,7 +376,6 @@ export function DesktopWorkspace({
             <DesktopMainView
               navigation={navigation}
               sessionView={sessionView}
-              project={project}
               view={view}
               extensionView={extensionView}
               floatingChrome={floatingChrome}

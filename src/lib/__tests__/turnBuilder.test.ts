@@ -1875,3 +1875,11 @@ describe("forked subagents", () => {
     expect(activity.flatMap((message) => message.toolCalls)).toEqual([])
   })
 })
+
+it("keeps a session readable when a later message omits usage", () => {
+  const next = textAssistant("Follow-up")
+  const lines = [userMsg("Go"), textAssistant("First"), { ...next, message: { ...next.message, usage: undefined } }]
+  const session = parseSession(lines.map((msg) => JSON.stringify(msg)).join("\n"))
+  expect(session.turns).toHaveLength(1)
+  expect(session.turns[0].tokenUsage).toBeTruthy()
+})

@@ -59,6 +59,17 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("CrewPanel", () => {
+  it("finds a nested member and its parent path in a large crew", async () => {
+    mocks.crew = { ...crew, members: [
+      ...crew.members, ...Array.from({ length: 55 }, (_, index) => member("worker-" + index, { parentId: "lane" })),
+    ] }
+    renderPanel()
+    const sessions = await allSessions()
+    fireEvent.change(within(sessions).getByLabelText("Search crew"), { target: { value: "worker-54" } })
+    expect(within(sessions).getByRole("button", { name: "worker-54, Finished" })).toHaveAttribute("title", "Wave 3 coordinator / lane")
+    expect(within(sessions).queryByText("worker-53")).toBeNull()
+  })
+
   it("opens a remote member on its owning device", async () => {
     mocks.crew = { ...crew, members: [crew.members[0]!, member("remote", { device: { id: "dev_1", name: "agentbox" } })] }
     const { openSession } = renderPanel()
@@ -74,7 +85,7 @@ describe("CrewPanel", () => {
     const summary = screen.getByRole("region", { name: "Crew summary" })
     expect(summary).toHaveTextContent("3 sessions")
     expect(summary).toHaveTextContent("1 working")
-    expect(summary).toHaveTextContent("1 needs you")
+    expect(summary).toHaveTextContent("1 blocked")
     expect(summary).toHaveTextContent("1 result unread")
   })
 
@@ -110,16 +121,12 @@ describe("CrewPanel", () => {
     await waitFor(() => expect(mocks.json).toHaveBeenCalledWith("/api/stop-session", { sessionId: "lane", cancelQueued: true }))
   })
 
-  it("maps the crew from its root next to the overview, and opens a member from the map", async () => {
-    const { openSession } = renderPanel()
-    fireEvent.click(await screen.findByRole("tab", { name: "Map" }))
-    const map = await screen.findByRole("region", { name: "Crew map" })
-    const cards = [...map.querySelectorAll("[data-crew-map-card]")]
-    expect(cards.map((card) => card.getAttribute("data-crew-map-card"))).toEqual(["coordinator", "lane", "rooftop", "theories"])
-    expect(within(map).getByRole("button", { name: "lane, Bash" })).toHaveAttribute("aria-current", "true")
-
-    fireEvent.click(within(map).getByRole("button", { name: "theories, Finished · result unread" }))
-    expect(openSession).toHaveBeenCalledWith("-theories", "theories.jsonl")
+  it("finds a member across filters and shows its parent without a map", async () => {
+    renderPanel()
+    const input = await screen.findByRole("searchbox", { name: "Search crew" })
+    fireEvent.change(input, { target: { value: "rooftop" } })
+    expect(screen.getByRole("region", { name: "Sessions" }).querySelector('[data-crew-row="rooftop"]')).toBeTruthy()
+    expect(screen.queryByRole("tab", { name: "Map" })).toBeNull()
   })
 
   it("shows working members by default and filters the list by what members are doing", async () => {
@@ -127,7 +134,7 @@ describe("CrewPanel", () => {
     const sessions = await screen.findByRole("region", { name: "Sessions" })
     expect(within(sessions).getByRole("radio", { name: "Working" })).toHaveAttribute("aria-checked", "true")
     expect(within(sessions).getAllByRole("listitem").map((item) => item.getAttribute("data-crew-row"))).toEqual(["lane"])
-    fireEvent.click(within(sessions).getByRole("radio", { name: "Need you" }))
+    fireEvent.click(within(sessions).getByRole("radio", { name: "Blocked" }))
     expect(within(sessions).getAllByRole("listitem").map((item) => item.getAttribute("data-crew-row"))).toEqual(["rooftop"])
   })
 
@@ -177,7 +184,7 @@ describe("CrewPanel", () => {
     renderPanel()
     const sessions = await allSessions()
     fireEvent.click(within(sessions).getByRole("button", { name: "Collapse lane's child sessions" }))
-    fireEvent.click(within(sessions).getByRole("radio", { name: "Need you" }))
+    fireEvent.click(within(sessions).getByRole("radio", { name: "Blocked" }))
     expect(within(sessions).getByRole("button", { name: "helper, Plan to review" })).toBeInTheDocument()
     fireEvent.click(within(sessions).getByRole("radio", { name: "All" }))
     expect(within(sessions).queryByRole("button", { name: "helper, Plan to review" })).not.toBeInTheDocument()

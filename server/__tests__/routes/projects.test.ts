@@ -1326,6 +1326,24 @@ describe("project routes", () => {
         const idsOf = (res: { _getData(): string }) =>
           JSON.parse(res._getData()).map((s: { sessionId: string }) => s.sessionId) as string[]
 
+        it("pages past the first project window without repeating the first row", async () => {
+          listProjects({ "proj-a": 5, "proj-b": 1 })
+          const handler = getRouteHandler(handlers, "/api/active-sessions")
+          const { req, res, next } = createMockReqRes("GET", "?project=proj-a&limit=2&offset=2")
+          await handler(req, res, next)
+          expect(idsOf(res)).toEqual(["proj-a-2", "proj-a-3"])
+          expect(res._getHeaders()["X-Cogpit-Next-Offset"]).toBe("4")
+        })
+
+        it("continues across projects after the first history page", async () => {
+          listProjects({ "proj-a": 3, "proj-b": 1 })
+          const handler = getRouteHandler(handlers, "/api/active-sessions")
+          const { req, res, next } = createMockReqRes("GET", "?limit=2&offset=2")
+          await handler(req, res, next)
+          expect(idsOf(res)).toEqual(["proj-a-2", "proj-b-0"])
+          expect(res._getHeaders()["X-Cogpit-Next-Offset"]).toBeUndefined()
+        })
+
         it("fills the list with a lone busy project's sessions up to the limit", async () => {
           listProjects({ "proj-a": 30 })
           const handler = getRouteHandler(handlers, "/api/active-sessions")

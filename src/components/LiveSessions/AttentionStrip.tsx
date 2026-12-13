@@ -36,27 +36,20 @@ const REASON_CHIP: Record<AttentionItem["reason"], { label: string; className: s
   question: { label: "Question", className: "border-warning/30 bg-warning/10 text-warning" },
   prompt: { label: "Input needed", className: "border-warning/30 bg-warning/10 text-warning" },
   plan: { label: "Review plan", className: "border-warning/30 bg-warning/10 text-warning" },
-  waiting: { label: "Waiting", className: "border-warning/30 bg-warning/10 text-warning" },
-  done: { label: "Done", className: "border-success/30 bg-success/10 text-success" },
-  crew: { label: "Waiting", className: "border-warning/30 bg-warning/10 text-warning" },
 }
 
-/** A root listed for its crew says how many members wait, instead of a reason of its own. */
-function chipFor({ reason, crew }: AttentionItem): { label: string; className: string } {
+function chipFor({ reason, count }: AttentionItem) {
   const chip = REASON_CHIP[reason]
-  return reason === "crew" && crew ? { ...chip, label: `${crew.needsYou} waiting` } : chip
+  return count ? { ...chip, label: `${count} requests` } : chip
 }
 
 /** Row dot per reason. Anything blocked on a human shares the attention dot. */
 const REASON_DOT: Record<AttentionItem["reason"], string> = {
   permission: STATUS_DOT.attention,
   deferred: STATUS_DOT.attention,
-  waiting: STATUS_DOT.attention,
   question: "bg-warning",
   prompt: "bg-warning",
   plan: "bg-warning",
-  done: "bg-success",
-  crew: STATUS_DOT.attention,
 }
 
 interface StripRowProps {
@@ -205,7 +198,7 @@ export function AttentionStrip({
       <div className="flex items-center gap-1.5 px-0.5">
         <span className={cn("size-1.5 rounded-full", STATUS_DOT.attention)} aria-hidden="true" />
         <span className="text-xs font-medium text-warning">Needs you</span>
-        <span className="text-xs tabular-nums text-muted-foreground">{items.length}</span>
+        <span className="text-xs tabular-nums text-muted-foreground">{items.reduce((sum, item) => sum + (item.count ?? 1), 0)}</span>
       </div>
       {items.map((item) => {
         const { session: s, reason } = item
@@ -217,7 +210,7 @@ export function AttentionStrip({
             key={key}
             session={s}
             chip={chipFor(item)}
-            since={reason === "crew" ? item.crew?.longestWaitSince : undefined}
+            since={item.since}
             dotClassName={REASON_DOT[reason]}
             isActiveSession={isActiveSession}
             proc={procBySession.get(s.sessionId)}

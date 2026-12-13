@@ -127,21 +127,15 @@ normal new-session composer. Mobile Workspace opens the same queue.
 
 Spawned sessions fold under their coordinator in the sidebar, including across
 worktree folders. Search stays flat and shows lineage. The Crew panel opens
-on the first visit to a crew, remains rooted at its coordinator while opening
+from the activity count, remains rooted at its coordinator while opening
 members, and offers request answers, member navigation, stop and result
 acknowledgment. Requests show their actual waiting time when the provider
 records it. Its overview summarizes the crew as counts by state, and its
 session list starts on Working so large crews open on what is running.
 
-The Crew panel's Map tab draws the same crew as a tree of cards from its root,
-left to right by depth; a panel too narrow for that stacks the cards, each
-stepped in under the session that started it. Its All / Active filter is
-remembered per device; Active keeps sessions that are working or waiting on the
-user plus every ancestor up to the root, drawn dimmed with their own status.
-Branches fold (per crew, separately for each filter) and a folded branch flags
-the work it hides. Expanding the map opens a large view where many childless
-siblings share one framed grid. Folds, filter and the panel's viewport survive
-polls and moves between the crew's sessions.
+Search the crew by member name or parent path across the whole tree. Choose
+**Blocked** to find members waiting for input. One member can have several
+requests. Home counts each decision separately.
 
 Final assistant replies can render `cogpit-status`, `cogpit-decisions` and
 `cogpit-checklist` fences. Quoted blocks in user prompts remain code. Decision

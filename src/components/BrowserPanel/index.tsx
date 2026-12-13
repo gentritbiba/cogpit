@@ -12,6 +12,7 @@ import { copyToClipboard } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import type { BrowserSessionInfo } from "../../../shared/browser/types"
 import { latestBrowserActivity, type BrowserAgentActivity } from "../../../shared/session/browserActivity"
+import { useBrowserTarget } from "./WatchBrowser"
 import { AgentCaption } from "./AgentCaption"
 import { BrowserListFailed, BrowserNoneYet, BrowserNotInstalled, BrowserStopped } from "./BrowserEmptyState"
 import { BrowserNavBar } from "./BrowserNavBar"
@@ -73,12 +74,16 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
   const sessions = status?.sessions ?? NO_SESSIONS
   const home = homeBrowser(sessions)
   const listed = status !== null && sessions.length > 0
-  const selected = status === null || sessions.some((session) => session.name === picked) ? picked : home
+  const target = useBrowserTarget()
+  const request = active ? target?.requested : null
+  const requested = drivenBrowser(request?.session ?? null, sessions, context.sessionId)
+  const unavailable = requested !== null && status !== null && !sessions.some((session) => session.name === requested)
+  const selected = requested ?? (status === null || sessions.some((session) => session.name === picked) ? picked : home)
   // What the page copies goes on the user's own clipboard; the page's belongs to
   // a headless browser process nothing else can reach.
   const receiveClipboard = useCallback((text: string) => void copyToClipboard(text), [])
   // Only a browser the server listed: anything else it would refuse.
-  const socket = useBrowserSocket(active && listed ? selected : null, receiveClipboard)
+  const socket = useBrowserSocket(active && listed && !unavailable ? selected : null, receiveClipboard)
 
   const currentSessionId = context.sessionId
   const activity = useOpenSession(latestBrowserActivity, sameActivity)
@@ -86,15 +91,16 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
   const drivenExists = sessions.some((session) => session.name === driven && !session.archived)
 
   useEffect(() => {
-    if (!followAgent || driven === null || driven === selected || !drivenExists) return
+    if (!active || request || socket.owner === "you" || !followAgent || driven === null || driven === selected || !drivenExists) return
     if (Date.now() - pickedAt.current < MANUAL_HOLD_MS) return
     setSelected(driven)
-  }, [followAgent, driven, drivenExists, selected, setSelected])
+  }, [active, request, socket.owner, followAgent, driven, drivenExists, selected, setSelected])
 
   const select = useCallback((name: string) => {
+    target?.clear()
     pickedAt.current = Date.now()
     setSelected(name)
-  }, [setSelected])
+  }, [target, setSelected])
 
   const run = useCallback(async (action: () => Promise<BrowserActionResult>) => {
     setBusy(true)
@@ -114,9 +120,9 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
 
   const toggleFollow = useCallback((next: boolean) => {
     // Turning it back on is itself a request to go wherever the agent is.
-    if (next) pickedAt.current = 0
+    if (next) { target?.clear(); pickedAt.current = 0 }
     setFollowAgent(next)
-  }, [setFollowAgent])
+  }, [target, setFollowAgent])
 
   const showDefault = useCallback(() => select(home), [select, home])
   const openSkill = useCallback(() => setSkillOpen(true), [])
@@ -141,6 +147,21 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
 
   const frameStatus = useFrameStatus(socket.lastFrameAt)
   const { frame, page, tabs, pageGeneration } = socket
+  const watched = useRef<typeof request>(null)
+  useEffect(() => {
+    if (!request) { watched.current = null; return }
+    if (socket.state?.session !== selected || !tabs.length || watched.current === request) return
+    watched.current = request
+    if (request.url) {
+      const url = URL.canParse(request.url) ? new URL(request.url).href : request.url
+      const matches = tabs.filter((tab) => tab.url === url)
+      if (matches.length === 1) follow(matches[0].targetId)
+      else setActionError("The original tab could not be identified. Choose a tab above.")
+    } else if (tabs.length > 1) {
+      setActionError("This call did not record a tab. Choose the agent’s tab above.")
+    }
+  }, [request, tabs, selected, socket.state?.session, follow])
+
   const annotate = useCallback(() => {
     if (!page) return
     // The annotation describes the frame it freezes: the page it was drawn
@@ -170,7 +191,7 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
   const stopped = !notInstalled && state === "stopped"
   const selectedInfo = sessions.find((session) => session.name === selected) ?? null
   const label = browserLabel(selectedInfo, selected)
-  const drive = canDrive(selectedInfo)
+  const drive = canDrive(selectedInfo) && socket.owner !== "other"
   // Their own browser, before any agent of theirs has opened it.
   const noneYet = selectedInfo?.mine === true && !selectedInfo.running && selectedInfo.lastUsedAt === null
   // The transport dropped under a page that was live: the last frame is still
@@ -190,7 +211,7 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
         selected={selected}
         home={home}
         currentSessionId={currentSessionId}
-        followAgent={followAgent}
+        followAgent={followAgent && !request && socket.owner !== "you"}
         busy={busy}
         onSelect={select}
         onToggleFollow={toggleFollow}
@@ -203,6 +224,16 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
         onClose={closePanel}
       />
 
+      {unavailable && <ProblemStrip message="This browser is no longer available to you." onDismiss={() => target?.clear()} />}
+      {live && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
+          <span>{socket.owner === "you" ? "You have control" : socket.owner === "other" ? "Another viewer has control" : drive ? "Shared with agent" : "Watching only"}</span>
+          {drive && <Button size="xs" variant="outline" disabled={reconnecting}
+            onClick={() => send({ type: "takeover", enabled: socket.owner !== "you" })}>
+            {socket.owner === "you" ? "Return to agent" : "Take over"}
+          </Button>}
+        </div>
+      )}
       {live && (
         <BrowserNavBar
           page={socket.page}
@@ -259,7 +290,7 @@ export function BrowserPanel({ context, active, closePanel, onAnnotate }: Worksp
             <AgentCaption activity={activity && driven === selected ? activity : null} />
           </>
         )}
-        {!notInstalled && !listFailed && (status === null || listed) && !stopped && !live && (
+        {!unavailable && !notInstalled && !listFailed && (status === null || listed) && !stopped && !live && (
           <div
             role="status"
             className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"

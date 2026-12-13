@@ -2,6 +2,16 @@
 
 A workspace panel that streams the agent's live `agent-browser` session, lets you click and type in it, and manages persistent named browsers with automatic login persistence across restarts.
 
+## Watch and hand control back
+
+**Watch** on a browser call opens its profile on the current device. A unique
+matching URL selects the tab. If the original tab is unclear, check the tab
+strip. **Take over** holds the profile for this viewer and blocks new agent
+commands through the Cogpit shim. In-flight commands can still finish.
+**Return to agent** releases control. Closing the stream also releases it.
+Tell the agent when you are ready to continue. Agents should wait for that
+confirmation and take a fresh snapshot.
+
 ## What It Does
 
 The Browser panel displays the agent's Chromium in real time over the `/__browser` WebSocket transport. You can interact directly — click, type, navigate, go back/forward. The agent and you can drive the same browser. Select the same browser and tab to watch and interact with the page the agent is using.

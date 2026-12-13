@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { authFetch } from "@/lib/auth"
@@ -18,6 +18,8 @@ interface OlderState {
   sessions: ActiveSessionInfo[]
   loading: boolean
   loaded: boolean
+  error?: boolean
+  next?: number
 }
 
 const EMPTY: OlderState = { key: null, sessions: [], loading: false, loaded: false }
@@ -25,52 +27,54 @@ const EMPTY: OlderState = { key: null, sessions: [], loading: false, loaded: fal
 function queriesFor(target: OlderSessionsTarget, includeArchived: boolean): URLSearchParams[] {
   const queries = target.dirNames
     ? target.dirNames.map((dirName) => new URLSearchParams({ project: dirName, limit: "200" }))
-    : [new URLSearchParams({ limit: "200", perProject: "100" })]
+    : [new URLSearchParams({ limit: "200", offset: "0" })]
   if (includeArchived) for (const query of queries) query.set("archived", "include")
   return queries
 }
 
-/**
- * The inventory lists only the newest sessions. The list can ask for the rest
- * once; the answer is dropped as soon as the target, the archived toggle or the
- * list filter changes, so it never leaks into another view, and read again when
- * the lists go stale.
- */
 export function useOlderSessions(
   target: OlderSessionsTarget | null,
   includeArchived: boolean,
   filter: ListFilter,
 ) {
-  const key = target ? `${includeArchived ? "a" : "l"}:${filter.key ?? ""}:${target.key}` : null
+  const key = target ? `${includeArchived ? "a" : "l"}:${filter.key ?? ""}:${target.key}:${JSON.stringify(target.dirNames)}` : null
   const [state, setState] = useState<OlderState>(EMPTY)
   const current = state.key === key ? state : EMPTY
 
-  const load = useCallback(async () => {
+  const version = useRef(0)
+  const fetchPage = useCallback(async (offset: number) => {
     if (key === null || !target) return
-    // Reading the same target again keeps its list up until the answer lands.
-    setState((prev) => (prev.key === key ? { ...prev, loading: true } : { key, sessions: [], loading: true, loaded: false }))
+    const ticket = ++version.current
+    setState((prev) => ({ ...(prev.key === key ? prev : EMPTY), key, loading: true, error: false }))
     const accessTicket = sessionAccessTicket()
     try {
+      let next: number | undefined
       const lists = await Promise.all(queriesFor(target, includeArchived).map(async (params) => {
+        if (offset) params.set("offset", String(offset))
         const response = await authFetch(activeSessionsUrl(params, filter))
         if (!response.ok) throw new Error(`Could not load older sessions (${response.status})`)
+        const more = Number(response.headers?.get("X-Cogpit-Next-Offset"))
+        if (more > offset) next = more
         const body: unknown = await response.json()
         return Array.isArray(body) ? body as ActiveSessionInfo[] : []
       }))
+      if (ticket !== version.current) return
       const sessions = lists.flat()
       learnListedAccess(sessions, accessTicket)
-      setState((prev) => (prev.key === key ? { key, sessions, loading: false, loaded: true } : prev))
+      setState((prev) => prev.key === key ? {
+        key, sessions: offset ? [...prev.sessions, ...sessions] : sessions, next, loading: false, loaded: true,
+      } : prev)
     } catch (err) {
-      setState((prev) => (prev.key === key ? { ...prev, loading: false } : prev))
+      if (ticket !== version.current) return
+      setState((prev) => prev.key === key ? { ...prev, error: true, loading: false } : prev)
       toast.error(err instanceof Error ? err.message : "Could not load older sessions")
     }
   }, [key, target, includeArchived, filter])
 
-  const { loaded } = current
+  const { loaded, next } = current
   useEffect(() => {
-    if (!loaded) return
-    return onListsStale(() => void load())
-  }, [loaded, load])
-
-  return { sessions: current.sessions, loading: current.loading, loaded, load }
+    if (loaded) return onListsStale(() => void fetchPage(0))
+  }, [loaded, fetchPage])
+  const load = useCallback(() => fetchPage(next ?? 0), [fetchPage, next])
+  return { ...current, load }
 }
