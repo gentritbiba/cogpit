@@ -2,13 +2,13 @@
 //! events into [`State`]; every other thread sends requests on the shared
 //! connection and waits on [`Shared`] for the answers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -18,6 +18,9 @@ use wayland_client::protocol::{
     wl_shm_pool,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1, ext_idle_notifier_v1,
+};
 use wayland_protocols::ext::image_capture_source::v1::client::{
     ext_image_capture_source_v1, ext_output_image_capture_source_manager_v1,
 };
@@ -42,6 +45,9 @@ use crate::error::ScreenError;
 /// How long the dispatch thread waits for events before it checks whether
 /// it should stop.
 const POLL: Duration = Duration::from_millis(200);
+/// An activity watch goes idle this soon, so the person's next input
+/// resumes it.
+const IDLE_AFTER_MS: u32 = 1;
 
 /// What event handlers wrote, for the threads waiting on it.
 #[derive(Default)]
@@ -51,8 +57,11 @@ pub(super) struct State {
     /// By `wl_output` global name.
     pub outputs: BTreeMap<u32, Output>,
     pub syncs: HashMap<u64, bool>,
-    /// Answers to [`Client::powered`]: `Some(on)` once the mode arrived.
-    pub power: HashMap<u64, Option<bool>>,
+    /// Output power controls Cogpit holds, by id.
+    pub power: HashMap<u64, PowerControl>,
+    /// Activity watches that went idle, and those that saw the person act.
+    pub idled: HashSet<u64>,
+    pub resumed: HashSet<u64>,
     pub seat_keymap: Option<String>,
     /// What the seat offers clients right now.
     pub seat_capabilities: Option<wl_seat::Capability>,
@@ -118,6 +127,27 @@ pub(super) fn lost_error(reason: &str) -> ScreenError {
     ))
 }
 
+/// What the compositor said about an output's power control.
+#[derive(Debug, Default)]
+pub(super) struct PowerControl {
+    /// The latest mode: `Some(true)` when on.
+    pub on: Option<bool>,
+    /// The control is unusable (another program holds it, or the output
+    /// cannot switch off or went away).
+    pub failed: bool,
+}
+
+/// What [`Client::set_power`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Switched {
+    /// The output already was in that mode.
+    Already,
+    /// The compositor confirmed the change.
+    Changed,
+    /// Not sent: the caller no longer wanted it when it was due.
+    Withheld,
+}
+
 /// The globals this backend uses, bound once at connection.
 #[derive(Clone)]
 pub(super) struct Globals {
@@ -130,6 +160,7 @@ pub(super) struct Globals {
     )>,
     pub screencopy: Option<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
     pub output_power: Option<zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1>,
+    pub idle: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
     pub pointer: Option<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1>,
     pub keyboard: Option<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1>,
     pub data_control: Option<DataControl>,
@@ -146,6 +177,9 @@ pub(super) struct Client {
     pub hyprland: Option<PathBuf>,
     /// A frame has arrived since the backend opened.
     pub captured: AtomicBool,
+    /// Held for the life of every output power control this client makes:
+    /// the compositor grants one per output and fails another, ours too.
+    power_control: Mutex<()>,
     stop: Arc<AtomicBool>,
 }
 
@@ -183,6 +217,7 @@ impl Client {
                 globals,
                 hyprland: None,
                 captured: AtomicBool::new(false),
+                power_control: Mutex::new(()),
                 stop,
             }),
             Ok(Err(error)) => Err(error),
@@ -239,14 +274,149 @@ impl Client {
     /// so it is held only for this question.
     pub fn powered(&self, output: &wl_output::WlOutput, within: Duration) -> Option<bool> {
         let manager = self.globals.output_power.as_ref()?;
+        let deadline = Instant::now() + within;
+        let _held = self.hold_power_control(deadline)?;
         let id = self.shared.next_id();
-        self.shared.lock().power.insert(id, None);
+        self.shared.lock().power.insert(id, PowerControl::default());
         let power = manager.get_output_power(output, &self.qh, id);
-        let answered = self.roundtrip(within);
+        let answered = self.roundtrip(deadline.saturating_duration_since(Instant::now()));
         power.destroy();
         let _ = self.flush();
-        let mode = self.shared.lock().power.remove(&id).flatten();
+        let mode = self
+            .shared
+            .lock()
+            .power
+            .remove(&id)
+            .and_then(|control| control.on);
         answered.ok().and(mode)
+    }
+
+    /// Switches `display`'s `output` on or off, unless `wanted` says no
+    /// just before the change is sent, and waits until the compositor
+    /// confirms it, or `deadline`. Holds its power control only meanwhile,
+    /// as [`Client::powered`] does. `Unsupported` when the compositor
+    /// offers no output power management.
+    pub fn set_power(
+        &self,
+        display: &str,
+        output: &wl_output::WlOutput,
+        on: bool,
+        deadline: Instant,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Switched, ScreenError> {
+        let manager = self
+            .globals
+            .output_power
+            .as_ref()
+            .ok_or(ScreenError::Unsupported)?;
+        let _held = self.hold_power_control(deadline).ok_or_else(|| {
+            ScreenError::Other(format!(
+                "Cogpit was still checking whether the display {display} is on; try again"
+            ))
+        })?;
+        let id = self.shared.next_id();
+        self.shared.lock().power.insert(id, PowerControl::default());
+        let control = manager.get_output_power(output, &self.qh, id);
+        let switched = self.switch(&control, id, on, deadline, wanted);
+        control.destroy();
+        let _ = self.flush();
+        self.shared.lock().power.remove(&id);
+        let state = if on { "on" } else { "off" };
+        match switched? {
+            Some(Ok(switched)) => Ok(switched),
+            Some(Err(())) => Err(ScreenError::Other(format!(
+                "The compositor would not switch the display {display} {state}; another program may control its power"
+            ))),
+            None => Err(ScreenError::Other(format!(
+                "The compositor did not confirm that the display {display} is {state}"
+            ))),
+        }
+    }
+
+    /// Holds this client's power control lock, as a slow compositor would.
+    #[cfg(test)]
+    pub fn power_control_held(&self) -> MutexGuard<'_, ()> {
+        self.power_control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Waits until `deadline` for this client's other power control to end.
+    fn hold_power_control(&self, deadline: Instant) -> Option<MutexGuard<'_, ()>> {
+        loop {
+            match self.power_control.try_lock() {
+                Ok(held) => return Some(held),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(TryLockError::WouldBlock) => return None,
+            }
+        }
+    }
+
+    /// `Some(Err(()))` when the control failed, `None` at the deadline.
+    fn switch(
+        &self,
+        control: &zwlr_output_power_v1::ZwlrOutputPowerV1,
+        id: u64,
+        on: bool,
+        deadline: Instant,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<Result<Switched, ()>>, ScreenError> {
+        self.flush()?;
+        let mode = |state: &mut State| {
+            let control = state.power.get(&id)?;
+            if control.failed {
+                return Some(Err(()));
+            }
+            control.on.map(Ok)
+        };
+        match self.shared.wait(deadline, mode)? {
+            None => return Ok(None),
+            Some(Err(())) => return Ok(Some(Err(()))),
+            Some(Ok(now)) if now == on => return Ok(Some(Ok(Switched::Already))),
+            Some(Ok(_)) if !wanted() => return Ok(Some(Ok(Switched::Withheld))),
+            Some(Ok(_)) => {}
+        }
+        control.set_mode(if on {
+            zwlr_output_power_v1::Mode::On
+        } else {
+            zwlr_output_power_v1::Mode::Off
+        });
+        self.flush()?;
+        let confirmed = self.shared.wait(deadline, |state| match mode(state)? {
+            Ok(now) if now == on => Some(Ok(Switched::Changed)),
+            Ok(_) => None,
+            Err(()) => Some(Err(())),
+        })?;
+        Ok(confirmed)
+    }
+
+    /// Starts watching the seat for the person's activity, when the
+    /// compositor offers `ext-idle-notify`. A watch reports activity only
+    /// after it went idle, so this waits until `deadline` for that; `None`
+    /// when it does not (the person is using the computer right now).
+    pub fn watch_activity(self: &Arc<Self>, deadline: Instant) -> Option<Activity> {
+        let notifier = self.globals.idle.as_ref()?;
+        let seat = self.globals.seat.as_ref()?;
+        let id = self.shared.next_id();
+        // Version 2's watch ignores idle inhibitors, which would hold it awake.
+        let notification = if notifier.version() >= 2 {
+            notifier.get_input_idle_notification(IDLE_AFTER_MS, seat, &self.qh, id)
+        } else {
+            notifier.get_idle_notification(IDLE_AFTER_MS, seat, &self.qh, id)
+        };
+        let activity = Activity {
+            client: self.clone(),
+            notification,
+            id,
+        };
+        self.flush().ok()?;
+        let idled = self
+            .shared
+            .wait(deadline, |state| state.idled.contains(&id).then_some(()));
+        matches!(idled, Ok(Some(()))).then_some(activity)
     }
 
     /// The `wl_output` global showing `display`, and what it reports.
@@ -266,6 +436,30 @@ impl Client {
             })
             .map(|(global, output)| (*global, output.clone()))
             .ok_or_else(|| ScreenError::DisplayNotFound(display.into()))
+    }
+}
+
+/// Watches the seat for the person's activity from when it was made.
+pub(super) struct Activity {
+    client: Arc<Client>,
+    notification: ext_idle_notification_v1::ExtIdleNotificationV1,
+    id: u64,
+}
+
+impl Activity {
+    /// Whether the person used a keyboard, pointer or other input since.
+    pub fn seen(&self) -> bool {
+        self.client.shared.lock().resumed.contains(&self.id)
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        self.notification.destroy();
+        let _ = self.client.flush();
+        let mut state = self.client.shared.lock();
+        state.idled.remove(&self.id);
+        state.resumed.remove(&self.id);
     }
 }
 
@@ -418,6 +612,7 @@ impl Handler {
             ext_capture,
             screencopy: self.bind_one(registry, qh, 3, ()),
             output_power: self.bind_one(registry, qh, 1, ()),
+            idle: self.bind_one(registry, qh, 2, ()),
             pointer: self.bind_one(registry, qh, 2, ()),
             keyboard: self.bind_one(registry, qh, 1, ()),
             data_control,
@@ -645,6 +840,32 @@ delegate_noop!(Handler: ext_output_image_capture_source_manager_v1::ExtOutputIma
 delegate_noop!(Handler: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
 delegate_noop!(Handler: zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1);
 delegate_noop!(Handler: zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1);
+delegate_noop!(Handler: ext_idle_notifier_v1::ExtIdleNotifierV1);
+
+impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, u64> for Handler {
+    fn event(
+        handler: &mut Self,
+        notification: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        id: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => handler.shared.update(|state| {
+                state.idled.insert(*id);
+            }),
+            ext_idle_notification_v1::Event::Resumed => {
+                // Seen once is enough; destroyed so input sends nothing more.
+                notification.destroy();
+                handler.shared.update(|state| {
+                    state.resumed.insert(*id);
+                });
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, u64> for Handler {
     fn event(
@@ -655,16 +876,18 @@ impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, u64> for Handler {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_output_power_v1::Event::Mode {
-            mode: WEnum::Value(mode),
-        } = event
-        {
-            handler.shared.update(|state| {
-                if let Some(answer) = state.power.get_mut(id) {
-                    *answer = Some(mode == zwlr_output_power_v1::Mode::On);
-                }
-            });
-        }
+        handler.shared.update(|state| {
+            let Some(control) = state.power.get_mut(id) else {
+                return;
+            };
+            match event {
+                zwlr_output_power_v1::Event::Mode {
+                    mode: WEnum::Value(mode),
+                } => control.on = Some(mode == zwlr_output_power_v1::Mode::On),
+                zwlr_output_power_v1::Event::Failed => control.failed = true,
+                _ => {}
+            }
+        });
     }
 }
 delegate_noop!(Handler: zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1);

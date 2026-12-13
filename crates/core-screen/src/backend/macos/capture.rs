@@ -17,7 +17,7 @@ use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::{CFArray, CFRetained, CFString};
-use objc2_core_graphics::kCGColorSpaceSRGB;
+use objc2_core_graphics::{CGDirectDisplayID, kCGColorSpaceSRGB};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
@@ -26,7 +26,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSError, NSInteger, NSString};
 
-use super::display::Target;
+use super::display::{self, Target};
 use super::macos_version;
 use crate::backend::Capture;
 use crate::error::ScreenError;
@@ -269,6 +269,7 @@ impl ScreenCaptureKit {
             stream: Sendable(stream),
             _output: Sendable(output),
             slot,
+            display: target.id,
         })
     }
 }
@@ -403,6 +404,7 @@ pub(super) struct Stream {
     /// Kept alive while the stream may still call it.
     _output: Sendable<Retained<Output>>,
     slot: Arc<Slot>,
+    display: CGDirectDisplayID,
 }
 
 impl Capture for Stream {
@@ -419,6 +421,9 @@ impl Capture for Stream {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                drop(state);
+                // A display that went to sleep sends nothing more.
+                display::awake(self.display)?;
                 return Ok(None);
             }
             state = self

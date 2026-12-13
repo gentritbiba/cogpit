@@ -22,6 +22,8 @@ pub enum ScreenError {
     Stopped(String),
     /// The secure desktop (UAC, lock screen) or a lock screen is showing.
     Locked(String),
+    /// The display is switched off to save power; `POST /wake` turns it on.
+    Asleep(String),
     /// This backend cannot do that at all.
     Unsupported,
     Other(String),
@@ -35,6 +37,7 @@ impl ScreenError {
             Self::DisplayNotFound(_) => "SCREEN_DISPLAY_NOT_FOUND",
             Self::Stopped(_) => "SCREEN_STOPPED",
             Self::Locked(_) => "SCREEN_LOCKED",
+            Self::Asleep(_) => "SCREEN_DISPLAY_ASLEEP",
             Self::Unsupported => "SCREEN_UNSUPPORTED",
         }
     }
@@ -44,7 +47,7 @@ impl ScreenError {
             Self::Unavailable(_) | Self::Other(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Permission(_) => StatusCode::FORBIDDEN,
             Self::DisplayNotFound(_) => StatusCode::NOT_FOUND,
-            Self::Stopped(_) | Self::Locked(_) => StatusCode::CONFLICT,
+            Self::Stopped(_) | Self::Locked(_) | Self::Asleep(_) => StatusCode::CONFLICT,
             Self::Unsupported => StatusCode::NOT_IMPLEMENTED,
         }
     }
@@ -57,6 +60,7 @@ impl fmt::Display for ScreenError {
             | Self::Permission(reason)
             | Self::Stopped(reason)
             | Self::Locked(reason)
+            | Self::Asleep(reason)
             | Self::Other(reason) => f.write_str(reason),
             Self::DisplayNotFound(id) => write!(f, "There is no display \"{id}\""),
             Self::Unsupported => f.write_str("This screen backend cannot do that"),
@@ -71,6 +75,8 @@ impl std::error::Error for ScreenError {}
 pub(crate) enum ApiError {
     Screen(ScreenError),
     Invalid(String),
+    /// `SCREEN_UNSUPPORTED`, saying what the route cannot do here.
+    Unsupported(&'static str),
 }
 
 impl ApiError {
@@ -78,6 +84,7 @@ impl ApiError {
         match self {
             Self::Screen(error) => error.code(),
             Self::Invalid(_) => "INVALID_REQUEST",
+            Self::Unsupported(_) => ScreenError::Unsupported.code(),
         }
     }
 
@@ -85,6 +92,7 @@ impl ApiError {
         match self {
             Self::Screen(error) => error.to_string(),
             Self::Invalid(message) => message.clone(),
+            Self::Unsupported(message) => (*message).to_owned(),
         }
     }
 }
@@ -100,6 +108,7 @@ impl IntoResponse for ApiError {
         let status = match &self {
             Self::Screen(error) => error.status(),
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::Unsupported(_) => ScreenError::Unsupported.status(),
         };
         let body = json!({ "error": self.message(), "code": self.code() });
         (status, Json(body)).into_response()
@@ -131,6 +140,11 @@ mod tests {
             ),
             (ScreenError::Stopped("x".into()), "SCREEN_STOPPED", 409),
             (ScreenError::Locked("x".into()), "SCREEN_LOCKED", 409),
+            (
+                ScreenError::Asleep("x".into()),
+                "SCREEN_DISPLAY_ASLEEP",
+                409,
+            ),
             (ScreenError::Unsupported, "SCREEN_UNSUPPORTED", 501),
         ];
         for (error, code, status) in cases {
@@ -138,5 +152,8 @@ mod tests {
             assert_eq!(error.status().as_u16(), status);
         }
         assert_eq!(ApiError::Invalid("bad".into()).code(), "INVALID_REQUEST");
+        let unsupported = ApiError::Unsupported("cannot here").into_response();
+        assert_eq!(unsupported.status().as_u16(), 501);
+        assert_eq!(ApiError::Unsupported("x").code(), "SCREEN_UNSUPPORTED");
     }
 }

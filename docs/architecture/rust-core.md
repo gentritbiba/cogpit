@@ -230,8 +230,8 @@ keeps unsafe code out of every other file.
 ## Screen (`core-screen`)
 
 Screen control lives in core from the start; there was no TypeScript version.
-`/v1/screen` serves status, permissions, screenshots, input and clipboard over
-HTTP and a viewer's stream over a WebSocket. The TS server forwards and relays
+`/v1/screen` serves status, permissions, screenshots, input, clipboard and
+waking a display over HTTP and a viewer's stream over a WebSocket. The TS server forwards and relays
 to it after deciding access and the sharing mode, which core never sees.
 
 - **Backends** (`src/backend/`): one per way of reaching a desktop, behind a
@@ -242,14 +242,17 @@ to it after deciding access and the sharing mode, which core never sees.
   their runtime directory and `/tmp/.X11-unix`. Selection runs on first use and
   again while nothing is available. `fake` (two synthetic displays that record
   input) is chosen only by the boot config; tests read what it recorded at
-  `/fake/events` and end its captures as a person would with `/fake/stop`
-  (`?display=` for one display). Those two routes exist only in a core the
-  fake runs in.
+  `/fake/events`, end its captures as a person would with `/fake/stop` and
+  switch its displays off to save power with `/fake/sleep` (both take
+  `?display=` for one display). Those routes exist only in a core the fake
+  runs in.
 - **X11** (`backend/x11/`, `x11rb` over the X socket): RandR 1.5 monitors,
   frames through MIT-SHM `GetImage` (plain `GetImage` without it) woken by
   DAMAGE, the pointer drawn in from XFixes, input through XTest, text the
   active layout lacks typed by giving an unused keycode its keysym until the
-  backend closes, and the `CLIPBOARD` selection. A server that leaves a
+  backend closes, and the `CLIPBOARD` selection. Waking forces DPMS on (where
+  the server has DPMS and it is enabled) and resets the screen saver, for the
+  whole X screen. A server that leaves a
   request unanswered for 10 seconds counts as lost rather than blocking. `crates/core-screen/scripts/x11-container-test.sh`
   runs its tests (`tests/x11.rs`, ignored by default) against Xvfb in a
   container, once with and once without MIT-SHM and DAMAGE.
@@ -260,7 +263,15 @@ to it after deciding access and the sharing mode, which core never sees.
   `wlr-data-control`, for the clipboard. A compositor without these
   protocols (GNOME, KDE) makes it step aside for `portal`. On Hyprland it
   reads `ecosystem:enforce_permissions` over its IPC socket to explain a
-  refused capture.
+  refused capture. A first frame missing for a second, or no buffer format
+  offered (Sway), makes it ask `wlr-output-power-management` whether the
+  output is off: then captures answer `SCREEN_DISPLAY_ASLEEP`. Waking sets
+  the output on and waits for the compositor's confirmation (`power.rs`).
+  An idle daemon switches a display off once and again only after the
+  person was active and idle once more, so the backend switches a display it
+  woke back off once no capture of it ran for 60 s, on `release` and on
+  `shutdown`, unless `ext-idle-notify-v1` saw the person act since the wake;
+  without that protocol it leaves it on.
 - **portal** (`backend/portal/`, `ashpd` and `zbus` over the session bus) for
   GNOME and KDE: a RemoteDesktop session with ScreenCast streams for input,
   and the Screenshot portal for frames, a few a second, cropped to the shared
@@ -279,19 +290,27 @@ to it after deciding access and the sharing mode, which core never sees.
   sharing turned back on restores from the token without a dialog. A
   permission request clears it without a report; status leaves it. Until then no screenshot is taken and nothing restores. A core
   that stops normally closes the session first, and takes down a dialog its
-  start still shows; a killed core cannot.
+  start still shows; a killed core cannot. It cannot wake a display
+  (`SCREEN_UNSUPPORTED`): the portals have no call for it, and GNOME's
+  `DisplayConfig` power mode is Mutter's private interface.
 - **macOS** (`backend/macos/`, the `objc2` crates): one ScreenCaptureKit stream
   per display, with ScreenCaptureKit opened with `dlopen` so the core still
   starts on macOS 12.0–12.2, where screen control is unavailable (it needs
   12.3), plus `CGEvent` input from a HID event source, the pasteboard, and
   Screen Recording and Accessibility checks. Stopping sharing from the menu
   bar answers `SCREEN_STOPPED`; with Accessibility granted, input on a locked
-  screen answers `SCREEN_LOCKED`.
+  screen answers `SCREEN_LOCKED`. Displays come from the online list, so a
+  sleeping one stays listed; its captures answer `SCREEN_DISPLAY_ASLEEP`
+  (`CGDisplayIsAsleep`). Waking declares the person active
+  (`IOPMAssertionDeclareUserActivity`, IOKit), and the assertion is released
+  on `release` and `shutdown`.
 - **Windows** (`backend/windows/`, `windows-sys` only): DXGI desktop
   duplication with the pointer drawn in, GDI `BitBlt` when duplication is
   unavailable, `SendInput` by scan code over the virtual desktop,
   per-monitor-v2 DPI awareness, and the Win32 clipboard. The secure desktop
-  answers `SCREEN_LOCKED`; a service in session 0 is refused.
+  answers `SCREEN_LOCKED`; a service in session 0 is refused. Waking sends a
+  relative mouse move of no distance, which wakes every monitor; Windows
+  cannot say when they are back.
 - **Captures** (`src/pipeline/capture.rs`): one thread per display, shared by
   every stream and screenshot watching it, stopped once the last leaves.
   Viewers see only the latest frame; each encodes it at its own size
@@ -315,7 +334,8 @@ to it after deciding access and the sharing mode, which core never sees.
   before the release that may open something on the desktop (resolving a
   display, a capture, the clipboard, a live status) is done, every key and
   button any source holds goes up (including what HTTP input left down between
-  requests), and with `all` the backend's `release` hook runs. The portal's
+  requests), and with `all` the backend's `release` hook runs. wlr's puts
+  back the displays it woke, macOS's releases its activity assertion. The portal's
   ends the sessions and screenshot demand that came before it and waits for
   their close, drops its kept layout and forgets a reported stop, so the next
   request restores from the token. A session taken out of use is kept until
@@ -327,6 +347,14 @@ to it after deciding access and the sharing mode, which core never sees.
   admitted after the release that needs the backend waits until it is done, so
   a new session never races the old one's close, and work admitted before that
   gets there after is refused with 503. It never probes for a backend.
+- **Waking**: `POST /wake {display?}` resolves the display (primary by
+  default) and calls `Backend::wake`, which returns once the platform
+  confirms or after about 2 s, then makes that display's failing capture try
+  again at once rather than after its back-off, so an open stream shows it
+  again. It runs behind the release gate like input, but under the sharing
+  ticket: it types nothing, so only sharing going off refuses it. A backend
+  that cannot wake (the default) answers 501 `SCREEN_UNSUPPORTED` with what
+  the person can do instead.
 - **Status** starts nothing: it lists `Backend::known_displays` (the
   portal's kept layout, empty without a session) unless asked for
   `/status?live=1`, which lists the displays as requests find them and may
@@ -335,8 +363,9 @@ to it after deciding access and the sharing mode, which core never sees.
 - **Stopping**: when the core's stdin closes, the crate stops input and
   every stream, lets go of what input holds (giving that 300 ms), closes
   every capture for good, calls the backend's `shutdown` hook once and
-  probes nothing after. It waits for no request. Only the portal has something to close there,
-  and it refuses every call after.
+  probes nothing after. It waits for no request. The portal closes its
+  session there and refuses every call after; wlr puts back the displays it
+  woke (within 400 ms) and macOS releases its activity assertion.
 - **Input**: callers send primitives (`move`, `button`, `scroll`, `key`,
   `text`) and composites (`click`, `drag`, `press`) the crate expands, with
   coordinates normalized to the display. Keys are W3C `code` names, mapped per
