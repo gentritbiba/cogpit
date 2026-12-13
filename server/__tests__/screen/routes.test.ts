@@ -12,7 +12,7 @@ import { HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
 import { presenceSentence } from "../../../shared/screen/presence"
 import { SCREEN_ACTOR_HEADER, type ScreenHostState, type ScreenServerMessage, type ScreenStatus } from "../../../shared/screen/types"
 import type { CoreEndpoint } from "../../core/supervisor"
-import { FAKE_STATUS, FakeScreenCore } from "./fakeCore"
+import { ASLEEP_MESSAGE, FAKE_STATUS, FakeScreenCore } from "./fakeCore"
 
 const hoisted = vi.hoisted(() => ({
   endpoint: null as CoreEndpoint | null,
@@ -116,6 +116,10 @@ function putClipboard(text: string, headers: Record<string, string> = {}) {
   return api("/clipboard", { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ text }) })
 }
 
+function postWake(body: unknown = {}, headers: Record<string, string> = {}) {
+  return api("/wake", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+}
+
 const agentHeader = (sessionId: string, device?: string) => ({ [SCREEN_ACTOR_HEADER]: JSON.stringify({ sessionId, ...(device ? { device } : {}) }) })
 
 describe("/api/screen settings", () => {
@@ -168,7 +172,7 @@ describe("/api/screen settings", () => {
 describe("/api/screen access and modes", () => {
   it("answers only this computer's administrator", async () => {
     hoisted.admin = false
-    for (const [path, method] of [["/status", "GET"], ["/events", "GET"], ["/screenshot", "GET"], ["/stop", "POST"], ["/settings", "PUT"]] as const) {
+    for (const [path, method] of [["/status", "GET"], ["/events", "GET"], ["/screenshot", "GET"], ["/wake", "POST"], ["/stop", "POST"], ["/settings", "PUT"]] as const) {
       const answer = await api(path, { method })
       expect(answer.status, path).toBe(403)
       expect(await answer.json(), path).toMatchObject({ code: "FORBIDDEN" })
@@ -176,7 +180,7 @@ describe("/api/screen access and modes", () => {
   })
 
   it("refuses everything but status and settings while sharing is off", async () => {
-    for (const answer of [await api("/screenshot"), await postInput({ events: [{ type: "text", text: "x" }] }), await api("/clipboard")]) {
+    for (const answer of [await api("/screenshot"), await postWake(), await postInput({ events: [{ type: "text", text: "x" }] }), await api("/clipboard")]) {
       expect(answer.status).toBe(403)
       expect(await answer.json()).toMatchObject({ code: "SCREEN_DISABLED" })
     }
@@ -230,6 +234,67 @@ describe("/api/screen access and modes", () => {
     const status = await (await api("/status")).json() as ScreenStatus
     expect(status).toMatchObject({ available: false, backend: null, displays: [], mode: "off" })
     expect(status.reason).toMatch(/no screen support/)
+  })
+})
+
+describe("POST /api/screen/wake", () => {
+  it("turns a sleeping display on in view only, as the screenshot that found it asleep asks", async () => {
+    await setScreenMode("view")
+    core.asleep = true
+    const asleep = await api("/screenshot")
+    expect(asleep.status).toBe(409)
+    expect(await asleep.json()).toMatchObject({ code: "SCREEN_DISPLAY_ASLEEP" })
+    expect(screenHostState().mode).toBe("view")
+
+    expect((await postWake({ display: "d2" })).status).toBe(204)
+    expect(core.requests.at(-1)).toMatchObject({ method: "POST", path: "/v1/screen/wake", body: { display: "d2" } })
+    expect((await api("/screenshot")).status).toBe(200)
+  })
+
+  it("sends the primary display's wake with no display", async () => {
+    await setScreenMode("control")
+    expect((await postWake({})).status).toBe(204)
+    expect(core.requests.filter((request) => request.path === "/v1/screen/wake").map((request) => request.body)).toEqual([{}])
+  })
+
+  it("checks the display's shape and passes on the core's answer for one it does not know", async () => {
+    await setScreenMode("view")
+    for (const body of [{ display: 2 }, [], 42, "d1", null]) {
+      const wrong = await postWake(body)
+      expect(wrong.status, JSON.stringify(body)).toBe(400)
+      expect(await wrong.json()).toMatchObject({ code: "INVALID_REQUEST" })
+    }
+    const empty = await api("/wake", { method: "POST" })
+    expect(empty.status).toBe(400)
+    expect(await empty.json()).toMatchObject({ code: "INVALID_REQUEST" })
+    expect(core.requests.filter((request) => request.path === "/v1/screen/wake")).toEqual([])
+    const unknown = await postWake({ display: "d9" })
+    expect(unknown.status).toBe(404)
+    expect(await unknown.json()).toMatchObject({ code: "SCREEN_DISPLAY_NOT_FOUND" })
+    expect(screenHostState().agentActivity).toBeNull()
+  })
+
+  it("counts as watching, whatever the headers say, and captions the wake", async () => {
+    await setScreenMode("view")
+    await postWake({}, agentHeader("agent-1", "laptop"))
+    expect(screenHostState().presence).toEqual([expect.objectContaining({ kind: "agent", sessionId: "agent-1", device: "laptop", control: false })])
+    expect(screenHostState().agentActivity).toEqual({ sessionId: "agent-1", summary: "Woke the display", at: expect.any(String) })
+    await postWake()
+    expect(screenHostState().presence).toContainEqual({ kind: "agent", label: "this computer", since: expect.any(String), control: false })
+    expect(screenHostState().agentActivity).toEqual({ summary: "Woke the display", at: expect.any(String) })
+
+    // An agent controlling the screen stays controlling after it wakes it.
+    await setScreenMode("control")
+    await postInput({ events: [{ type: "text", text: "x" }] }, agentHeader("agent-1", "laptop"))
+    await postWake({}, agentHeader("agent-1", "laptop"))
+    expect(screenHostState().presence.find((each) => each.sessionId === "agent-1")).toMatchObject({ control: true })
+  })
+
+  it("does not caption a wake the core refused", async () => {
+    await setScreenMode("view")
+    core.missing = true
+    expect((await postWake()).status).toBe(501)
+    expect(screenHostState().agentActivity).toBeNull()
   })
 })
 
@@ -660,6 +725,16 @@ describe("/__screen", () => {
     expect(screenHostState().mode).toBe("view")
   })
 
+  it("passes a sleeping display's error on to the viewer and keeps sharing on", async () => {
+    await setScreenMode("view")
+    core.asleep = true
+    const viewer = await openViewer()
+    await until(() => viewer.messages.some((message) => message.type === "error"), "the error")
+    expect(viewer.messages).toContainEqual({ type: "error", code: "SCREEN_DISPLAY_ASLEEP", message: ASLEEP_MESSAGE })
+    expect(screenHostState().mode).toBe("view")
+    viewer.ws.close()
+  })
+
   it("passes the screenshot's query to the core as sent, for the core to judge", async () => {
     await setScreenMode("view")
     await api("/screenshot?maxWidth=1e3&maxWidth=5&display=d2")
@@ -817,6 +892,20 @@ describe("the core's side of a change of mode", () => {
       expect(core.requests.filter((request) => request.path === "/v1/screen/screenshot")).toEqual([])
     })
 
+    it("wakes a display only if sharing is still on once the core is ready", async () => {
+      await setScreenMode("view")
+      const waking = postWake({}, agentHeader("agent-wait"))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await setScreenMode("off")
+      await setScreenMode("view")
+      ready()
+      const answer = await waking
+      expect(answer.status).toBe(403)
+      expect(await answer.json()).toMatchObject({ code: "SCREEN_DISABLED", error: expect.stringContaining("so nothing was done") })
+      expect(core.requests.filter((request) => request.path === "/v1/screen/wake")).toEqual([])
+      expect(screenHostState().presence).toEqual([])
+    })
+
     it("asks the system for permission only if sharing is still on once the core is ready", async () => {
       await setScreenMode("view")
       const asking = api("/permissions", { method: "POST", headers: browser(), body: JSON.stringify({ kind: "capture" }) })
@@ -864,6 +953,7 @@ describe("the core's side of a change of mode", () => {
       await setScreenMode("view")
       const shot = api("/screenshot")
       const permissions = api("/permissions", { method: "POST", headers: browser(), body: JSON.stringify({ kind: "capture" }) })
+      const waking = postWake()
       const viewer = await openViewer()
       await new Promise((resolve) => setTimeout(resolve, 300))
       expect(core.requests.filter((request) => request.path !== "/v1/screen/release")).toEqual([])
@@ -872,6 +962,7 @@ describe("the core's side of a change of mode", () => {
       core.release()
       expect((await shot).status).toBe(200)
       expect((await permissions).status).toBe(200)
+      expect((await waking).status).toBe(204)
       await until(() => core.streamQueries.length === 1, "the stream at the core")
       viewer.ws.close()
     } finally {

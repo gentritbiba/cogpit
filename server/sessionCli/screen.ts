@@ -21,6 +21,7 @@ import {
   screenStatus,
   sendScreenInput,
   takeScreenshot,
+  wakeScreenDisplay,
   writeScreenClipboard,
   type ScreenInputRequest,
   type ScreenShot,
@@ -43,6 +44,9 @@ export const SCREEN_USAGE = `  screen status [--device NAME]
         Save a screenshot on this computer and print its path, size and display.
         Open the image to see the screen. It fits --max on its long edge
         (default ${DEFAULT_SHOT_MAX}); X and Y in the commands below are pixels of that image.
+  screen wake [--display ID] [--device NAME]
+        Turn on a display that is switched off to save power, when a screenshot
+        says it is asleep. It types and clicks nothing, so view only allows it.
   screen click X Y [--right|--middle] [--double]
   screen move X Y
   screen drag X1 Y1 X2 Y2
@@ -72,6 +76,7 @@ interface ScreenTarget {
   where: string
   status(): Promise<ScreenStatus>
   shot(options: ScreenShotOptions): Promise<ScreenShot>
+  wake(display: string | undefined): Promise<void>
   input(input: ScreenInputRequest): Promise<void>
   clipboardGet(): Promise<string | null>
   clipboardSet(text: string): Promise<void>
@@ -83,6 +88,7 @@ function localTarget(actor: ScreenActor): ScreenTarget {
     where: LOCAL_CALLER,
     status: screenStatus,
     shot: (options) => takeScreenshot(screenShotQuery(options), caller),
+    wake: (display) => wakeScreenDisplay(display, caller),
     input: (input) => sendScreenInput(input, caller),
     clipboardGet: () => readScreenClipboard(caller),
     clipboardSet: (text) => writeScreenClipboard(text, caller),
@@ -123,6 +129,9 @@ function deviceTarget(id: string, name: string, actor: ScreenActor): ScreenTarge
         const mib = Math.round(cause.limit / (1024 * 1024))
         throw new Error(`The screenshot from device "${name}" is larger than the hub passes on (${mib} MiB). Take it as JPEG, or with a smaller --max.`)
       }
+    },
+    wake: async (display) => {
+      await call("POST", "/wake", display === undefined ? {} : { display })
     },
     input: async (input) => {
       await call("POST", "/input", input)
@@ -242,14 +251,24 @@ async function shotCommand(target: ScreenTarget, args: ParsedArgs): Promise<CliO
   })
 }
 
+/** A plain word as it is, anything else single-quoted, so a command printed for an agent runs as shown. */
+function shellArg(value: string): string {
+  return /^[\w.:@/+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
+}
+
 /** Where the device or the core's own words say what went wrong, in terms of the target. */
-function explain(error: unknown, where: string): Error {
+function explain(error: unknown, target: ScreenTarget, display: string | undefined): Error {
+  const { where } = target
   const code = error instanceof ScreenRefusal || error instanceof DeviceRequestError ? error.code : undefined
   switch (code) {
     case "SCREEN_DISABLED":
       return new Error(`Screen sharing is off on ${where}. Only a person at ${where === LOCAL_CALLER ? "this" : "that"} computer can turn it on (Settings → Screen sharing); ask the user.`)
     case "SCREEN_VIEW_ONLY":
       return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
+    case "SCREEN_DISPLAY_ASLEEP": {
+      const wake = ["cogpit-session screen wake", display === undefined ? "" : `--display ${shellArg(display)}`, target.device ? `--device ${shellArg(target.device)}` : ""].filter(Boolean).join(" ")
+      return new Error(`${(error as Error).message.replace(/\.$/, "")}. Run \`${wake}\` to turn it on, then try again.`)
+    }
     case "SCREEN_STOPPED":
       return new Error(`The person at ${where} stopped screen sharing from the system, so it is now off. Only they can turn it on again; ask the user.`)
     case "FORBIDDEN":
@@ -274,6 +293,12 @@ export async function screenCommand(inv: CliInvocation, rest: string[]): Promise
         return json({ ...(target.device ? { device: target.device } : {}), ...(await target.status()) })
       case "shot":
         return await shotCommand(target, args)
+      case "wake": {
+        if (args.positionals.length) throw new UsageError("screen wake takes no arguments; name a display with --display")
+        const display = args.values.get("display")
+        await target.wake(display)
+        return json({ ok: true, ...(target.device ? { device: target.device } : {}), ...(display === undefined ? {} : { display }) })
+      }
       case "click":
       case "move":
       case "drag":
@@ -299,10 +324,10 @@ export async function screenCommand(inv: CliInvocation, rest: string[]): Promise
         return json({ ok: true })
       }
       default:
-        throw new UsageError("screen needs status, shot, click, move, drag, scroll, type, key or clipboard")
+        throw new UsageError("screen needs status, shot, wake, click, move, drag, scroll, type, key or clipboard")
     }
   } catch (error) {
     if (error instanceof UsageError) throw error
-    throw explain(error, target.where)
+    throw explain(error, target, args.values.get("display"))
   }
 }

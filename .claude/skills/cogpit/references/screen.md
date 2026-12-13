@@ -8,7 +8,7 @@ desktop apps a browser cannot reach. For web pages, use the
 ## Rules
 
 - A person turns sharing on, at that computer, in Settings → Screen sharing:
-  `off`, `view` (screenshots only) or `control`. Never change it, and never ask
+  `off`, `view` (screenshots and waking a display) or `control`. Never change it, and never ask
   a tool to; when a command says sharing is off or view only, ask the user.
 - Never act on a screen a person is using unless they asked you to. People at
   the computer see a banner naming your session by its title while you watch or
@@ -48,6 +48,20 @@ Keys: `ctrl`, `shift`, `alt`/`option`, `cmd`/`super`/`win`/`meta`, `enter`, `esc
 `f1`–`f24`, letters, digits, punctuation, or any `KeyboardEvent.code` (`KeyA`,
 `BracketLeft`, `AudioVolumeUp`). Use `cmd` on macOS where others use `ctrl`.
 
+## A display that is asleep
+
+When a screenshot says the display is switched off to save power, wake it and
+take the shot again:
+
+```bash
+cogpit-session screen wake                    # the primary display; --display ID for another, --device NAME
+```
+
+Waking only turns the display on: it clicks and types nothing, so it works in
+view only, and the person at that computer sees it as you watching their screen.
+Where the desktop cannot turn displays on (KDE, some GNOME versions) it fails
+with "not supported"; tell the user.
+
 ## GNOME
 
 - Before the first use, a person must choose "Ask for …" in Cogpit's Screen
@@ -67,7 +81,8 @@ session.
 | Message says | Meaning |
 | --- | --- |
 | sharing is off | Ask the user to turn it on at that computer. |
-| view only | Screenshots work; input and the clipboard do not. |
+| view only | Screenshots and `wake` work; input and the clipboard do not. |
+| switched off to save power | The display is asleep: run `cogpit-session screen wake` (the message gives the exact command), then take a new shot. |
 | stopped screen sharing from the system | The person ended it with the OS's own control; sharing is off until they turn it on again. Tell the user; do not try to turn it back on. |
 | turned off or to view only before … the input ran | Sharing changed while your input waited or ran. The message says whether any of it was typed; when some may have been, take a screenshot before trying again rather than repeating it blindly. |
 | previous screen sharing session is still closing | The desktop has not yet confirmed closing its last session; wait a few seconds and try again. |

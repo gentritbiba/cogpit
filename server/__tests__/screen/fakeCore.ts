@@ -18,6 +18,8 @@ export const FAKE_STATUS: ScreenCoreStatus = {
   clipboard: true,
 }
 
+export const ASLEEP_MESSAGE = "The display d1 is switched off to save power; it can be shown again once it wakes up"
+
 export interface FakeCoreRequest {
   method: string
   path: string
@@ -42,6 +44,8 @@ export class FakeScreenCore {
   stopped = false
   /** The desktop is locked: captures and input answer 409 SCREEN_LOCKED. */
   locked = false
+  /** The displays are off to save power: screenshots and streams answer SCREEN_DISPLAY_ASLEEP until `POST /wake`. */
+  asleep = false
   /** Requests to these routes ("POST /v1/screen/input") wait for `release` before they are answered. */
   readonly hold = new Set<string>()
   private held: (() => void)[] = []
@@ -80,7 +84,8 @@ export class FakeScreenCore {
         })
         const hello = () => {
           ws.send(JSON.stringify({ type: "hello", status: FAKE_STATUS }))
-          ws.send(Buffer.from([0, 0, 0, 2, 123, 125]), { binary: true })
+          if (this.asleep) ws.send(JSON.stringify({ type: "error", code: "SCREEN_DISPLAY_ASLEEP", message: ASLEEP_MESSAGE }))
+          else ws.send(Buffer.from([0, 0, 0, 2, 123, 125]), { binary: true })
         }
         if (this.holdHello) this.heldHellos.push(hello)
         else hello()
@@ -131,6 +136,7 @@ export class FakeScreenCore {
     this.missing = false
     this.stopped = false
     this.locked = false
+    this.asleep = false
   }
 
   private async answer(req: IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
@@ -153,6 +159,7 @@ export class FakeScreenCore {
       return json(409, { error: "The person at this computer stopped the capture", code: "SCREEN_STOPPED" })
     }
     if (this.locked && route === "GET /v1/screen/screenshot") return json(409, { error: "The screen is locked", code: "SCREEN_LOCKED" })
+    if (this.asleep && route === "GET /v1/screen/screenshot") return json(409, { error: ASLEEP_MESSAGE, code: "SCREEN_DISPLAY_ASLEEP" })
     switch (route) {
       case "GET /v1/screen/status":
         if (this.displaysOnlyLive && url.searchParams.get("live") !== "1") return json(200, { ...FAKE_STATUS, displays: [] })
@@ -179,6 +186,15 @@ export class FakeScreenCore {
           "x-screen-source-height": String(display.height),
         })
         return void res.end(Buffer.from("fake-image"))
+      }
+      case "POST /v1/screen/wake": {
+        const display = (body as { display?: unknown } | undefined)?.display
+        if (display !== undefined && !FAKE_STATUS.displays.some((candidate) => candidate.id === display)) {
+          return json(404, { error: "No such display", code: "SCREEN_DISPLAY_NOT_FOUND" })
+        }
+        this.asleep = false
+        res.writeHead(204)
+        return void res.end()
       }
       case "POST /v1/screen/input": {
         const events = (body as { events?: { code?: string; keys?: string[] }[] }).events ?? []

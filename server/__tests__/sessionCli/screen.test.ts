@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
 import type { CoreEndpoint } from "../../core/supervisor"
-import { FakeScreenCore, FAKE_STATUS } from "../screen/fakeCore"
+import { ASLEEP_MESSAGE, FakeScreenCore, FAKE_STATUS } from "../screen/fakeCore"
 
 const hoisted = vi.hoisted(() => ({
   endpoint: null as CoreEndpoint | null,
@@ -251,9 +251,25 @@ describe("cogpit-session screen on this computer", () => {
     expect(screenHostState().mode).toBe("off")
   })
 
+  it("wakes a sleeping display in view only, after a screenshot says to", async () => {
+    await setScreenMode("view")
+    core.asleep = true
+    await expect(run(["shot"])).rejects.toThrow(`${ASLEEP_MESSAGE}. Run \`cogpit-session screen wake\` to turn it on, then try again.`)
+    await expect(run(["shot", "--display", "d2"])).rejects.toThrow("Run `cogpit-session screen wake --display d2` to turn it on")
+    expect(await output(["wake", "--display", "d2"])).toEqual({ ok: true, display: "d2" })
+    expect(await output(["wake"])).toEqual({ ok: true })
+    expect(core.requests.filter((request) => request.path === "/v1/screen/wake").map((request) => request.body)).toEqual([{ display: "d2" }, {}])
+    expect(await output(["shot"])).toMatchObject({ display: "d1" })
+    expect(screenHostState().agentActivity).toMatchObject({ sessionId: "s-agent", summary: "Woke the display" })
+    await expect(run(["wake", "d2"])).rejects.toThrow("screen wake takes no arguments")
+    await setScreenMode("off")
+    await expect(run(["wake"])).rejects.toThrow("Screen sharing is off on this computer")
+  })
+
   it("is listed and dispatched by the CLI", async () => {
     const help = await runSessionCli({ argv: ["help"], cwd: dir, invocationId: "i", scope: "local", admin: true, visible: PERSONAL_EDITION.access.visibilityFor({} as never) })
     expect(help.stdout).toContain("screen shot")
+    expect(help.stdout).toContain("screen wake [--display ID] [--device NAME]")
     const status = await runSessionCli({ argv: ["screen", "status"], cwd: dir, invocationId: "i", scope: "local", admin: false, visible: PERSONAL_EDITION.access.visibilityFor({} as never) })
     expect(status).toMatchObject({ exitCode: 1, stderr: "Only an admin can use a computer's screen\n" })
   })
@@ -296,6 +312,10 @@ describe("cogpit-session screen --device", () => {
     const call = hoisted.callDevice.mock.calls.at(-1)![1] as { method: string; path: string; body: Buffer; headers: unknown }
     expect(call).toMatchObject({ method: "POST", path: "/api/screen/input", headers: actorHeader, contentType: "application/json" })
     expect(JSON.parse(call.body.toString())).toEqual({ display: "d1", events: [{ type: "click", x: 0.5, y: 0.5, button: "left", count: 1 }] })
+    await output(["wake", "--display", "d2", "--device", "laptop"])
+    const wake = hoisted.callDevice.mock.calls.at(-1)![1] as { method: string; path: string; body: Buffer; headers: unknown }
+    expect(wake).toMatchObject({ method: "POST", path: "/api/screen/wake", headers: actorHeader, contentType: "application/json" })
+    expect(JSON.parse(wake.body.toString())).toEqual({ display: "d2" })
     // Presence is the device's to record.
     expect(screenHostState().presence).toEqual([])
   })
@@ -324,5 +344,9 @@ describe("cogpit-session screen --device", () => {
     await expect(run(["shot", "--device", "desk"])).rejects.toThrow('Screen sharing is off on device "desk". Only a person at that computer can turn it on')
     hoisted.callDevice.mockRejectedValue(new DeviceRequestError("dev-desk", 403, "Screen control needs this computer's administrator", "FORBIDDEN"))
     await expect(run(["shot", "--device", "desk"])).rejects.toThrow('Only an admin of device "desk" can use its screen')
+    hoisted.callDevice.mockRejectedValue(new DeviceRequestError("dev-desk", 409, ASLEEP_MESSAGE, "SCREEN_DISPLAY_ASLEEP"))
+    await expect(run(["shot", "--device", "desk"])).rejects.toThrow("Run `cogpit-session screen wake --device desk` to turn it on")
+    await expect(run(["shot", "--device", `Ana's "desk" $(x)`, "--display", "HDMI A-1"]))
+      .rejects.toThrow(`Run \`cogpit-session screen wake --display 'HDMI A-1' --device 'Ana'\\''s "desk" $(x)'\` to turn it on`)
   })
 })

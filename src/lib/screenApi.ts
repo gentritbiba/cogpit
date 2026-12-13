@@ -71,6 +71,11 @@ export function readRemoteClipboard(deviceId: string): Promise<ScreenResult<{ te
   return call("/clipboard", deviceId)
 }
 
+/** Turn on a display switched off to save power; without `display`, the primary one. */
+export function wakeScreenDisplay(deviceId: string, display: string | undefined): Promise<ScreenResult<unknown>> {
+  return call("/wake", deviceId, jsonInit("POST", display === undefined ? {} : { display }))
+}
+
 export function stopScreenSharing(deviceId: string): Promise<ScreenResult<unknown>> {
   return call("/stop", deviceId, { method: "POST" })
 }

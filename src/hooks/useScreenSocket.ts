@@ -34,6 +34,8 @@ export interface ScreenFrame {
 export interface ScreenSocketError {
   code: ScreenErrorCode
   message: string
+  /** The display this connection was last configured to show when it came; null for the core's default, the primary. */
+  display: string | null
 }
 
 export interface UseScreenSocket {
@@ -50,6 +52,8 @@ export interface UseScreenSocket {
   send: (message: ScreenClientMessage) => void
   input: (events: ScreenInputEvent[]) => void
   retry: () => void
+  /** Open a fresh socket, even while this one is connected. */
+  reconnect: () => void
 }
 
 const NO_DISPLAYS: ScreenDisplay[] = []
@@ -75,7 +79,8 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   const [error, setError] = useState<ScreenSocketError | null>(null)
   const socketRef = useRef<ReconnectingSocket | null>(null)
   const stoppedRef = useRef(false)
-  /** Bumped by `retry` after a stop, which opens a fresh socket. */
+  const configuredRef = useRef<string | null>(null)
+  /** Bumped by `reconnect`, and by `retry` after a stop, which opens a fresh socket. */
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
@@ -140,7 +145,7 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
           break
         case "error":
           errorAt = received
-          setError({ code: message.code, message: message.message })
+          setError({ code: message.code, message: message.message, display: configuredRef.current })
           if (message.code === "SCREEN_STOPPED") {
             stoppedRef.current = true
             sink.close()
@@ -153,7 +158,10 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
 
     const socket = openReconnectingSocket(screenSocketUrl(deviceId), {
       onStatus: (next, lost) => {
-        if (next === "connected") setConnection(++opened)
+        if (next === "connected") {
+          configuredRef.current = null
+          setConnection(++opened)
+        }
         if (next === "disconnected") {
           sink.close()
           sink = createFrameSink<ScreenFrame>(publish)
@@ -175,15 +183,18 @@ export function useScreenSocket(deviceId: string | null): UseScreenSocket {
   }, [deviceId, attempt])
 
   const send = useCallback((message: ScreenClientMessage) => {
-    socketRef.current?.send(JSON.stringify(message))
+    if (socketRef.current?.send(JSON.stringify(message)) && message.type === "configure" && message.display !== undefined) {
+      configuredRef.current = message.display
+    }
   }, [])
   const input = useCallback((events: ScreenInputEvent[]) => {
     if (events.length > 0) socketRef.current?.send(JSON.stringify({ type: "input", events } satisfies ScreenClientMessage))
   }, [])
+  const reconnect = useCallback(() => setAttempt((value) => value + 1), [])
   const retry = useCallback(() => {
-    if (stoppedRef.current) setAttempt((value) => value + 1)
+    if (stoppedRef.current) reconnect()
     else socketRef.current?.retry()
-  }, [])
+  }, [reconnect])
 
-  return { status, connection, failures, hello, displays, hostState, frame, error, send, input, retry }
+  return { status, connection, failures, hello, displays, hostState, frame, error, send, input, retry, reconnect }
 }
