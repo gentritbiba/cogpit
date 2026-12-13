@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -614,8 +614,8 @@ describe("/__screen", () => {
     const viewer = await openViewer()
     await until(() => viewer.messages.some((message) => message.type === "state"), "the state")
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined)
-    // A data folder that is a file: nothing can be written or removed there.
-    await writeFile(join(dataDir, "blocker"), "")
+    // A nonempty directory at the file path blocks replacement, writing and unlink on every platform.
+    await mkdir(join(dataDir, "blocker", "screen.json", "occupied"), { recursive: true })
     setDataRoot(join(dataDir, "blocker"))
     try {
       core.stopped = true
