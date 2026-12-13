@@ -105,8 +105,8 @@ How it is turned on, and when it goes off again, depends on the computer:
   timeouts turn it off again later.
 - **macOS and Windows**: Cogpit reports activity, as a person would, which
   wakes the display; it sleeps again on its own schedule.
-- **GNOME**: where GNOME offers it, Cogpit turns the display on; otherwise, and
-  on KDE, the panel says waking is not supported there.
+- **GNOME and KDE**: Cogpit cannot wake the display there; a wake answers that
+  it is not supported.
 
 ## Agents
 
