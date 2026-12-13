@@ -59,7 +59,7 @@ cogpit-session screen wake                    # the primary display; --display I
 
 Waking only turns the display on: it clicks and types nothing, so it works in
 view only, and the person at that computer sees it as you watching their screen.
-Where the desktop cannot turn displays on (KDE, some GNOME versions) it fails
+On GNOME and KDE Cogpit cannot turn displays on, so it fails
 with "not supported"; tell the user.
 
 ## GNOME
