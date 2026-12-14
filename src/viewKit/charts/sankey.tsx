@@ -129,11 +129,15 @@ function colorOf(name: string, index: number, colors: SankeyChartProps["colors"]
   return chartColor(index, colors as readonly string[] | undefined)
 }
 
-/** Node and link positions in pixels for a chart of the given size. */
-export function layoutSankey(rows: readonly Datum[], keys: Keys, options: LayoutOptions): { nodes: SankeyNode[]; links: SankeyLink[] } {
+/**
+ * Node and link positions in pixels for a chart of the given width, and the
+ * height it needs: at least the one asked for, more when a column holds more
+ * labeled nodes than fit.
+ */
+export function layoutSankey(rows: readonly Datum[], keys: Keys, options: LayoutOptions): { nodes: SankeyNode[]; links: SankeyLink[]; height: number } {
   const { names, flows } = readFlows(rows, keys)
-  if (flows.length === 0) return { nodes: [], links: [] }
-  const { width, height, format } = options
+  if (flows.length === 0) return { nodes: [], links: [], height: options.height }
+  const { width, format } = options
 
   const depth = names.map(() => 0)
   for (let pass = 0; pass < names.length; pass++) {
@@ -162,6 +166,7 @@ export function layoutSankey(rows: readonly Datum[], keys: Keys, options: Layout
   const span = Math.max(0, width - left - right - NODE_WIDTH)
   const xOf = (column: number) => left + (column * span) / lastDepth
 
+  const height = Math.max(options.height, Math.max(...columns.map((column) => column.length * (LABEL_BOX + GAP) - GAP)) + PAD * 2)
   const room = height - PAD * 2
   let scale = Math.min(...columns.map((column) => (room - GAP * (column.length - 1)) / column.reduce((sum, index) => sum + value[index]!, 0)))
   for (let pass = 0; pass < 8; pass++) {
@@ -260,7 +265,7 @@ export function layoutSankey(rows: readonly Datum[], keys: Keys, options: Layout
     sourceY: sourceY.get(flow)!,
     targetY: targetY.get(flow)!,
   }))
-  return { nodes, links }
+  return { nodes, links, height }
 }
 
 function ribbon(link: SankeyLink): string {
@@ -278,18 +283,21 @@ export function SankeyChart({
   data, from = "from", to = "to", value = "value", height = 320, colors, format = formatValue, title, className, style,
 }: SankeyChartProps) {
   const [ref, width] = useWidth<HTMLDivElement>()
-  const [hover, setHover] = useState<Hover | null>(null)
-  const { nodes, links } = layoutSankey(data, { from, to, value }, { width, height, colors, format })
+  const [pointer, setPointer] = useState<Hover | null>(null)
+  const layout = layoutSankey(data, { from, to, value }, { width, height, colors, format })
+  const { nodes, links } = layout
   const sources = nodes.filter((node) => node.depth === 0)
   const total = sources.reduce((sum, node) => sum + node.value, 0)
+  // New data can leave the pointer on a node or band that no longer exists.
+  const hover = pointer && (pointer.kind === "link" ? links[pointer.index] : nodes[pointer.index]) ? pointer : null
 
   const lit = (link: SankeyLink) =>
     hover === null || (hover.kind === "link" ? hover.index === link.index : link.source.index === hover.index || link.target.index === hover.index)
   const track = (kind: Hover["kind"], index: number) => (event: PointerEvent<SVGElement>) => {
     const box = ref.current!.getBoundingClientRect()
-    setHover({ kind, index, x: event.clientX - box.left, y: event.clientY - box.top })
+    setPointer({ kind, index, x: event.clientX - box.left, y: event.clientY - box.top })
   }
-  const leave = () => setHover(null)
+  const leave = () => setPointer(null)
 
   const tip = (() => {
     if (!hover) return null
@@ -310,7 +318,7 @@ export function SankeyChart({
   return (
     <div ref={ref} className={["ck-chart", "ck-sankey", className].filter(Boolean).join(" ")} style={style}>
       {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label={title}>
+        <svg width={width} height={layout.height} role="img" aria-label={title}>
           {links.map((link) => (
             <path
               key={link.index} d={ribbon(link)} className="ck-sankey-link"

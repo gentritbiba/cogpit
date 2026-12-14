@@ -8,12 +8,12 @@ import {
   type WorkspacePanelIndicatorProps,
   type WorkspacePanelProps,
 } from "@/plugin-api"
-import { cn } from "@/lib/utils"
 import { BUILT_IN_PLUGIN_ID } from "@/plugins/builtInPanelIds"
 import { useOpenSession } from "@/contexts/SessionContext"
 import { latestBrowserActivity } from "../../../shared/session/browserActivity"
 import type { SessionView } from "../../../shared/session/sessionDigest"
 import { useBuiltInPanelServices } from "./BuiltInPanelServices"
+import { CrewActivityDot } from "./CrewActivityDot"
 
 /** How long the rail keeps marking the icon after the agent's last browser call. */
 const BROWSING_MS = 10_000
@@ -150,23 +150,7 @@ function CrewWorkspacePanel(props: WorkspacePanelProps) {
 }
 
 function CrewIndicator({ context, active }: WorkspacePanelIndicatorProps) {
-  const crew = context.crew
-  if (!crew) return null
-  const { needsYou, working, unreadFinished = 0 } = crew
-  if (!needsYou && !working && (!unreadFinished || active)) return null
-  const label = [needsYou && `${needsYou} blocked`, working && `${working} running`, unreadFinished && `${unreadFinished} finished, unread`]
-    .filter(Boolean).join(" · ")
-  return (
-    <span
-      role="status"
-      aria-label={label}
-      title={label}
-      className={cn(
-        "absolute right-0.5 top-0.5 size-1.5 rounded-full ring-2 ring-background",
-        needsYou ? "bg-warning" : working ? "bg-success" : "bg-info",
-      )}
-    />
-  )
+  return <CrewActivityDot crew={context.crew} active={active} />
 }
 
 function WorktreesWorkspacePanel({ closePanel }: WorkspacePanelProps) {

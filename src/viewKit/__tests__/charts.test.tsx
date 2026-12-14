@@ -169,6 +169,30 @@ describe("sankey chart", () => {
     expect(container.querySelector(".ck-tooltip")).toBeNull()
   })
 
+  it("grows taller than asked when a column holds more labeled nodes than fit", () => {
+    const equal = Array.from({ length: 27 }, (_, n) => ({ from: "Source", to: `Out ${n}`, value: 1 }))
+    const uneven = Array.from({ length: 8 }, (_, n) => ({ from: "Source", to: `Out ${n}`, value: n === 0 ? 1000 : 1 }))
+    for (const rows of [equal, uneven]) {
+      const { nodes, links, height } = layout(rows)
+      expect(height).toBeGreaterThanOrEqual(320)
+      expect(links.every((link) => link.width > 0)).toBe(true)
+      const outs = nodes.filter((node) => node.depth === 1).sort((a, b) => a.y - b.y)
+      outs.slice(1).forEach((node, n) => expect(node.y).toBeGreaterThanOrEqual(outs[n]!.y + outs[n]!.height))
+      expect(outs.at(-1)!.y + outs.at(-1)!.height).toBeLessThanOrEqual(height)
+    }
+    expect(layout(equal).height).toBeGreaterThan(320)
+  })
+
+  it("drops the tooltip when new data removes what the pointer was on", () => {
+    const { container, rerender } = render(<SankeyChart data={pay} />)
+    fireEvent.pointerMove(container.querySelectorAll(".ck-sankey-link")[3]!, { clientX: 10, clientY: 10 })
+    expect(container.querySelector(".ck-tooltip")).not.toBeNull()
+    rerender(<SankeyChart data={pay.slice(0, 2)} />)
+    expect(container.querySelector(".ck-tooltip")).toBeNull()
+    rerender(<SankeyChart data={[]} />)
+    expect(container.querySelector("path")).toBeNull()
+  })
+
   it("draws nothing without flows", () => {
     const { container } = render(<SankeyChart data={[{ from: "A", to: "B", value: 0 }]} />)
     expect(container.querySelector("path")).toBeNull()

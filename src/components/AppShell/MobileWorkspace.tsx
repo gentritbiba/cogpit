@@ -1,5 +1,4 @@
 import { lazy, Suspense, useCallback, useState } from "react"
-import { useOpenSessionCrew } from "@/hooks/useOpenSessionCrew"
 import { LayoutGrid, Puzzle, SlidersHorizontal } from "lucide-react"
 import { useAppContext } from "@/contexts/AppContext"
 import { useOpenSession, useSessionControls } from "@/contexts/SessionContext"
@@ -8,7 +7,7 @@ import { MobileWorkspacePanels } from "@/components/workspace-panels/MobileWorks
 import { StatusPanelProvider } from "@/components/board/StatusPanelContext"
 import { ViewPanelProvider } from "@/components/views/ViewPanelContext"
 import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
-import type { WorkspacePanelContext } from "@/plugin-api"
+import type { OpenSessionCrew, WorkspacePanelContext } from "@/plugin-api"
 import { useRuntimePlugins } from "@/plugins/useRuntimePlugins"
 import { RuntimePluginContributions } from "@/plugins/RuntimePluginContributions"
 import { useRuntimeWorkspacePanels } from "@/plugins/runtimeWorkspacePanels"
@@ -23,11 +22,10 @@ import type { MobileAppShellProps } from "./mobileTypes"
 const PluginsDialog = lazy(() => import("@/plugins/PluginsDialog").then((module) => ({ default: module.PluginsDialog })))
 const ConfigBrowser = lazy(() => import("@/components/ConfigBrowser").then((module) => ({ default: module.ConfigBrowser })))
 
-export function MobileWorkspace({ navigation, sessionView, project, active }: MobileAppShellProps & { active: boolean }) {
+export function MobileWorkspace({ navigation, sessionView, project, active, crew }: MobileAppShellProps & { active: boolean; crew: OpenSessionCrew | null }) {
   const { state } = useAppContext()
   const { sessionSource } = useSessionControls()
   const sessionId = useOpenSession((open) => open?.sessionId ?? null)
-  const openCrew = useOpenSessionCrew(sessionId)
   const canAccessHostFiles = useCapability("hostFiles")
   const canUseBrowser = useCapability("browser")
   const canConfigure = useCapability("configWrite")
@@ -83,7 +81,7 @@ export function MobileWorkspace({ navigation, sessionView, project, active }: Mo
       const item = projectContextItem(value)
       return item ? addComposerContext(item) : "The reference has no text to add"
     },
-    crew: openCrew,
+    crew,
   }
 
   return (

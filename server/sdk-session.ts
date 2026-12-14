@@ -1160,15 +1160,18 @@ interface PushedUpdates {
 }
 
 /**
- * Ask the running CLI to switch modes and report the mode it applied, or null
- * when it refused the switch.
+ * Ask the running CLI to switch modes. Resolves with the mode now in effect,
+ * `confirmed` when the CLI named it rather than leaving the requested mode as
+ * a guess, or null when it refused the switch.
  * A process that exits meanwhile fails the request too, which throws: the
  * requested mode then waits for the next resume.
  */
-async function switchPermissionMode(state: SDKSessionState, queryHandle: Query, requested: string, previous: string): Promise<string | null> {
+async function switchPermissionMode(
+  state: SDKSessionState, queryHandle: Query, requested: string, previous: string,
+): Promise<{ mode: string; confirmed: boolean } | null> {
   try {
     const applied = await queryHandle.setPermissionMode(requested as PermissionMode)
-    return applied?.mode ?? requested
+    return applied?.mode ? { mode: applied.mode, confirmed: true } : { mode: requested, confirmed: false }
   } catch (error) {
     // The SDK fails the request just before the ended query reaches runQuery.
     await new Promise((resolve) => setImmediate(resolve))
@@ -1203,12 +1206,12 @@ async function pushSessionUpdates(
     // Asks raised before the switch was sent are the old mode's to answer;
     // one raised after it may be one the CLI asks even in the new mode.
     const askedBefore = [...state.pendingPermissions.keys()]
-    const mode = await switchPermissionMode(state, queryHandle, requested, changes.previousPermissionMode)
-    if (mode !== null) {
+    const switched = await switchPermissionMode(state, queryHandle, requested, changes.previousPermissionMode)
+    if (switched) {
       // A status report from before the switch may have moved the mode back.
-      adoptPermissionMode(state, mode)
+      adoptPermissionMode(state, switched.mode)
       applied.push("permissionMode")
-      if (mode === requested) pushed.autoApproved.push(...autoResolvePendingForMode(state, askedBefore))
+      if (switched.confirmed && switched.mode === requested) pushed.autoApproved.push(...autoResolvePendingForMode(state, askedBefore))
     }
   }
 

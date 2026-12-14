@@ -71,7 +71,8 @@ series and a hover tooltip.
   (other key names through the \`from\`, \`to\` and \`value\` props). Nodes
   come from the names, each in the column of its longest path from a source,
   labeled with its total; a flow that would close a loop is dropped. Options:
-  \`height\` (320), \`colors\` (in node order, or by node name), \`format\`,
+  \`height\` (320, taller when a column needs the room), \`colors\` (in
+  node order, or by node name), \`format\`,
   \`title\`.`,
   },
   {
