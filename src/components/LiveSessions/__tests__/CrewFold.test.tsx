@@ -22,10 +22,7 @@ function renderFold(members: ActiveSessionInfo[], states: Record<string, MemberS
     <CrewFold
       host={host}
       members={members}
-      counts={{ size: members.length, needsYou: 0, working: 0, done: 0 }}
       statusOf={statusOf}
-      open
-      onToggle={vi.fn()}
       sessionNames={{}}
       activeSessionKey={null}
       onSelectSession={vi.fn()}

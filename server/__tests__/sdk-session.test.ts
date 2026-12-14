@@ -115,7 +115,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => {
       // then closes. This models a normal one-turn exchange.
       applyFlagSettingsSpy = vi.fn().mockResolvedValue(undefined)
       setModelSpy = vi.fn().mockResolvedValue(undefined)
-      setPermissionModeSpy = vi.fn().mockResolvedValue(undefined)
+      // The CLI answers with the mode it applied.
+      setPermissionModeSpy = vi.fn().mockImplementation(async (mode: string) => ({ mode }))
       setMcpServersSpy = vi.fn().mockResolvedValue({ added: [], removed: [], errors: {} })
       streamInputSpy = vi.fn().mockResolvedValue(undefined)
 
@@ -383,7 +384,7 @@ describe("sdk-session browser support", () => {
   it("tells every agent about the panel and hooks a subagent's browser calls", async () => {
     const { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } =
       await import("../browser/agentContext")
-    const { MEDIA_CONTEXT_APPEND } = await import("../agents/replyContext")
+    const { REPLY_CONTEXT_APPEND } = await import("../agents/replyContext")
     const { ensureShim } = await import("../browser/shim")
     ensureShim("/usr/local/bin/agent-browser")
 
@@ -392,7 +393,7 @@ describe("sdk-session browser support", () => {
     await waitUntil(() => captured.length === 1)
 
     const { systemPrompt, hooks } = captured[0].options
-    expect(systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${MEDIA_CONTEXT_APPEND}\n\n${BROWSER_CONTEXT_APPEND}` })
+    expect(systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${REPLY_CONTEXT_APPEND}\n\n${BROWSER_CONTEXT_APPEND}` })
     expect(hooks!.PreToolUse).toEqual([{ matcher: BROWSER_HOOK_TOOL, hooks: [browserPreToolUseHook] }])
   })
 
@@ -405,8 +406,8 @@ describe("sdk-session browser support", () => {
     expect(env!.PATH).toBe(process.env.PATH)
     expect(env!.COGPIT_SESSION_ID).toBe("browser-absent")
     expect(plugins).toBeUndefined()
-    const { MEDIA_CONTEXT_APPEND } = await import("../agents/replyContext")
-    expect(systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: MEDIA_CONTEXT_APPEND })
+    const { REPLY_CONTEXT_APPEND } = await import("../agents/replyContext")
+    expect(systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: REPLY_CONTEXT_APPEND })
     expect(hooks).toBeUndefined()
   })
 })
@@ -882,6 +883,27 @@ describe("sdk-session silent turn failures", () => {
     const [sessionId, message] = vi.mocked(streamBus.publishError).mock.calls[0]
     expect(sessionId).toBe("silent-fail")
     expect(String(message)).toContain("CLI exited with code 1")
+  })
+
+  it("reports a failed auto-mode safety check alongside the turn's assistant reply", async () => {
+    const streamBus = await import("../lib/streamBus")
+    const { createSDKSession, describeErrorResult, observeSDKResult } = await loadModule()
+    scriptedMessages = [{
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      result: "I described the changes I would make.",
+      permission_denials: [{ tool_name: "Edit", tool_use_id: "edit-1", tool_input: {}, auto_mode_unchecked: "no_verdict" }],
+    }]
+
+    const state = createSDKSession({ sessionId: "unchecked-action", cwd: "/tmp", message: "hi" })
+    const followed = observeSDKResult(state, 1)
+
+    const result = await followed.completion
+    const message = "Auto mode could not complete a safety check, so it skipped an action."
+    expect(result.result).toBe("I described the changes I would make.")
+    expect(describeErrorResult(result)).toBe(message)
+    expect(streamBus.publishError).toHaveBeenCalledWith("unchecked-action", message)
   })
 
   it("says nothing in the chat about a turn that was stopped, then or when the CLI exits", async () => {
@@ -1855,6 +1877,24 @@ describe("sdk-session mid-turn permission mode change", () => {
     releaseHeldQuery?.()
   })
 
+  it("keeps pending approvals for a person when the CLI does not confirm the new mode", async () => {
+    const { createSDKSession, updateSDKSession, sdkSessions } = await loadModule()
+    holdQueryOpen = true
+    createSDKSession({ sessionId: "perm-live-unconfirmed", cwd: "/tmp", message: "first", permissionMode: "default" })
+    await waitUntil(() => captured.length === 1)
+
+    const state = sdkSessions.get("perm-live-unconfirmed")!
+    const bashResolve = addPending(state, "req-bash", "Bash")
+    setPermissionModeSpy!.mockResolvedValueOnce(undefined)
+
+    await updateSDKSession("perm-live-unconfirmed", { permissionMode: "bypassPermissions" })
+
+    expect(state.permissionMode).toBe("bypassPermissions")
+    expect(bashResolve).not.toHaveBeenCalled()
+    expect(state.pendingPermissions.size).toBe(1)
+    releaseHeldQuery?.()
+  })
+
   it("answers every pending approval at once and names each one it answered", async () => {
     const { createSDKSession, resolveAllPermissions, sdkSessions } = await loadModule()
     holdQueryOpen = true
@@ -2451,6 +2491,21 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     releaseQueryAfterMessages?.()
   })
 
+  it("stores the mode in the switch response without approving asks under a different requested mode", async () => {
+    const { sdk, state } = await liveSession("mode-fallback", [{ ...INIT, permissionMode: "plan" }], { permissionMode: "plan" })
+    const resolve = vi.fn()
+    state.pendingPermissions.set("req-bash", { requestId: "req-bash", toolName: "Bash", input: {}, toolUseId: "req-bash", timestamp: 0, resolve })
+    setPermissionModeSpy!.mockResolvedValueOnce({ mode: "default" })
+
+    const result = await sdk.updateSDKSession("mode-fallback", { permissionMode: "bypassPermissions" })
+
+    expect(result).toMatchObject({ permissionMode: "default", permissionChange: { autoApproved: [] } })
+    expect(state.permissionMode).toBe("default")
+    expect(storedConfigs.get("mode-fallback.jsonl")).toEqual({ permissionMode: "default" })
+    expect(resolve).not.toHaveBeenCalled()
+    releaseQueryAfterMessages?.()
+  })
+
   it("leaves asks the CLI wants a person to answer when the mode switches to bypassPermissions", async () => {
     const { sdk, state } = await liveSession("mode-explicit", [INIT])
     const plain = vi.fn()
@@ -2509,7 +2564,10 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     const ask = (requestId: string, resolve: () => void) => state.pendingPermissions.set(requestId, { requestId, toolName: "Bash", input: {}, toolUseId: requestId, timestamp: 0, resolve })
     ask("before", before)
     // The CLI may take the new mode and ask again before its answer arrives.
-    setPermissionModeSpy!.mockImplementationOnce(async () => { ask("during", duringSwitch) })
+    setPermissionModeSpy!.mockImplementationOnce(async (mode: string) => {
+      ask("during", duringSwitch)
+      return { mode }
+    })
     // An effort change follows the switch, and raises an ask while it is out.
     let answerFlags!: () => void
     applyFlagSettingsSpy!.mockImplementationOnce(() => new Promise<void>((resolve) => {

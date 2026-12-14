@@ -13,6 +13,7 @@ import { useOpenSession } from "@/contexts/SessionContext"
 import { latestBrowserActivity } from "../../../shared/session/browserActivity"
 import type { SessionView } from "../../../shared/session/sessionDigest"
 import { useBuiltInPanelServices } from "./BuiltInPanelServices"
+import { CrewActivityDot } from "./CrewActivityDot"
 
 /** How long the rail keeps marking the icon after the agent's last browser call. */
 const BROWSING_MS = 10_000
@@ -148,32 +149,8 @@ function CrewWorkspacePanel(props: WorkspacePanelProps) {
   )
 }
 
-/**
- * The crew on the rail: how many members wait on the user, or a dot while
- * any of them works. Nothing when the crew is idle.
- */
-function CrewIndicator({ context }: WorkspacePanelIndicatorProps) {
-  const crew = context.crew
-  if (!crew) return null
-  if (crew.needsYou > 0) {
-    return (
-      <span
-        role="status"
-        aria-label={`${crew.needsYou} blocked ${crew.needsYou === 1 ? "member" : "members"}`}
-        className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-warning px-1 text-[9px] font-semibold text-warning-foreground"
-      >
-        {crew.needsYou}
-      </span>
-    )
-  }
-  if (crew.working === 0) return null
-  return (
-    <span
-      role="status"
-      aria-label={`${crew.working} ${crew.working === 1 ? "session" : "sessions"} working`}
-      className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-success ring-2 ring-success/30"
-    />
-  )
+function CrewIndicator({ context, active }: WorkspacePanelIndicatorProps) {
+  return <CrewActivityDot crew={context.crew} active={active} />
 }
 
 function WorktreesWorkspacePanel({ closePanel }: WorkspacePanelProps) {

@@ -362,12 +362,11 @@ function TurnActions({ index, branchCount, isMobile, onRestoreToHere, onOpenBran
   // Only branches are always drawn, so only they keep a line; the rest appears over the gap it leaves.
   const inFlow = isMobile || hasBranches
   return (
-    <div className={cn("flex items-center justify-end gap-1 text-xs text-muted-foreground", inFlow ? "min-h-6" : "relative z-10 h-2 items-start")}>
+    <div className={cn("flex items-center justify-end gap-1 text-xs text-muted-foreground", inFlow ? "min-h-6" : "h-3.5 items-start")}>
       <span
         className={cn(
           "flex items-center gap-1 transition-opacity",
           !isMobile && "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-          !inFlow && "rounded-md bg-background/90 backdrop-blur",
         )}
       >
         {clock && <time className="px-1 tabular-nums" dateTime={time}>{clock}</time>}
@@ -377,7 +376,7 @@ function TurnActions({ index, branchCount, isMobile, onRestoreToHere, onOpenBran
             variant="ghost"
             size="xs"
             onClick={() => onRestoreToHere(index)}
-            className="text-muted-foreground hover:text-foreground"
+            className={cn("text-muted-foreground hover:text-foreground", !inFlow && "h-5")}
             title="Undo this turn and all after it"
           >
             <RotateCcw data-icon="inline-start" />

@@ -1,5 +1,4 @@
 import type { OpenSearchQuote } from "@/components/session-search/types"
-import type { ReactNode } from "react"
 import type { AgentKind } from "@/lib/agents"
 
 /** Delete a session; resolves true once the server has, and a list drops its row only then. */
@@ -31,6 +30,4 @@ export interface SessionBrowserProps {
   onDeleteSession?: DeleteSession
   liveSessionsRefreshRef?: React.MutableRefObject<(() => void) | null>
   onPrefetchSession?: (dirName: string, fileName: string) => void
-  /** Desktop-only: closes the list's header row (collapse the sidebar). */
-  headerActions?: ReactNode
 }

@@ -354,7 +354,7 @@ export const FindInSession = forwardRef<FindInSessionHandle, FindInSessionProps>
             style={ring}
           />
         )}
-        <div onKeyDown={handlePanelKeyDown} className="motion-slide-down-in absolute right-4 top-12 z-30 flex flex-col gap-1 rounded-lg border bg-popover p-2 text-popover-foreground shadow-sm">
+        <div onKeyDown={handlePanelKeyDown} className="motion-slide-down-in absolute right-4 top-2 z-30 flex flex-col gap-1 rounded-lg border bg-popover p-2 text-popover-foreground shadow-sm">
           <div className="flex items-center gap-1">
             <InputGroup className="w-64">
               <InputGroupInput

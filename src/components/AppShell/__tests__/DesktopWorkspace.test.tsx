@@ -27,18 +27,13 @@ vi.mock("@/contexts/SessionContext", async () => (await import("@/__tests__/sess
 }))
 
 vi.mock("@/components/session-browser", () => ({
-  SessionBrowser: ({ activeSessionKey, headerActions }: { activeSessionKey: string | null; headerActions?: ReactNode }) => (
-    <div data-testid="session-browser">
-      {headerActions}
-      {activeSessionKey ?? "no-session"}
-    </div>
+  SessionBrowser: ({ activeSessionKey }: { activeSessionKey: string | null }) => (
+    <div data-testid="session-browser">{activeSessionKey ?? "no-session"}</div>
   ),
 }))
 
-vi.mock("@/components/FloatingChrome", () => ({
-  FloatingChrome: ({ showSidebar }: { showSidebar: boolean }) => (
-    <div data-testid="floating-chrome">{showSidebar ? "sidebar-on" : "sidebar-off"}</div>
-  ),
+vi.mock("@/components/SessionHeader", () => ({
+  SessionHeader: () => <div data-testid="session-header" />,
 }))
 
 vi.mock("@/components/AppDock", () => ({
@@ -378,27 +373,29 @@ describe("DesktopWorkspace", () => {
     expect(screen.queryByTestId("session-browser")).not.toBeInTheDocument()
   })
 
-  it("floats the chrome over the main pane and ends the sidebar's header row with a hide button", () => {
+  it("keeps session identity and navigation in one bar outside the conversation", () => {
     setContexts({ session: makeSession() })
     const props = makeProps()
 
     render(<DesktopWorkspace {...props} />)
 
-    expect(screen.getByTestId("floating-chrome")).toHaveTextContent("sidebar-on")
-    const hide = within(screen.getByTestId("session-browser")).getByRole("button", { name: /Hide sidebar/ })
+    const header = screen.getByRole("complementary", { name: "Workspace panels" })
+    expect(header).toContainElement(screen.getByTestId("session-header"))
+    expect(header).toContainElement(screen.getByTestId("app-dock"))
+    expect(header).not.toContainElement(screen.getByTestId("chat-area"))
+    const hide = within(header).getByRole("button", { name: /Hide sidebar/ })
     fireEvent.click(hide)
     expect(props.navigation.panels.handleToggleSidebar).toHaveBeenCalledOnce()
   })
 
-  it("tells the chrome when the sidebar is hidden", () => {
-    setContexts()
+  it("keeps the sidebar toggle in the same bar when collapsed", () => {
+    setContexts({ session: makeSession() })
     const props = makeProps()
     props.navigation.panels.showSidebar = false
-
     render(<DesktopWorkspace {...props} />)
-
-    expect(screen.getByTestId("floating-chrome")).toHaveTextContent("sidebar-off")
-    expect(screen.queryByRole("button", { name: /Hide sidebar/ })).not.toBeInTheDocument()
+    const header = screen.getByRole("complementary", { name: "Workspace panels" })
+    fireEvent.click(within(header).getByRole("button", { name: /Show sidebar/ }))
+    expect(props.navigation.panels.handleToggleSidebar).toHaveBeenCalledOnce()
   })
 
   it("removes the permanent session rail when the sidebar is disabled", () => {
@@ -411,7 +408,8 @@ describe("DesktopWorkspace", () => {
     expect(screen.queryByTestId("session-browser")).not.toBeInTheDocument()
   })
 
-  it("shows one active workspace panel behind the right activity rail", () => {
+  it("keeps file panels in Tools and marks the active one for closing", async () => {
+    const user = userEvent.setup()
     setContexts({ session: makeSession() })
     const props = makeProps()
     props.project.currentCwd = "/workspace/current"
@@ -420,9 +418,12 @@ describe("DesktopWorkspace", () => {
 
     const { rerender } = render(<DesktopWorkspace {...props} />)
 
-    expect(screen.getByRole("button", { name: "Project files" })).toBeInTheDocument()
-
-    expect(screen.getByRole("button", { name: "File changes" })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.queryByRole("button", { name: "Project files" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "File changes" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Tools" }))
+    expect(await screen.findByRole("menuitem", { name: /File changes.*Close/ })).toBeInTheDocument()
+    await user.click(screen.getByRole("menuitem", { name: "Project files" }))
+    expect(props.navigation.panels.toggleWorkspacePanel).toHaveBeenCalledWith("cogpit.project-files")
 
     expect(screen.getByTestId("file-changes")).toBeInTheDocument()
     expect(screen.queryByTestId("stats-panel")).not.toBeInTheDocument()

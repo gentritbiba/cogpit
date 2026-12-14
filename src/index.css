@@ -60,15 +60,6 @@
 .electron-no-drag {
   -webkit-app-region: no-drag;
 }
-/* Invisible strip along the top of the chat pane that stands in for the
-   removed title bar. Inert outside Electron. */
-.drag-strip {
-  pointer-events: none;
-}
-html.electron .drag-strip {
-  pointer-events: auto;
-  -webkit-app-region: drag;
-}
 
 /* Native window control insets — only in Electron where the title bar is
    hidden. src/theme-bootstrap.ts sets "electron"/"electron-win" on <html>

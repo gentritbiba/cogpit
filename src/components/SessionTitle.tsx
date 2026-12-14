@@ -115,6 +115,7 @@ export const SessionTitle = memo(function SessionTitle({
           render={<button
             type="button"
             className="flex h-8 min-w-0 max-w-[32rem] items-center gap-1.5 rounded-lg px-2 text-sm text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent"
+            title={title}
             aria-label={`${projectLabel ? `${projectLabel} / ` : ""}${title}. Session menu`}
           />}
         >
@@ -125,8 +126,8 @@ export const SessionTitle = memo(function SessionTitle({
             </span>
           ) : (
             <>
-              {projectLabel && <span className="shrink-0 text-muted-foreground">{projectLabel}</span>}
-              {projectLabel && <span className="text-muted-foreground/50">/</span>}
+              {projectLabel && <span className="max-w-[35%] shrink-0 truncate text-muted-foreground max-lg:hidden">{projectLabel}</span>}
+              {projectLabel && <span className="text-muted-foreground/50 max-lg:hidden">/</span>}
               <span className="truncate font-medium">{title}</span>
             </>
           )}

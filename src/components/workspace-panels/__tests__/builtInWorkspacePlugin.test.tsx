@@ -177,3 +177,19 @@ describe("builtInWorkspacePlugin", () => {
     expect(walks.count).toBe(walked)
   })
 })
+
+describe("Crew activity dot", () => {
+  it("marks running sessions, then unread results, and clears when open or read", () => {
+    const Indicator = panels.find(panel => panel.id === BUILT_IN_WORKSPACE_PANEL_IDS.crew)!.indicator!
+    const crew = { rootId: "lead", size: 3, needsYou: 0, working: 2, unreadFinished: 1 }
+    const { rerender } = render(<Indicator context={contextOf({ crew })} active={false} />)
+    expect(screen.getByRole("status", { name: "2 running · 1 finished, unread" })).toHaveClass("bg-success")
+    const finished = { ...crew, working: 0 }
+    rerender(<Indicator context={contextOf({ crew: finished })} active={false} />)
+    expect(screen.getByRole("status", { name: "1 finished, unread" })).toHaveClass("bg-info")
+    rerender(<Indicator context={contextOf({ crew: finished })} active />)
+    expect(screen.queryByRole("status")).toBeNull()
+    rerender(<Indicator context={contextOf({ crew: { ...finished, unreadFinished: 0 } })} active={false} />)
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+})

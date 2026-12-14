@@ -2,12 +2,11 @@ import { WorktreeStartupStatus } from "@/components/WorktreeStartupStatus"
 import { resolvePluginPanelPreference } from "@/plugins/panelAliases"
 import { useOpenSessionCrew } from "@/hooks/useOpenSessionCrew"
 import { lazy, Suspense, useCallback, useState } from "react"
-import type { ReactNode } from "react"
-import { House, PanelLeftClose } from "lucide-react"
+import { House, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { AppDock } from "@/components/AppDock"
 import { ChatArea } from "@/components/ChatArea"
 import { StickyPromptSlot } from "@/components/StickyPromptBanner"
-import { FloatingChrome } from "@/components/FloatingChrome"
+import { SessionHeader } from "@/components/SessionHeader"
 import { HeaderIconButton } from "@/components/header-shared"
 import { TodoProgressPanel } from "@/components/TodoProgressPanel"
 import { DesktopWorkspacePanels } from "@/components/workspace-panels/DesktopWorkspacePanels"
@@ -54,18 +53,14 @@ type DesktopViewProps = Pick<
 
 function DesktopSessionContent({
   sessionView,
-  floatingChrome,
-}: Pick<DesktopAppShellProps, "sessionView"> & { floatingChrome: ReactNode }) {
+}: Pick<DesktopAppShellProps, "sessionView">) {
   const hasSession = useOpenSession((open) => open !== null)
   if (!hasSession) return null
 
   return (
     <div className="flex min-h-0 flex-1">
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
-        {floatingChrome}
-        {sessionView.teamMembersBar && (
-          <div className="pt-10">{sessionView.teamMembersBar}</div>
-        )}
+        {sessionView.teamMembersBar}
         <ChatArea
           searchInputRef={sessionView.searchInputRef}
           hasTodos={Boolean(sessionView.todoProgress) && sessionView.todosExpanded}
@@ -93,8 +88,7 @@ function DesktopMainView({
   sessionView,
   view,
   extensionView,
-  floatingChrome,
-}: DesktopViewProps & { view: DesktopMainView; extensionView: EditionMainView | null; floatingChrome: ReactNode }) {
+}: DesktopViewProps & { view: DesktopMainView; extensionView: EditionMainView | null }) {
   const { state } = useAppContext()
   const { sessionSource } = useSessionControls()
   const sessionCwd = useOpenSession((open) => open?.cwd)
@@ -104,7 +98,7 @@ function DesktopMainView({
   if (view === "config") {
     return (
       <Suspense fallback={<LazyViewFallback label="Loading configuration…" />}>
-        <div className="motion-session-enter flex min-h-0 flex-1 pt-10">
+        <div className="motion-session-enter flex min-h-0 flex-1">
           <ConfigBrowser
             projectPath={resolveDesktopProjectPath({
               sessionCwd,
@@ -129,19 +123,14 @@ function DesktopMainView({
 
   if (view === "extension" && extensionView) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col pt-10">
+      <div className="flex min-h-0 flex-1 flex-col">
         <ExtensionMainView view={extensionView} onClose={navigation.panels.closeMainView} />
       </div>
     )
   }
 
   if (view === "session") {
-    return (
-      <DesktopSessionContent
-        sessionView={sessionView}
-        floatingChrome={floatingChrome}
-      />
-    )
+    return <DesktopSessionContent sessionView={sessionView} />
   }
 
   if (view === "pending") {
@@ -150,7 +139,7 @@ function DesktopMainView({
     }
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex-1 overflow-y-auto px-4 pb-6 pt-14">
+        <div className="flex-1 overflow-y-auto px-4 pb-6 pt-4">
           <div className="mx-auto w-full max-w-[var(--chat-width)]">{sessionView.pendingTurns}</div>
         </div>
         <WorktreeStartupStatus projectCwd={pendingPath} />
@@ -213,16 +202,6 @@ export function DesktopWorkspace({
     extensionViewAvailable: extensionView !== null,
   })
 
-  const hideSidebar = (
-    <HeaderIconButton
-      icon={PanelLeftClose}
-      label={`Hide sidebar (${shortcutLabel("toggleSidebar")})`}
-      onClick={navigation.panels.handleToggleSidebar}
-      size="default"
-      className="shrink-0 text-muted-foreground hover:text-foreground"
-    />
-  )
-
   const isHome = view === "mission" || view === "dashboard" || (view === "pending" && !sessionView.pendingTurns.length)
   const openWorkspacePanel = navigation.panels.openWorkspacePanel
   const sidebarRendered = navigation.panels.showSidebar && state.mainView !== "config" && !isHome
@@ -280,11 +259,8 @@ export function DesktopWorkspace({
     navigation.panels.closeWorkspacePanel()
   }
 
-  const floatingChrome = (
-    <FloatingChrome
-      showSidebar={navigation.panels.showSidebar}
-      sidebarRendered={sidebarRendered}
-      sidebarShortcut={shortcutLabel("toggleSidebar")}
+  const sessionHeader = (
+    <SessionHeader
       creatingSession={navigation.creatingSession}
       onNewSession={navigation.onStartNewSession}
       onDuplicateSession={navigation.handlers.handleDuplicateSession}
@@ -292,7 +268,6 @@ export function DesktopWorkspace({
       onBackToMain={sessionView.onBackToMain}
       onShowWorkflows={sessionView.onShowWorkflows}
       workflowCount={sessionView.workflowCount}
-      onToggleSidebar={navigation.panels.handleToggleSidebar}
       promptSlotRef={setPromptSlot}
       showSession={view === "session"}
     />
@@ -303,6 +278,16 @@ export function DesktopWorkspace({
     <ViewPanelProvider shown={activePanel?.id === BUILT_IN_WORKSPACE_PANEL_IDS.library} onReveal={revealViewPanel}>
     <StatusPanelProvider openSessionId={sessionId} onReveal={revealStatusPanel}>
     <WorkspaceActivityBar
+        sidebarControl={!isHome && view !== "config" && (
+          <HeaderIconButton
+            icon={sidebarRendered ? PanelLeftClose : PanelLeftOpen}
+            label={`${sidebarRendered ? "Hide" : "Show"} sidebar (${shortcutLabel("toggleSidebar")})`}
+            onClick={navigation.panels.handleToggleSidebar}
+            size="default"
+            className="electron-no-drag shrink-0 text-muted-foreground hover:text-foreground"
+          />
+        )}
+        sessionHeader={sessionHeader}
         panels={isHome ? homeTools : view === "config" || view === "extension" ? [] : visiblePanels}
         context={panelContext}
         activePanelId={activePanel?.id ?? null}
@@ -345,7 +330,7 @@ export function DesktopWorkspace({
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {sidebarRendered && (
         <div className="view-transition-sidebar panel-enter w-80 shrink-0 border-r bg-sidebar text-sidebar-foreground">
-          <PrimarySessionBrowser navigation={navigation} headerActions={hideSidebar} />
+          <PrimarySessionBrowser navigation={navigation} />
         </div>
       )}
 
@@ -371,14 +356,12 @@ export function DesktopWorkspace({
         onClosePanel={isHome ? () => setHomePanel(null) : navigation.panels.closeWorkspacePanel}
       >
         <main className="app-view-transition relative flex size-full min-w-0 flex-col overflow-hidden">
-          {view !== "session" && floatingChrome}
           <StickyPromptSlot.Provider value={promptSlot}>
             <DesktopMainView
               navigation={navigation}
               sessionView={sessionView}
               view={view}
               extensionView={extensionView}
-              floatingChrome={floatingChrome}
             />
           </StickyPromptSlot.Provider>
         </main>

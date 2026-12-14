@@ -27,6 +27,14 @@ afterEach(() => {
 })
 
 describe("MobileNav", () => {
+  it("shows crew activity on the Workspace tab until it is open", () => {
+    const crew = { rootId: "lead", size: 2, needsYou: 1, working: 1, unreadFinished: 0 }
+    const { rerender } = render(<MobileNav activeTab="chat" onTabChange={vi.fn()} crew={crew} />)
+    expect(screen.getByRole("button", { name: "Workspace" }).querySelector("[role=status]")).toHaveAttribute("aria-label", "1 blocked · 1 running")
+    rerender(<MobileNav activeTab="workspace" onTabChange={vi.fn()} crew={crew} />)
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
   it("renders icon-only navigation as accessible buttons and changes views", () => {
     const onTabChange = vi.fn()
 

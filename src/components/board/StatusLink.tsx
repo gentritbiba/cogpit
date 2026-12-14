@@ -27,7 +27,7 @@ export function SessionStatusLine({ board }: { board: ListedBoard }) {
       data-session-status={board.sessionId}
       onClick={() => statusPanel.open(board.sessionId)}
       aria-label={`Show status: ${title}`}
-      className="-mt-1 mb-2 ml-[26px] mr-3 flex min-w-0 items-center gap-1.5 rounded-sm text-left text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      className="-mt-1 mb-1.5 ml-4 mr-2 flex min-w-0 items-center gap-1.5 rounded-sm text-left text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       <ListChecks aria-hidden="true" className={cn("size-3 shrink-0", warnings > 0 && "text-warning")} />
       <span className="min-w-0 flex-1 truncate text-foreground/90">{title}</span>

@@ -144,7 +144,7 @@ function laterBlockAbove(row: Element, block: number, line: number): boolean {
   return false
 }
 
-/** Where the viewport starts below the session chrome floating over it, which the scroller's `scroll-padding-top` reserves. */
+/** The first visible line after the scroller’s top inset. */
 function visibleTop(container: HTMLElement): number {
   return container.getBoundingClientRect().top + (parseFloat(getComputedStyle(container).scrollPaddingTop) || 0)
 }
@@ -226,11 +226,11 @@ export const StickyPromptBanner = memo(function StickyPromptBanner({
         size="sm"
         aria-label={label}
         title={message.text}
-        className="motion-enter h-8 min-w-0 max-w-md shrink justify-start gap-2 rounded-lg px-2 text-left"
+        className="motion-enter h-7 min-w-0 max-w-60 shrink justify-start gap-1 rounded-md px-2 text-left"
         onClick={scrollToMessage}
       >
         {turnLabel}
-        <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground max-2xl:hidden">
           {message.text}
         </span>
         <ChevronUp data-icon="inline-end" className="text-muted-foreground" />

@@ -1,10 +1,21 @@
 # Interactive views
 
-Cogpit can show a live page inside your reply: sliders that reshape a curve,
-an algorithm the user steps through, a simulation, a chart of numbers you
-computed, a dashboard, a formula, a 3D shape to turn, a quiz. Reach for one
-whenever seeing or touching an idea explains it better than prose. Keep
-writing around it: the view shows, your sentences say what it means.
+Include a view in the first answer when it lets the user explore the result
+themselves. They don't need to ask for a chart or say “interactive”. Decide
+before collecting the data so you keep the detail needed for filters.
+
+| User asks | Show in chat |
+| --- | --- |
+| “How are lines of code distributed?” | Start with totals by purpose. Let them open a folder, filter by language or exclude tests. |
+| “Where did the extra time go?” | Compare runs by stage and let them inspect the slowest steps. |
+| “How much would we save?” | Show the baseline and let them vary assumptions to see the difference. |
+| “How does it work?” | Let them step through an algorithm, move a slider to reshape a curve or rotate a 3D model. |
+
+Lead with the key finding and show the view inline. If you find yourself
+preparing several tables or a standalone HTML dashboard, put that exploration
+in the view. Provide a separate file when requested. A single total, a short
+comparison or a routine progress update usually needs only text. Follow any
+explicit format or file constraints.
 
 A view is a small React app you keep as files on this machine. Cogpit builds
 it into one finished page, and your reply names the version to show. To change
@@ -123,6 +134,13 @@ series and a hover tooltip.
   coordinates, e.g. `{({ x, y }) => <line x1={x("Mar")} x2={x("Mar")} y2={y(0)} />}`.
 - `PieChart` takes `data`, `label` and `value` keys; `donut` shows the
   total in the middle.
+- `SankeyChart` takes `data` as one row per flow, `{ from, to, value }`
+  (other key names through the `from`, `to` and `value` props). Nodes
+  come from the names, each in the column of its longest path from a source,
+  labeled with its total; a flow that would close a loop is dropped. Options:
+  `height` (320, taller when a column needs the room), `colors` (in
+  node order, or by node name), `format`,
+  `title`.
 
 **`cogpit/math`**: `<Tex>{"\\frac{a}{b}"}</Tex>` inline, or with `block` on
 its own line. **`katex`** is KaTeX 0.19 (`render`, `renderToString`), drawn as

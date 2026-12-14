@@ -16,9 +16,9 @@ interface Props {
   compact?: boolean
   /**
    * "chips" is a row of inline pills; "list" stacks one titled line per pull
-   * request, for the hover preview.
+   * request in the hover preview. "inline" shares a row with other session actions.
    */
-  layout?: "chips" | "list"
+  layout?: "chips" | "list" | "inline"
 }
 
 function chipTitle(pr: SessionPullRequest): string {
@@ -70,6 +70,22 @@ export function PullRequestChips({ pullRequests, max = 3, compact, layout = "chi
 
   const visible = pullRequests.slice(-max)
   const hidden = pullRequests.slice(0, -max)
+
+  if (layout === "inline") {
+    return (
+      <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground">
+        {visible.map((pr) => {
+          const Icon = pr.isDraft ? GitPullRequestDraft : GitPullRequest
+          return (
+            <a key={pr.url} {...linkProps(pr)} className="flex h-5 pointer-coarse:h-7 items-center gap-0.5 hover:text-foreground hover:underline">
+              <Icon className="size-3" />#{pr.number}
+            </a>
+          )
+        })}
+        {hidden.length > 0 && <span title={hidden.map(chipTitle).join("\n")}>+{hidden.length}</span>}
+      </span>
+    )
+  }
 
   return (
     <>

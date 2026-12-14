@@ -261,12 +261,8 @@ export function resolveClaudeExecutable(): ResolvedClaudeExecutable | undefined 
   return currentResolution().resolved
 }
 
-/**
- * The first Claude Code that reads MCP servers from the initialize request:
- * the release this Agent SDK bundles (its `claudeCodeVersion`). An older one
- * exits at startup or has its session ended when asked to.
- */
-export const INITIALIZE_MCP_DELIVERY_VERSION = [2, 1, 326]
+/** The oldest CLI the Agent SDK supports for sending MCP servers over stdin. */
+const INITIALIZE_MCP_DELIVERY_VERSION = [2, 1, 326]
 
 /**
  * How the SDK starts Claude Code: which binary, and how MCP servers reach it.

@@ -15,6 +15,7 @@ import { readFirstLine } from "./transcriptHead"
 import { createAcpModelCatalog, selectConfig, selectOptions } from "./acpModelCatalog"
 import type { AgentStore } from "./types"
 import { pluginSkillContext } from "../plugins/skillContext"
+import { VIEW_CONTEXT_APPEND } from "./replyContext"
 import { AgentRuntimeError, reportSessionId, selectAvailableDecision, resolvedApproval, type AgentRuntime, type PendingApproval, type PendingQuestion, type ApprovalDecision, type SendRequest, type TurnResult } from "./runtimeTypes"
 
 /** How to start an ACP agent's process. */
@@ -294,14 +295,18 @@ export function createAcpRuntime(profile: AcpProfile): AgentRuntime {
       if (request.permissions?.mode) session.mode = request.permissions.mode
       await applySettings(session, settings)
       if (abort.signal.aborted || sessions.get(id) !== session || !connection) return { delivery: "busy" as const }
-      const instructions = await pluginSkillContext(session.cwd)
+      const instructions = [VIEW_CONTEXT_APPEND, await pluginSkillContext(session.cwd)].filter(Boolean).join("\n\n")
       if (abort.signal.aborted || sessions.get(id) !== session || !connection) return { delivery: "busy" as const }
       if (requests >= 64) throw error(429, `${profile.label} request limit reached`)
       session.preparing = undefined; preparation = undefined
       session.terminalWritten = false
       requests++
       append(id, { type: "user", cwd: session.cwd, message: { role: "user", content: request.message ?? "" } })
-      const prompt: acp.ContentBlock[] = [...instructions ? [{ type: "text" as const, text: instructions }] : [], { type: "text", text: request.message ?? "" }, ...(request.images ?? []).map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mediaType }))]
+      const prompt: acp.ContentBlock[] = [
+        { type: "text", text: instructions },
+        { type: "text", text: request.message ?? "" },
+        ...(request.images ?? []).map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mediaType })),
+      ]
       const completion: Promise<TurnResult> = connection!.agent.request("session/prompt", { sessionId: session.nativeId, prompt }).then((response) => {
         finishPrompt(id, session, response.stopReason, response.stopReason === "cancelled", response.usage)
         return { isError: response.stopReason === "cancelled", message: response.stopReason }

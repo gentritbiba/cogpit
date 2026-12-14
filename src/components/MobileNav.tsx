@@ -5,6 +5,8 @@ import { cn } from "@/lib/utils"
 import { LiveIndicator } from "@/components/header-shared"
 import { useSessionControls } from "@/contexts/SessionContext"
 import { hapticLight } from "@/lib/haptics"
+import { CrewActivityDot } from "@/components/workspace-panels/CrewActivityDot"
+import type { OpenSessionCrew } from "@/plugin-api"
 import type { MobileTab } from "@/hooks/useSessionState"
 
 interface TabDefinition {
@@ -16,6 +18,8 @@ interface TabDefinition {
 interface MobileNavProps {
   activeTab: MobileTab
   onTabChange: (tab: MobileTab) => void
+  /** The open session's crew, whose activity shows on the Workspace tab. */
+  crew?: OpenSessionCrew | null
 }
 
 const TAB_DEFINITIONS: TabDefinition[] = [
@@ -27,6 +31,7 @@ const TAB_DEFINITIONS: TabDefinition[] = [
 export const MobileNav = memo(function MobileNav({
   activeTab,
   onTabChange,
+  crew,
 }: MobileNavProps) {
   const { isLive } = useSessionControls()
 
@@ -66,6 +71,7 @@ export const MobileNav = memo(function MobileNav({
               {tab.id === "chat" && isLive && !isActive && (
                 <LiveIndicator aria-label="Session is live" className="absolute right-0.5 top-0.5 size-1.5 ring-2 ring-background" />
               )}
+              {tab.id === "workspace" && !isActive && <CrewActivityDot crew={crew} />}
             </div>
           </button>
         )

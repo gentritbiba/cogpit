@@ -30,7 +30,7 @@ import { logAgentFailure } from "./agents/failureLog"
 import { describeStartupFailure } from "./agents/startupFailures"
 import type { UserQuestionAnswers } from "./agents/runtimeTypes"
 import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from "./browser/agentContext"
-import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
+import { REPLY_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
 import { connectionEnv, connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
 import { codeModeSettings } from "./agents/codeModeSettings"
@@ -501,7 +501,7 @@ function buildQueryOptions(state: SDKSessionState, opts: {
 
   queryOpts.env = { ...cogpitAgentEnv({ ...process.env }, state.sessionId), ...connectionEnv(state.connections, onCommandLine) }
   delete queryOpts.env.CLAUDECODE
-  queryOpts.systemPrompt = appendToSystemPrompt(queryOpts.systemPrompt, MEDIA_CONTEXT_APPEND)
+  queryOpts.systemPrompt = appendToSystemPrompt(queryOpts.systemPrompt, REPLY_CONTEXT_APPEND)
 
   // A skill is only read if the agent decides to read it, so the panel and the
   // subagent throwaway rule also arrive as context it cannot skip and a hook it
@@ -536,6 +536,10 @@ function withoutDiagnostics(text: string): string {
 
 /** Why an errored `result` message failed, in the agent's words; null for a turn that was stopped, which gives none. */
 function failureReason(result: Record<string, unknown>): string | null {
+  if (result.subtype === "success" && Array.isArray(result.permission_denials)
+    && result.permission_denials.some((denial) => typeof asRecord(denial)?.auto_mode_unchecked === "string")) {
+    return "Auto mode could not complete a safety check, so it skipped an action."
+  }
   if (result.result != null) return withoutDiagnostics(String(result.result)) || null
   // Error results carry no `result` text; the cause, a startup failure's
   // stderr included, is listed in `errors`.
@@ -1156,14 +1160,18 @@ interface PushedUpdates {
 }
 
 /**
- * Ask the running CLI to switch modes; false when it refused and kept its mode.
+ * Ask the running CLI to switch modes. Resolves with the mode now in effect,
+ * `confirmed` when the CLI named it rather than leaving the requested mode as
+ * a guess, or null when it refused the switch.
  * A process that exits meanwhile fails the request too, which throws: the
  * requested mode then waits for the next resume.
  */
-async function switchPermissionMode(state: SDKSessionState, queryHandle: Query, requested: string, previous: string): Promise<boolean> {
+async function switchPermissionMode(
+  state: SDKSessionState, queryHandle: Query, requested: string, previous: string,
+): Promise<{ mode: string; confirmed: boolean } | null> {
   try {
-    await queryHandle.setPermissionMode(requested as PermissionMode)
-    return true
+    const applied = await queryHandle.setPermissionMode(requested as PermissionMode)
+    return applied?.mode ? { mode: applied.mode, confirmed: true } : { mode: requested, confirmed: false }
   } catch (error) {
     // The SDK fails the request just before the ended query reaches runQuery.
     await new Promise((resolve) => setImmediate(resolve))
@@ -1172,7 +1180,7 @@ async function switchPermissionMode(state: SDKSessionState, queryHandle: Query, 
     // without it, auto mode where it is unavailable.
     if (state.permissionMode === requested) state.permissionMode = previous
     streamBus.publishError(state.sessionId, `The session kept its permission mode. ${error instanceof Error ? error.message : String(error)}`)
-    return false
+    return null
   }
 }
 
@@ -1198,11 +1206,12 @@ async function pushSessionUpdates(
     // Asks raised before the switch was sent are the old mode's to answer;
     // one raised after it may be one the CLI asks even in the new mode.
     const askedBefore = [...state.pendingPermissions.keys()]
-    if (await switchPermissionMode(state, queryHandle, requested, changes.previousPermissionMode)) {
+    const switched = await switchPermissionMode(state, queryHandle, requested, changes.previousPermissionMode)
+    if (switched) {
       // A status report from before the switch may have moved the mode back.
-      adoptPermissionMode(state, requested)
+      adoptPermissionMode(state, switched.mode)
       applied.push("permissionMode")
-      pushed.autoApproved.push(...autoResolvePendingForMode(state, askedBefore))
+      if (switched.confirmed && switched.mode === requested) pushed.autoApproved.push(...autoResolvePendingForMode(state, askedBefore))
     }
   }
 

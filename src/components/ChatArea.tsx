@@ -121,11 +121,9 @@ export const ChatArea = memo(function ChatArea({
         </div>
       )}
 
-      {/* The desktop session chrome floats over the top of this column, so the
-          banner clears it the same way the team bar does. */}
       {rateLimitBanner && (
         <AllowanceRecovery
-          className={cn("shrink-0", !isMobile && "pt-10")}
+          className="shrink-0"
           {...rateLimitBanner}
           sessionId={currentSession.sessionId}
           canResume={permissions.send && !isSubAgentView}
@@ -153,10 +151,10 @@ export const ChatArea = memo(function ChatArea({
         />
         <div
           ref={controller.setScroller}
-          className={cn("h-full overflow-x-hidden overflow-y-auto [overflow-anchor:none]", isMobile ? "mobile-scroll" : rateLimit ? "scroll-pt-4" : "scroll-pt-14")}
+          className={cn("h-full overflow-x-hidden overflow-y-auto [overflow-anchor:none]", isMobile ? "mobile-scroll" : "scroll-pt-3")}
         >
           <div
-            className={isMobile ? "px-3 pt-3" : cn("mx-auto w-full max-w-[var(--chat-width)] px-6", rateLimit ? "pt-4" : "pt-14")}
+            className={isMobile ? "px-3 pt-3" : "mx-auto w-full max-w-[var(--chat-width)] px-6 pt-3"}
           >
             <ErrorBoundary fallbackMessage="Failed to render conversation timeline">
               {showTimeline && (

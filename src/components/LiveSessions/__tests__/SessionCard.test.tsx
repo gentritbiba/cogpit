@@ -62,6 +62,15 @@ function cardBody() {
 }
 
 describe("SessionCard", () => {
+  it("keeps a quiet focused session to its title and age", () => {
+    renderCard({ aiTitle: "Release notes" }, { showProject: false })
+    const row = document.querySelector("[data-live-session]")!
+    const headline = cardBody().getByText("Release notes").closest("[data-session-headline]")
+    expect(row.querySelectorAll("time")).toHaveLength(1)
+    expect(headline).toContainElement(row.querySelector("time"))
+    expect(row.querySelector("[data-session-meta]")).toBeEmptyDOMElement()
+  })
+
   it("carries the edition's badges for the session, given the row's access", () => {
     __installEditionUiForTest({ SessionBadges: ({ access }) => <span>Badge: {access?.level}</span> })
     renderCard({ access: { level: "view", mine: false } })
@@ -231,12 +240,26 @@ describe("SessionCard in a crew", () => {
     onToggle,
   })
 
+  it("keeps PR links and the crew disclosure together outside the session button", () => {
+    const pr = { url: "https://github.com/example/app/pull/9", repo: "example/app", number: 9, title: "Review", isDraft: false, toolCallId: "", timestamp: minutesAgo(1) }
+    const onToggle = vi.fn()
+    const { onSelectSession } = renderCard({ pullRequests: [pr] }, { crew: crew(false, onToggle) })
+    const toggle = screen.getByRole("button", { name: /Show crew/ })
+    const link = within(toggle.parentElement!).getByRole("link", { name: "Pull request #9" })
+    expect(link).toHaveAttribute("href", pr.url)
+    expect(link.closest("button")).toBeNull()
+    fireEvent.click(toggle)
+    expect(onToggle).toHaveBeenCalledOnce()
+    expect(onSelectSession).not.toHaveBeenCalled()
+  })
+
   it("closes with the crew's line, wears the crew's state and its latest activity", () => {
     const onToggle = vi.fn()
     renderCard({ lastActivityAt: minutesAgo(90), agentStatus: "completed" }, { crew: crew(false, onToggle) })
 
     const line = screen.getByRole("button", { name: "Show crew: Crew of 4, 1 blocked, 1 working" })
-    expect(line).toHaveTextContent("Crew· 4· 1 blocked· 1 working")
+    expect(line).toHaveTextContent("Crew 4· 1 blocked")
+    expect(line).toHaveAttribute("title", "Crew of 4, 1 blocked, 1 working")
     expect(document.querySelector("[data-status-dot]")).toHaveAttribute("data-status-dot", "attention")
     expect(document.querySelector("[data-crew-activity]")).toHaveTextContent("crew active now")
     expect(document.querySelector("[data-crew-member]")).toBeNull()

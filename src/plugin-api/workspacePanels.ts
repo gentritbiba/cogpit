@@ -16,6 +16,7 @@ export interface OpenSessionCrew {
   size: number
   needsYou: number
   working: number
+  unreadFinished?: number
 }
 
 /** Stable workspace data available to every compile-time panel plugin. */

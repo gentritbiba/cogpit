@@ -48,9 +48,18 @@
 - Panels beside the chat show the files you changed per turn, git worktrees,
   terminals and project scripts, the [Browser panel](browser.md), and
   integrations such as GitHub pull requests, ClickUp, Vercel and Cloudflare.
-- Use **Changes**, **Browser** or **Files** in a desktop session. **Files →
-  From agents** opens Library. **Tools** holds other panels and Connections.
-  On a phone use Workspace. Controls depend on the user’s permissions.
+- On desktop, **Browser** is in the header. The three-dot **Tools** menu
+  holds **Project files**, **File changes** when available, and Connections.
+  In Project files, **From agents** opens Library. Markdown and HTML open in
+  **Preview**. HTML previews show static content without scripts or external
+  requests. **Edit** switches to source. On a phone use Workspace. Controls
+  depend on the user’s permissions.
+- The Crew icon opens linked sessions. Its dot shows blocked members (amber),
+  running work (green) or unread results (blue).
+- The desktop header holds Home, the session menu and workspace tools. The
+  sidebar button beside Home shows or hides the list, newest sessions first.
+  Pick a project at the top of the sidebar, use **New** to start a session or
+  expand **Crew** on a session to see its members.
 - Home and sidebar search share session history and find current board notes.
   With at least two characters, **In conversations** also finds stored conversation
   text. Select a snippet to open its turn; archived text opens read-only. Meaning

@@ -2,7 +2,7 @@ import type { ComponentProps } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { FloatingChrome } from "@/components/FloatingChrome"
+import { SessionHeader } from "@/components/SessionHeader"
 import { __installEditionUiForTest, __resetEditionUiForTest } from "@/edition/registry"
 import { setMe, __resetCapabilitiesForTest } from "@/lib/capabilities"
 import { getResumeCommand, type AgentKind } from "@/lib/agents"
@@ -75,8 +75,6 @@ vi.mock("sonner", () => ({
 }))
 
 const PROPS = {
-  showSidebar: true,
-  sidebarShortcut: "⌘B",
   creatingSession: false,
   onNewSession: vi.fn(),
   onDuplicateSession: vi.fn(),
@@ -84,7 +82,6 @@ const PROPS = {
   onBackToMain: vi.fn(),
   onShowWorkflows: vi.fn(),
   workflowCount: 0,
-  onToggleSidebar: vi.fn(),
 }
 
 function prTurn(id: string, command: string, result: string): Turn {
@@ -168,8 +165,8 @@ function withScannedSession(
   }]
 }
 
-function renderChrome(overrides: Partial<ComponentProps<typeof FloatingChrome>> = {}): ReturnType<typeof render> {
-  return render(<FloatingChrome {...PROPS} {...overrides} />)
+function renderChrome(overrides: Partial<ComponentProps<typeof SessionHeader>> = {}): ReturnType<typeof render> {
+  return render(<SessionHeader {...PROPS} {...overrides} />)
 }
 
 function sessionTitle(): HTMLElement {
@@ -206,7 +203,7 @@ function resetSession(): void {
   mocks.jsonFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) })
 }
 
-describe("FloatingChrome", () => {
+describe("SessionHeader", () => {
   beforeEach(() => {
     resetSession()
     window.history.replaceState({}, "", "/")
@@ -245,22 +242,6 @@ describe("FloatingChrome", () => {
     renderChrome()
     await openSessionMenu(user)
     expect(screen.queryByRole("menuitem", { name: "Continue with another provider…" })).not.toBeInTheDocument()
-  })
-
-  it("owns the window-drag strip and paints it under the title row", () => {
-    const { container } = renderChrome()
-
-    // The strip has to be a sibling of the title row, and lower: anywhere else
-    // (a resizable panel, say) it lands in its own stacking context and covers
-    // the title instead of sitting behind it.
-    const strip = container.querySelector(".drag-strip")
-    const titleRow = sessionTitle().closest(".pointer-events-auto")?.parentElement
-    expect(strip).toBeInTheDocument()
-    expect(strip).toHaveClass("z-10")
-    expect(titleRow).toHaveClass("z-30")
-    expect(strip?.parentElement).toBe(titleRow?.parentElement)
-    expect(strip?.compareDocumentPosition(titleRow as Node))
-      .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
   it("hands the sticky prompt a slot between the title and the session's actions", () => {
@@ -428,16 +409,6 @@ describe("FloatingChrome", () => {
     expect(details).toHaveTextContent("a1b2c3d4")
   })
 
-  it("offers the sidebar toggle only while the sidebar is hidden", async () => {
-    const { unmount } = renderChrome()
-    expect(screen.queryByRole("button", { name: "Show sidebar (⌘B)" })).not.toBeInTheDocument()
-    unmount()
-
-    renderChrome({ showSidebar: false })
-    await userEvent.click(screen.getByRole("button", { name: "Show sidebar (⌘B)" }))
-    expect(PROPS.onToggleSidebar).toHaveBeenCalledOnce()
-  })
-
   it("stops a live session from its menu", async () => {
     const user = userEvent.setup()
     mocks.isLive = true
@@ -534,7 +505,7 @@ describe("FloatingChrome", () => {
     expect(await screen.findByRole("button", { name: "Session is shared" })).toBeInTheDocument()
   })
 
-  it("keeps only the drag strip and sidebar toggle off the conversation view", () => {
+  it("omits session controls outside the conversation view", () => {
     withScannedSession("test-session-id", [])
     mocks.authFetch.mockResolvedValue({
       ok: true,
@@ -552,15 +523,12 @@ describe("FloatingChrome", () => {
     __installEditionUiForTest({
       SessionHeaderActions: ({ sessionId }: { sessionId: string }) => <button>Act on {sessionId}</button>,
     })
-    const { container } = renderChrome({ showSession: false, showSidebar: false, workflowCount: 2 })
-
-    expect(container.querySelector(".drag-strip")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show sidebar (\u2318B)" })).toBeInTheDocument()
+    renderChrome({ showSession: false, workflowCount: 2 })
     expect(screen.queryByRole("button", { name: /Session menu$/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Workflows/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Act on/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Share session|Session is shared/ })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("button")).toHaveLength(1)
+    expect(screen.queryAllByRole("button")).toHaveLength(0)
   })
 
   it("renders nothing about a session while none is open", () => {
@@ -593,7 +561,7 @@ describe("FloatingChrome", () => {
   })
 })
 
-describe("FloatingChrome archive", () => {
+describe("SessionHeader archive", () => {
   beforeEach(resetSession)
 
   afterEach(() => {
@@ -679,7 +647,7 @@ describe("FloatingChrome archive", () => {
   })
 })
 
-describe("FloatingChrome pull requests", () => {
+describe("SessionHeader pull requests", () => {
   const scanned = {
     url: "https://github.com/o/r/pull/777",
     number: 777,

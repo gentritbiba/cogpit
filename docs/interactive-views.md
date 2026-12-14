@@ -2,8 +2,11 @@
 
 An agent can put a live page in its reply as a fenced `cogpit-view` block.
 Cogpit draws it as a card in the timeline, so an explanation can carry
-sliders, charts, simulations or a dashboard without another app. Agents learn
-it from the bundled `cogpit` skill (`.claude/skills/cogpit/references/views.md`).
+sliders, charts, simulations or a dashboard without another app. Cogpit gives
+agents [reply guidance](../server/agents/replyContext.ts) to include a view
+proactively for results worth filtering, comparing or exploring, even when
+the user hasn't asked for one. The [bundled guide](../.claude/skills/cogpit/references/views.md)
+shows how to build it. The agent chooses the format for each answer.
 
 A block holds one of two things:
 

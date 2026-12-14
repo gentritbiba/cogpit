@@ -114,7 +114,7 @@ describe("SessionCardList access", () => {
 })
 
 describe("SessionCardList", () => {
-  it("separates the run of cards by when they were last touched, newest first", () => {
+  it("keeps sessions in one continuous list, newest first", () => {
     const today = new Date().toISOString()
     const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString()
     renderList([
@@ -122,8 +122,7 @@ describe("SessionCardList", () => {
       session("new", { lastModified: today }),
     ])
 
-    const labels = [...document.querySelectorAll("[data-recency-divider]")].map((el) => el.textContent)
-    expect(labels).toEqual(["Today", "Last 7 days"])
+    expect(screen.queryByText(/^(Today|Yesterday|Last 7 days|Last 30 days|Older)$/)).toBeNull()
     const order = [...document.querySelectorAll("[data-testid^=card-]")].map((el) => el.getAttribute("data-testid"))
     expect(order).toEqual(["card-new", "card-old"])
   })
@@ -141,7 +140,6 @@ describe("SessionCardList", () => {
       onSelectSession: vi.fn(),
     }
     const order = () => [...document.querySelectorAll("[data-testid^=card-]")].map((el) => el.getAttribute("data-testid"))
-    const labels = () => [...document.querySelectorAll("[data-recency-divider]")].map((el) => el.textContent)
 
     it("holds the rows it showed in place, puts a new one where it belongs, and reorders on leave", () => {
       const { rerender } = render(
@@ -166,27 +164,13 @@ describe("SessionCardList", () => {
       expect(order()).toEqual(["card-c", "card-b", "card-a"])
     })
 
-    it("never shows a shelf label twice", () => {
-      const threeDaysAgo = at(3 * 24 * 60)
+    it("keeps the remaining rows stable when a session is removed", () => {
       const { rerender } = render(
-        <SessionCardList {...props} sessions={[session("a", { lastModified: at(1) }), session("o", { lastModified: threeDaysAgo })]} />,
+        <SessionCardList {...props} sessions={["a", "b", "c"].map((id, i) => session(id, { lastModified: at(i) }))} />,
       )
-      expect(labels()).toEqual(["Today", "Last 7 days"])
-
       fireEvent.pointerEnter(document.querySelector("[data-session-card-list]")!)
-      rerender(
-        <SessionCardList
-          {...props}
-          sessions={[
-            session("a", { lastModified: at(1) }),
-            session("o", { lastModified: at(0) }),
-            session("n", { lastModified: at(2) }),
-          ]}
-        />,
-      )
-
-      expect(order()).toEqual(["card-a", "card-o", "card-n"])
-      expect(labels()).toEqual(["Today", "Last 7 days"])
+      rerender(<SessionCardList {...props} sessions={[session("c", { lastModified: at(0) }), session("a", { lastModified: at(5) })]} />)
+      expect(order()).toEqual(["card-a", "card-c"])
     })
   })
 

@@ -8,7 +8,7 @@ Mission Control is the first screen: start a task in any project folder, answer 
 
 ## Workspace
 
-On desktop, open **Changes**, **Browser** or **Files** from a session. **Files → From agents** opens the Library. The **Tools** menu holds other panels and integrations. The header shows crew activity when you have linked sessions. Select it to see blocked members, search by parent or open their results. On mobile, use the Workspace tab.
+On desktop, **Browser** opens directly from the header. The three-dot **Tools** menu includes **Project files** and, when the session has changes, **File changes**. **Project files → From agents** opens the Library. Select the Crew icon to inspect linked sessions. Its dot is amber for blocked members, green for running work or blue for unread results. On mobile, use the Workspace tab.
 
 **Needs you** counts requests you can answer, oldest first. Completed work and session notes are separate. **All projects** uses the same history, search and archive controls as the sidebar. **New session** opens Home with the project selected. Press Escape before sending to return.
 
@@ -35,9 +35,15 @@ Copilot discovery reads events from `~/.copilot/session-state`. It does not impo
 
 ## Sessions and conversation history
 
-The sidebar and mobile Sessions tab show live and recent sessions, with status and attention cues. Search by project, prompt, title, branch, or pull request. Enter `#157`, a project name plus `#157`, or a GitHub pull request URL to find sessions that created or worked on that PR. Sessions are one list of cards, newest first, shelved under "Today", "Yesterday", "Last 7 days", "Last 30 days" and "Older". Each card shows its project, title, last prompt, status, branch and turns; hover a card for the full first and latest prompts. The scope picker below the search box narrows the list to one project, where cards drop the project line and the picker shows how many sessions in other projects are waiting for you. **New session** starts one straight away, in the focused project or, across every project, the one you are in; the arrow beside it lists every project with the most recently used first and a folder browser at the bottom. "Load older sessions" at the end fetches beyond the newest ones.
+The desktop header keeps Home, the session menu and workspace tools on one line above the conversation. Use the sidebar button beside Home to hide or show session history.
 
-Archive a finished session to keep the sidebar short: hover a row and use the archive button, or right-click it. Focus the sidebar on a project and right-click its name at the top to archive every idle session in that project at once. Archiving only hides the session from the list; the transcript is untouched, and the toast offers Undo. The archive toggle next to the search box lists archived sessions again, dimmed with an archive mark, and a search always looks through them. Archived sessions come back on their own when they get new activity, including a message sent from Cogpit. Sessions with no activity for two weeks are archived automatically; restoring one keeps it listed until you archive it again. The archive is stored on the server, so every device sees the same list.
+The sidebar and mobile Sessions tab list sessions newest first. Each row shows the title and age. Hover for a preview, or expand **Crew** to see the sessions it started. Pick a project at the top to hide repeated project names and see how many requests are waiting elsewhere.
+
+**New** starts a session in the focused project or the current project. The arrow beside it lists recent projects and lets you browse folders. **Load older sessions** fetches more history.
+
+Search by project, prompt, title, branch or pull request. Enter `#157`, a project name plus `#157`, or a GitHub pull request URL to find sessions that created or worked on that PR.
+
+Archive a finished session to keep the sidebar short: hover a row and use the archive button, or right-click it. Focus the sidebar on a project and right-click its name at the top to archive every idle session in that project at once. Archiving only hides the session from the list; the transcript is untouched, and the toast offers Undo. **Show archived** in **Session list options** lists archived sessions again, dimmed with an archive mark, and a search always looks through them. Archived sessions come back on their own when they get new activity, including a message sent from Cogpit. Sessions with no activity for two weeks are archived automatically; restoring one keeps it listed until you archive it again. The archive is stored on the server, so every device sees the same list.
 
 The timeline contains messages, expandable thinking blocks, tool calls, diffs, and compaction markers. Images and videos that an agent references with markdown image syntax render inline: images open in a zoomable viewer, and `mp4`, `m4v`, `webm` and `mov` files play with controls. Local files are served by the Cogpit server, so they show up on remote devices too. Expand a command to inspect its output. Adjacent shell calls share a card, and failures stay attached to the command that produced them.
 
@@ -79,7 +85,7 @@ On desktop, terminals and discovered project scripts share the bottom process pa
 
 Claude Code's experimental Code Mode has Claude write and run JavaScript that calls its tools, instead of calling them one at a time. It needs Claude Code 2.1.337 or later and Opus 5.5, Sonnet 5.5 or a later model. Enable **Configuration → Run Claude Code sessions in Code Mode** and new Claude sessions on that machine start in it, in the chat as usual; a session started without it keeps its ordinary tools. A session started in Code Mode continues only while the setting is on: with it off, Cogpit says so and, except for a session signed in to another account, gives the command that continues it in a terminal.
 
-The project file editor reads and writes files within the project, checks modification times to avoid overwriting concurrent edits, and previews supported content. Use `@` in the composer to mention a file.
+The project file editor reads and writes files within the project, checks modification times to avoid overwriting concurrent edits, and opens Markdown and HTML files in **Preview**. Switch to **Edit** for source, then back to **Preview** to check unsaved edits. HTML previews render static content with local stylesheet links and images. Scripts and remote resources are disabled. Use `@` in the composer to mention a file.
 
 Enable **Configuration → Open files in Cogpit** to route file links, file-change cards, and open-in-editor actions to the built-in editor. On remote devices, it reads the file through the hub proxy.
 

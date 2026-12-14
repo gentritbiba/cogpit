@@ -62,22 +62,23 @@ export function NewSessionButton({
   }
 
   return (
-    <div className="flex items-center gap-px">
+    <div className="ml-1 flex shrink-0 items-center rounded-md border bg-background shadow-xs">
       <Button
         type="button"
-        variant="secondary"
+        variant="ghost"
         size="sm"
-        className="min-w-0 flex-1 justify-start rounded-r-none"
+        className="h-7 gap-1 rounded-r-none px-2 text-xs"
+        aria-label="New session"
         disabled={busy}
         onClick={() => void start()}
         title={`${project ? `New session in ${project.label}` : "Start a new session"} (${shortcutLabel("newSession")})`}
       >
         {busy ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Plus data-icon="inline-start" />}
-        New session
+        New
       </Button>
       <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
         <PopoverTrigger
-          render={<Button type="button" variant="secondary" size="icon-sm" className="shrink-0 rounded-l-none" />}
+          render={<Button type="button" variant="ghost" size="icon-sm" className="h-7 w-6 shrink-0 rounded-l-none border-l text-muted-foreground" />}
           disabled={busy}
           aria-label="New session in another folder"
           title="New session in another folder"

@@ -1,6 +1,7 @@
 import { useViewPanel } from "./views/ViewPanelContext"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowLeft, FileCode2, FolderTree, GitBranch, MessageSquarePlus, RefreshCw, Save, Search, X } from "lucide-react"
+import { HtmlFilePreview } from "@/components/HtmlFilePreview"
 import ReactMarkdown from "react-markdown"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -123,11 +124,10 @@ function gitStatusCode(file: GitStatusFile): string {
   return `${file.indexStatus}${file.workTreeStatus}`.trim() || "?"
 }
 
-const MARKDOWN_EXTENSIONS = new Set([".md", ".mdx", ".markdown"])
-
-function isMarkdownPath(path: string): boolean {
-  const dot = path.lastIndexOf(".")
-  return dot !== -1 && MARKDOWN_EXTENSIONS.has(path.slice(dot).toLowerCase())
+function previewKind(path: string | null) {
+  if (path && /\.html?$/i.test(path)) return "html"
+  if (path && /\.(md|mdx|markdown)$/i.test(path)) return "markdown"
+  return null
 }
 
 /** Resolve a markdown image `src` relative to the file's directory inside the project. */
@@ -381,8 +381,8 @@ export function ProjectFilesPanel({
     setSelectedPath(path)
     setMobileBrowse(false)
     if (mode === "edit") {
-      // Markdown reads best rendered; a caret target means the caller wants the source.
-      setViewMode(isMarkdownPath(path) && !line ? "preview" : "edit")
+      // A line target always opens the source.
+      setViewMode(previewKind(path) && !line ? "preview" : "edit")
       void loadFile(path, line)
       return
     }
@@ -543,7 +543,7 @@ export function ProjectFilesPanel({
 
   const selectedName = useMemo(() => selectedPath?.split("/").at(-1) ?? null, [selectedPath])
   const selectedGitFile = selectedPath ? changedFiles.get(selectedPath) : undefined
-  const selectedIsMarkdown = selectedPath !== null && isMarkdownPath(selectedPath)
+  const preview = previewKind(selectedPath)
   const fileStatusMark = useCallback((path: string): FileStatusMark | null => {
     const file = changedFiles.get(path)
     return file ? { code: gitStatusCode(file), ...gitStatusStyle(file) } : null
@@ -750,7 +750,7 @@ export function ProjectFilesPanel({
                   <p className="truncate text-xs font-medium" title={selectedPath}>{selectedName}</p>
                   <p className="truncate font-mono text-xs text-muted-foreground">{selectedPath}</p>
                 </div>
-                {(selectedGitFile || viewMode === "diff" || selectedIsMarkdown) && (
+                {(selectedGitFile || viewMode === "diff" || preview) && (
                   <ToggleGroup
                     aria-label="File view"
                     value={[viewMode]}
@@ -763,7 +763,7 @@ export function ProjectFilesPanel({
                     spacing={0}
                   >
                     {(selectedGitFile || viewMode === "diff") && <ToggleGroupItem value="diff">Diff</ToggleGroupItem>}
-                    {selectedIsMarkdown && <ToggleGroupItem value="preview">Preview</ToggleGroupItem>}
+                    {preview && <ToggleGroupItem value="preview">Preview</ToggleGroupItem>}
                     <ToggleGroupItem value="edit">Edit</ToggleGroupItem>
                   </ToggleGroup>
                 )}
@@ -877,14 +877,18 @@ export function ProjectFilesPanel({
                     Opening file…
                   </div>
                 )}
-                {!fileLoading && mtimeMs !== null && (viewMode === "preview" ? (
+                {!fileLoading && mtimeMs !== null && viewMode === "preview" && preview === "html" && (
+                  <HtmlFilePreview cwd={cwd} file={selectedPath} content={content} />
+                )}
+                {!fileLoading && mtimeMs !== null && viewMode === "preview" && preview === "markdown" && (
                   <div
                     aria-label={`Preview of ${selectedPath}`}
                     className="min-h-0 flex-1 overflow-auto break-words px-6 py-4 text-sm"
                   >
                     <ReactMarkdown components={previewComponents} remarkPlugins={markdownPlugins}>{content}</ReactMarkdown>
                   </div>
-                ) : (
+                )}
+                {!fileLoading && mtimeMs !== null && viewMode === "edit" && (
                   <HighlightedEditor
                     textareaRef={editorRef}
                     ariaLabel={`Editing ${selectedPath}`}
@@ -899,7 +903,7 @@ export function ProjectFilesPanel({
                     onKeyDown={handleEditorKeyDown}
                     onSelect={captureEditorSelection}
                   />
-                ))}
+                )}
               </div>
               )}
             </>

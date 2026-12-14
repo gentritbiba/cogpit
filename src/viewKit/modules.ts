@@ -66,7 +66,14 @@ series and a hover tooltip.
   \`{ x(value), y(number), width, height, bandwidth, data }\` in plot
   coordinates, e.g. \`{({ x, y }) => <line x1={x("Mar")} x2={x("Mar")} y2={y(0)} />}\`.
 - \`PieChart\` takes \`data\`, \`label\` and \`value\` keys; \`donut\` shows the
-  total in the middle.`,
+  total in the middle.
+- \`SankeyChart\` takes \`data\` as one row per flow, \`{ from, to, value }\`
+  (other key names through the \`from\`, \`to\` and \`value\` props). Nodes
+  come from the names, each in the column of its longest path from a source,
+  labeled with its total; a flow that would close a loop is dropped. Options:
+  \`height\` (320, taller when a column needs the room), \`colors\` (in
+  node order, or by node name), \`format\`,
+  \`title\`.`,
   },
   {
     id: "math",

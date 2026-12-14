@@ -11,7 +11,6 @@ import { useLocalStorage } from "@/hooks/useLocalStorage"
 import { sortSessionsByRecency } from "../../../shared/session-ordering"
 
 import { countCrew, crewActivityAt, crewSessionTitle, foldCrewRows, type MemberStatus } from "./crew"
-import { recencyBucket } from "./recencyBuckets"
 import { SessionCard, type CardCrew, type CardLineage } from "./SessionCard"
 import { SessionRow, type SessionRowProps } from "./SessionRow"
 import { sessionGroupKey, splitTeammates } from "./sessionListView"
@@ -52,12 +51,7 @@ type SessionCardListProps = SessionListSharedProps & {
 
 const DONE: MemberStatus = { state: "done" }
 
-/**
- * The sidebar's session list: one flat run of cards, newest first, shelved
- * by day ("Today", "Yesterday", ...) so a long run keeps its bearings, with
- * teammates nested under their lead as rows. The same list serves every
- * project and a focused one; only the sessions handed in differ.
- */
+/** One newest-first list, with each crew positioned by its most recent activity. */
 export function SessionCardList({
   sessions,
   pendingSession,
@@ -83,8 +77,6 @@ export function SessionCardList({
   onResumeSession,
 }: SessionCardListProps) {
   const permissionsOf = useListedPermissions()
-  // Shelf labels come out of the same memo as the ordering they describe. A
-  // session carrying a crew is placed by the crew's latest activity.
   const ordered = useMemo(() => {
     const folded = groupCrews ? foldCrewRows(sessions) : { topLevel: sessions, crewOf: new Map<string, ActiveSessionInfo[]>() }
     const split = splitTeammates(folded.topLevel)
@@ -94,16 +86,19 @@ export function SessionCardList({
     }
     const placed = new Map(split.topLevelSessions.map((s) => [{ ...s, lastActivityAt: activityAt(s) }, s]))
     const topLevelSessions = sortSessionsByRecency([...placed.keys()]).map((key) => placed.get(key)!)
-    const now = Date.now()
-    const buckets = topLevelSessions.map((s) => recencyBucket(activityAt(s), now))
-    return { topLevelSessions, teammatesByLead: split.teammatesByLead, crewOf: folded.crewOf, buckets }
+    return { topLevelSessions, teammatesByLead: split.teammatesByLead, crewOf: folded.crewOf }
   }, [sessions, groupCrews])
   // While the pointer is over the list its order holds still; rows still update in place.
-  const [frozen, setFrozen] = useState<FrozenOrder | null>(null)
-  const { shown, shelves } = useMemo(
-    () => placeRows(ordered.topLevelSessions, ordered.buckets, frozen),
-    [ordered, frozen],
-  )
+  const [frozen, setFrozen] = useState<Set<string> | null>(null)
+  const shown = useMemo(() => {
+    if (!frozen) return ordered.topLevelSessions
+    const byKey = new Map(ordered.topLevelSessions.map((session) => [sessionKey(session), session]))
+    const held = [...frozen].filter((key) => byKey.has(key))
+    let index = 0
+    return ordered.topLevelSessions.map((session) =>
+      frozen.has(sessionKey(session)) ? byKey.get(held[index++])! : session,
+    )
+  }, [ordered, frozen])
   const [openCrews, setOpenCrews] = useLocalStorage<string[]>(useDeviceScopedKey("live-sessions-open-crews"), [])
   const { teammatesByLead, crewOf } = ordered
   const openCrewIds = useMemo(() => new Set(Array.isArray(openCrews) ? openCrews : []), [openCrews])
@@ -152,18 +147,17 @@ export function SessionCardList({
     <div
       className="flex flex-col gap-0.5"
       data-session-card-list
-      onPointerEnter={() => setFrozen(freezeOrder(ordered.topLevelSessions, ordered.buckets))}
+      onPointerEnter={() => setFrozen(new Set(ordered.topLevelSessions.map(sessionKey)))}
       onPointerLeave={() => setFrozen(null)}
     >
       {pendingSession && <PendingSessionRow firstMessage={pendingSession.firstMessage} />}
-      {shown.map((session, index) => {
+      {shown.map((session) => {
         const key = sessionKey(session)
         const path = session.cwd ?? dirNameToPath(session.dirName)
         const worktree = parseWorktreePath(path)
         const projectLabel = projectNames[session.dirName] ?? sessionGroupKey(session)
         const teammates = teammatesByLead.get(session.sessionId)
         const collapsed = collapsedTeams.has(session.sessionId)
-        const shelf = shelves[index]
         const members = crewOf.get(session.sessionId)
         const crew: CardCrew | undefined = members && {
           members,
@@ -192,7 +186,6 @@ export function SessionCardList({
         )
         return (
           <Fragment key={key}>
-            {shelf && <RecencyDivider label={shelf} />}
             {teammates && !collapsed ? (
               <div className="flex flex-col gap-px">
                 {card}
@@ -246,66 +239,6 @@ function lineageOf(
       ? () => onSelectSession(parent.dirName, parent.fileName)
       : () => void revealSessionById(crew.parentId),
   }
-}
-
-interface FrozenOrder {
-  keys: string[]
-  bucketOf: Map<string, string>
-}
-
-function freezeOrder(sessions: readonly ActiveSessionInfo[], buckets: readonly string[]): FrozenOrder {
-  const keys = sessions.map(sessionKey)
-  return { keys, bucketOf: new Map(keys.map((key, index) => [key, buckets[index]])) }
-}
-
-/**
- * The rows in their display order with the shelf label each one opens. Frozen,
- * the rows that were there when the pointer arrived keep their order and
- * shelf; rows that joined since take their natural place (usually the top).
- * A shelf label shows once, at its first row.
- */
-function placeRows(
-  sessions: readonly ActiveSessionInfo[],
-  buckets: readonly string[],
-  frozen: FrozenOrder | null,
-): { shown: ActiveSessionInfo[]; shelves: Array<string | null> } {
-  let shown: ActiveSessionInfo[] = [...sessions]
-  let shownBuckets: string[] = [...buckets]
-  if (frozen) {
-    const byKey = new Map(sessions.map((session) => [sessionKey(session), session]))
-    const held = frozen.keys.filter((key) => byKey.has(key))
-    let nextHeld = 0
-    shown = []
-    shownBuckets = []
-    sessions.forEach((session, index) => {
-      if (!frozen.bucketOf.has(sessionKey(session))) {
-        shown.push(session)
-        shownBuckets.push(buckets[index])
-        return
-      }
-      const key = held[nextHeld++]
-      shown.push(byKey.get(key)!)
-      shownBuckets.push(frozen.bucketOf.get(key)!)
-    })
-  }
-  const labelled = new Set<string>()
-  const shelves = shownBuckets.map((bucket) => {
-    if (labelled.has(bucket)) return null
-    labelled.add(bucket)
-    return bucket
-  })
-  return { shown, shelves }
-}
-
-function RecencyDivider({ label }: { label: string }) {
-  return (
-    <div
-      data-recency-divider
-      className="px-1 pb-0.5 pt-2 text-[11px] font-medium text-muted-foreground/80 first:pt-0"
-    >
-      {label}
-    </div>
-  )
 }
 
 function PendingSessionRow({ firstMessage }: { firstMessage?: string }) {

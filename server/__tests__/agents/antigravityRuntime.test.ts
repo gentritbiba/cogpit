@@ -67,7 +67,13 @@ describe("Antigravity runtime", () => {
     await finished(agent, started.sessionId)
     const [session] = await requests("session/new")
     expect(session).toMatchObject({ cwd: home, mcpServers: [] })
+    const [prompt] = await requests("session/prompt")
+    expect(prompt?.prompt).toEqual([
+      { type: "text", text: expect.stringContaining("cogpit-view") },
+      { type: "text", text: "hello" },
+    ])
     const text = await readFile(started.filePath, "utf8")
+    expect(text).not.toContain("cogpit-view")
     expect(JSON.parse(text.split("\n", 1)[0]!)).toMatchObject({ type: "antigravity_session", sessionId: started.sessionId, nativeSessionId: started.sessionId })
     expect(formatForText(text)).toBe(formatFor("antigravity"))
     const parsed = formatFor("antigravity").parse(text)

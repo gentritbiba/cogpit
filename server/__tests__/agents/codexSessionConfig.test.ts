@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { processConnections, threadConnections } from "../../agents/codexConnections"
 import { codexSessionConfig, configuredMcpServers } from "../../agents/codexSessionConfig"
-import { MEDIA_CONTEXT_APPEND } from "../../agents/replyContext"
+import { REPLY_CONTEXT_APPEND } from "../../agents/replyContext"
 import { BROWSER_CONTEXT_APPEND } from "../../browser/agentContext"
 import { binDir, shimPath } from "../../browser/paths"
 import { resetServerPortForTest, setServerPort } from "../../lib/portFile"
@@ -36,9 +36,24 @@ describe("Codex session configuration", () => {
 
   beforeEach(() => { client.call.mockReset().mockResolvedValue({ config: {} }) })
 
-  it("only adds the media guidance when no Cogpit tools are installed", async () => {
-    expect(await codexSessionConfig(client, root)).toEqual({ developer_instructions: MEDIA_CONTEXT_APPEND })
+  it("supports inline views and media even when no Cogpit tools are installed", async () => {
+    expect(await codexSessionConfig(client, root)).toEqual({ developer_instructions: REPLY_CONTEXT_APPEND })
+    expect(REPLY_CONTEXT_APPEND).toContain("self-contained HTML")
+    expect(REPLY_CONTEXT_APPEND).toContain("Markdown images")
     expect(client.call).toHaveBeenCalledWith("config/read", { cwd: root })
+  })
+
+  it("prompts new and resumed threads to show explorable breakdowns on the first answer", async () => {
+    for (const id of [undefined, "resumed-session"]) {
+      const { developer_instructions: instructions } = await codexSessionConfig(client, root, id)
+      expect(instructions).toContain("without waiting for them to ask")
+      expect(instructions).toContain("distributions")
+      expect(instructions).toContain("lines of code")
+      expect(instructions).toContain("simple counts")
+      expect(instructions).toContain("references/views.md")
+      expect(instructions).toContain("cogpit-session view build")
+      expect(instructions).toContain("cogpit-view")
+    }
   })
 
   it("reapplies the managed PATH after shell snapshots and supplies guidance without a skill", async () => {
@@ -46,7 +61,7 @@ describe("Codex session configuration", () => {
     expect(await codexSessionConfig(client, root)).toEqual({
       "shell_environment_policy.set.PATH": `${binDir()}${delimiter}/ordinary/bin`,
       "shell_environment_policy.set.COGPIT_SESSION_ID": "",
-      developer_instructions: `${MEDIA_CONTEXT_APPEND}\n\n${BROWSER_CONTEXT_APPEND}`,
+      developer_instructions: `${REPLY_CONTEXT_APPEND}\n\n${BROWSER_CONTEXT_APPEND}`,
     })
     expect(client.call).toHaveBeenCalledWith("config/read", { cwd: root })
     expect(process.env.PATH).toBe("/ordinary/bin")
@@ -66,7 +81,7 @@ describe("Codex session configuration", () => {
       shell_environment_policy: { set: { PATH: "/custom/tools:/usr/bin", KEEP_ME: "yes" } },
     } })
     const config = await codexSessionConfig(client, root)
-    expect(config.developer_instructions).toBe(`Keep the user's custom instructions.\n\n${MEDIA_CONTEXT_APPEND}\n\n${BROWSER_CONTEXT_APPEND}`)
+    expect(config.developer_instructions).toBe(`Keep the user's custom instructions.\n\n${REPLY_CONTEXT_APPEND}\n\n${BROWSER_CONTEXT_APPEND}`)
     expect(config["shell_environment_policy.set.PATH"]).toBe(`${binDir()}${delimiter}/custom/tools:/usr/bin`)
     expect(config).not.toHaveProperty("shell_environment_policy.set")
   })
@@ -76,7 +91,7 @@ describe("Codex session configuration", () => {
     expect(await codexSessionConfig(client, root, "thread-1")).toEqual({
       "shell_environment_policy.set.PATH": `${binDir()}${delimiter}/ordinary/bin`,
       "shell_environment_policy.set.COGPIT_SESSION_ID": "thread-1",
-      developer_instructions: MEDIA_CONTEXT_APPEND,
+      developer_instructions: REPLY_CONTEXT_APPEND,
     })
   })
 

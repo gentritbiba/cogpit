@@ -30,7 +30,13 @@ describe("useOpenSessionCrew", () => {
   it("knows a crew from the tasks it handed out when no member is listed here", () => {
     state.sessions = [row("lead")]
     state.tasks = { total: 2, running: 1, unread: 2, unreadRunning: 1 }
-    expect(renderHook(() => useOpenSessionCrew("lead")).result.current).toEqual({ rootId: "lead", size: 2, needsYou: 0, working: 1 })
+    expect(renderHook(() => useOpenSessionCrew("lead")).result.current).toEqual({ rootId: "lead", size: 2, needsYou: 0, working: 1, unreadFinished: 1 })
+  })
+
+  it("includes remote activity and unread results when a local member is also listed", () => {
+    state.sessions = [row("lead"), row("lane", { crew: { rootId: "lead", parentId: "lead", startedAt: 1 } })]
+    state.tasks = { total: 3, running: 2, unread: 3, unreadRunning: 2 }
+    expect(renderHook(() => useOpenSessionCrew("lead")).result.current).toMatchObject({ working: 2, unreadFinished: 1 })
   })
 
   it("is null for a session in no crew", () => {

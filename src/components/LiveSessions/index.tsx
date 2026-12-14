@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, memo, type ReactNode } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef, memo } from "react"
 import { Search } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,6 @@ import { usePendingHumanInput } from "@/contexts/PendingHumanInputContext"
 import type { DeleteSession, PendingSessionInfo, StartInStartFolder } from "@/components/session-browser/types"
 import { useSessionNames } from "@/hooks/useSessionNames"
 import { useProjectNames } from "@/hooks/useProjectNames"
-import { useIsMobile } from "@/hooks/useIsMobile"
 import { useLocalStorage } from "@/hooks/useLocalStorage"
 import { checkoutOf } from "@/lib/projectWorktrees"
 import { hapticMedium } from "@/lib/haptics"
@@ -70,8 +69,6 @@ interface LiveSessionsProps {
   refreshRef?: React.MutableRefObject<(() => void) | null>
   /** Warm the session cache for a row on hover-intent so a subsequent click is instant. */
   onPrefetchSession?: (dirName: string, fileName: string) => void
-  /** Closes the header row, after the list's own actions. */
-  headerActions?: ReactNode
 }
 
 const ALL_PROJECTS: OlderSessionsTarget = { key: "all" }
@@ -86,7 +83,7 @@ function projectAtHand(sessions: readonly ActiveSessionInfo[], activeSessionKey:
   return { dirName, cwd, label: projectName(cwd) }
 }
 
-export const LiveSessions = memo(function LiveSessions({ historyProject, externalSearch, activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, onNewInStartFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession, headerActions }: LiveSessionsProps) {
+export const LiveSessions = memo(function LiveSessions({ historyProject, externalSearch, activeSessionKey, onSelectSession, onOpenQuoteSource, onDuplicateSession, onDeleteSession, onNewSession, onNewFolder, onNewInStartFolder, defaultAgentKind, creatingSession, pendingSession, refreshRef, onPrefetchSession }: LiveSessionsProps) {
   const { names: sessionNames, rename: renameSession } = useSessionNames()
   const { names: projectNames, rename: renameProject } = useProjectNames()
   const pty = usePty()
@@ -196,7 +193,6 @@ export const LiveSessions = memo(function LiveSessions({ historyProject, externa
     }
   }, [fetchData, refreshRef])
 
-  const isMobile = useIsMobile()
   const pullRequestResults = usePullRequestSessionSearch<ActiveSessionInfo>(searchQuery, listFilter)
 
   const visibleSessions = useMemo(
@@ -421,7 +417,6 @@ export const LiveSessions = memo(function LiveSessions({ historyProject, externa
   return (
     <div className="flex h-full min-h-0 flex-col" onKeyDown={searching ? handleSearchKeyDown : undefined}>
       {externalSearch === undefined && <ProjectScopePicker
-        className={cn(!isMobile && "electron-drag window-inset-start")}
         options={scopeOptions}
         value={projectScope}
         focused={focusedProject}
@@ -456,11 +451,7 @@ export const LiveSessions = memo(function LiveSessions({ historyProject, externa
           onToggleShowArchived={() => setShowArchived(!showArchived)}
           onRefresh={() => { hapticMedium(); fetchData() }}
         />
-        {headerActions}
-      </ProjectScopePicker>}
-
-      {externalSearch === undefined && sessionStarts && (
-        <div className="px-2.5 pb-2">
+        {sessionStarts && (
           <NewSessionButton
             {...sessionStarts}
             project={focusedProject
@@ -471,8 +462,8 @@ export const LiveSessions = memo(function LiveSessions({ historyProject, externa
             pickerOpen={newSessionPickerOpen}
             onPickerOpenChange={setNewSessionPickerOpen}
           />
-        </div>
-      )}
+        )}
+      </ProjectScopePicker>}
 
       {externalSearch === undefined && searchShown && (
         <SessionSearchField
@@ -487,7 +478,7 @@ export const LiveSessions = memo(function LiveSessions({ historyProject, externa
       {FilterControl && <FilterControl />}
 
       <ScrollArea className="flex-1">
-        <div className="flex flex-col gap-4 p-2">
+        <div className="flex min-w-0 flex-col gap-2 px-1.5 py-1">
           <LiveSessionsFeedback
             fetchError={pullRequestResults.error ?? fetchError}
             showEmpty={!conversationSearch.response?.results.length && filteredSessions.length === 0 && !(pendingSession && showPendingSession)
