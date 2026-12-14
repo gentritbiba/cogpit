@@ -30,7 +30,7 @@ import { logAgentFailure } from "./agents/failureLog"
 import { describeStartupFailure } from "./agents/startupFailures"
 import type { UserQuestionAnswers } from "./agents/runtimeTypes"
 import { BROWSER_CONTEXT_APPEND, BROWSER_HOOK_TOOL, browserPreToolUseHook } from "./browser/agentContext"
-import { MEDIA_CONTEXT_APPEND } from "./agents/replyContext"
+import { REPLY_CONTEXT_APPEND } from "./agents/replyContext"
 import { cogpitAgentEnv, browserShimInstalled } from "./browser/agentEnv"
 import { connectionEnv, connectionsOf, hostLimits, withConnections } from "./agents/launchConnections"
 import { codeModeSettings } from "./agents/codeModeSettings"
@@ -501,7 +501,7 @@ function buildQueryOptions(state: SDKSessionState, opts: {
 
   queryOpts.env = { ...cogpitAgentEnv({ ...process.env }, state.sessionId), ...connectionEnv(state.connections, onCommandLine) }
   delete queryOpts.env.CLAUDECODE
-  queryOpts.systemPrompt = appendToSystemPrompt(queryOpts.systemPrompt, MEDIA_CONTEXT_APPEND)
+  queryOpts.systemPrompt = appendToSystemPrompt(queryOpts.systemPrompt, REPLY_CONTEXT_APPEND)
 
   // A skill is only read if the agent decides to read it, so the panel and the
   // subagent throwaway rule also arrive as context it cannot skip and a hook it

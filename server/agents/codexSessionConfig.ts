@@ -4,7 +4,7 @@ import { NO_COGPIT_SESSION } from "../browser/paths"
 import type { AgentConnections } from "../connections/launches"
 import type { JsonObject } from "./codexAppServerProtocol"
 import { threadConnections } from "./codexConnections"
-import { MEDIA_CONTEXT_APPEND } from "./replyContext"
+import { REPLY_CONTEXT_APPEND } from "./replyContext"
 
 interface SessionConfigClient {
   call<T>(method: string, params?: unknown): Promise<T>
@@ -34,7 +34,7 @@ export async function codexSessionConfig(
   // Setting developer_instructions replaces the user's own, so they lead.
   const developerInstructions = [
     config.developer_instructions,
-    MEDIA_CONTEXT_APPEND,
+    REPLY_CONTEXT_APPEND,
     browserShimInstalled() ? BROWSER_CONTEXT_APPEND : null,
   ].filter(Boolean).join("\n\n")
   if (!agentBinInstalled()) return { ...connected, developer_instructions: developerInstructions }

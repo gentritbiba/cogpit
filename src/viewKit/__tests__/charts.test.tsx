@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { AreaChart, BarChart, LineChart, ScatterChart } from "../charts/cartesian"
 import { PieChart } from "../charts/pie"
+import { layoutSankey, NODE_WIDTH, SankeyChart } from "../charts/sankey"
 import { dateOf, resolveSeries, xKindOf } from "../charts/data"
 import { Tex } from "../math"
 
@@ -98,6 +99,79 @@ describe("pie chart", () => {
     expect(container.querySelector(".ck-pie-total")).toHaveTextContent("35,200")
     fireEvent.pointerEnter(container.querySelectorAll("path")[1]!)
     expect(container.querySelector(".ck-pie-total")).toHaveTextContent("14,200")
+  })
+})
+
+const pay = [
+  { from: "Gross", to: "Tax", value: 40 },
+  { from: "Gross", to: "Net", value: 60 },
+  { from: "Tax", to: "PAYE", value: 30 },
+  { from: "Tax", to: "USC", value: 10 },
+]
+
+describe("sankey chart", () => {
+  const keys = { from: "from", to: "to", value: "value" }
+  const layout = (rows: typeof pay) => layoutSankey(rows, keys, { width: 600, height: 320, format: String })
+
+  it("puts each node in the column of its longest path, sized by its larger side", () => {
+    const { nodes, links } = layout([...pay, { from: "Gross", to: "USC", value: 5 }])
+    const byName = Object.fromEntries(nodes.map((node) => [node.name, node]))
+    expect(nodes.map((node) => [node.name, node.depth, node.value])).toEqual([
+      ["Gross", 0, 105], ["Tax", 1, 40], ["Net", 1, 60], ["PAYE", 2, 30], ["USC", 2, 15],
+    ])
+    expect(byName.Tax!.x).toBe(byName.Net!.x)
+    expect(byName.Gross!.x).toBeLessThan(byName.Tax!.x)
+    expect(byName.Tax!.x).toBeLessThan(byName.USC!.x)
+    expect(byName.Gross!.labelLeft).toBe(true)
+    expect(links).toHaveLength(5)
+    const fromGross = links.filter((link) => link.source.name === "Gross").sort((a, b) => a.target.y + a.target.height / 2 - (b.target.y + b.target.height / 2))
+    const slots = fromGross.map((link) => link.sourceY)
+    expect(slots).toEqual([...slots].sort((a, b) => a - b))
+  })
+
+  it("keeps nodes apart and inside the chart", () => {
+    const { nodes } = layout(pay)
+    for (const column of [0, 1, 2]) {
+      const placed = nodes.filter((node) => node.depth === column).sort((a, b) => a.y - b.y)
+      placed.slice(1).forEach((node, n) => expect(node.y).toBeGreaterThanOrEqual(placed[n]!.y + placed[n]!.height))
+      for (const node of placed) {
+        expect(node.y).toBeGreaterThanOrEqual(0)
+        expect(node.y + node.height).toBeLessThanOrEqual(320)
+        expect(node.x + NODE_WIDTH).toBeLessThanOrEqual(600)
+      }
+    }
+  })
+
+  it("merges repeated flows and drops loops, self flows and empty values", () => {
+    const { nodes, links } = layout([
+      { from: "A", to: "B", value: 3 },
+      { from: "A", to: "B", value: 2 },
+      { from: "B", to: "A", value: 1 },
+      { from: "B", to: "B", value: 1 },
+      { from: "B", to: "C", value: 0 },
+      { from: "B", to: "D", value: Number.NaN },
+    ])
+    expect(nodes.map((node) => node.name)).toEqual(["A", "B"])
+    expect(links.map((link) => [link.source.name, link.target.name, link.value])).toEqual([["A", "B", 5]])
+  })
+
+  it("labels nodes with their totals and explains a hovered flow", () => {
+    const { container } = render(<SankeyChart data={pay} title="Pay" colors={{ Net: "green" }} format={(v) => `€${v}`} />)
+    expect(screen.getByRole("img", { name: "Pay" })).toBeInTheDocument()
+    expect(container.querySelector("svg")).toHaveTextContent(/Gross€100.*Tax€40.*Net€60.*PAYE€30.*USC€10/)
+    const bands = [...container.querySelectorAll<SVGPathElement>(".ck-sankey-link")]
+    expect(bands).toHaveLength(4)
+    expect(bands[1]!.style.fill).toBe("green")
+    fireEvent.pointerMove(bands[0]!, { clientX: 10, clientY: 10 })
+    expect(container.querySelector(".ck-tooltip")).toHaveTextContent("Gross → TaxFlow€40Share of Gross40.0%")
+    expect(Number(bands[0]!.style.fillOpacity)).toBeGreaterThan(Number(bands[1]!.style.fillOpacity))
+    fireEvent.pointerLeave(bands[0]!)
+    expect(container.querySelector(".ck-tooltip")).toBeNull()
+  })
+
+  it("draws nothing without flows", () => {
+    const { container } = render(<SankeyChart data={[{ from: "A", to: "B", value: 0 }]} />)
+    expect(container.querySelector("path")).toBeNull()
   })
 })
 

@@ -1,6 +1,6 @@
 ---
 name: cogpit
-description: How Cogpit works and how to use it from inside a session. Your replies can carry live interactive views (sliders, charts, simulations, 3D) that the user plays with right in the chat. Also covers delegating to sessions on this or another computer (cogpit-session), reading earlier sessions (cogpit-memory), the shared Browser panel (agent-browser), a computer's screen (cogpit-session screen), and showing media, progress or choices in replies.
+description: Use Cogpit to show interactive views in chat for distributions, breakdowns, trends, comparisons and simulations, even when the user never asks for a chart. Also covers delegating to sessions on this or another computer (cogpit-session), reading earlier sessions (cogpit-memory), the shared Browser panel (agent-browser), a computer's screen (cogpit-session screen), and showing media, progress or choices in replies.
 ---
 
 # Cogpit
@@ -10,15 +10,14 @@ local server runs the agents and serves the desktop, browser and phone apps
 where the user reads your replies, answers your questions and watches your
 browser. You may be one of many sessions it is running.
 
-## Your replies can be interactive
+## When to include an interactive view
 
-When seeing or touching an idea would explain it better than prose, such as a
-slider that reshapes a curve, an algorithm to step through, a simulation, a
-dashboard of numbers you computed or a 3D shape to turn, build a view: a small
-React app Cogpit keeps on this machine and shows as a live card in the chat, in
-the user's theme. You can update it after the user sees it. Read
-[Interactive views](references/views.md), which starts with a working example,
-before making one.
+If the next natural question is “which group?”, “what's inside?” or “what if?”,
+include a live card in the first answer. For a code distribution, let the user
+open folders and filter by language. For an algorithm, let them step through it.
+If you're about to write several tables or a separate HTML report, read
+[Interactive views](references/views.md) first. Keep simple answers in text
+and respect any format the user requests.
 
 ## Guides
 

@@ -15,7 +15,7 @@ app.onRequest("session/load", async ({ params, client }) => { await client.notif
 app.onRequest("session/set_config_option", ({ params }) => ({ configOptions: configOptions.map((option) => ({ ...option, currentValue: params.value })) }))
 app.onNotification("session/cancel", ({ params }) => { cancellations.get(params.sessionId)?.({ stopReason: "cancelled" }); cancellations.delete(params.sessionId) })
 app.onRequest("session/prompt", async ({ params, client }) => {
-  const text = params.prompt.filter((value) => value.type === "text").map((value) => value.text).join("")
+  const text = params.prompt.filter((value) => value.type === "text").at(-1).text
   if (text === "wait") return new Promise((resolve) => cancellations.set(params.sessionId, resolve))
   if (text === "crash") process.exit(12)
   if (text === "tool") await client.notify("session/update", { sessionId: params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "native-tool-7", title: "Fixture tool", status: "pending" } })
