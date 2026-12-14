@@ -400,7 +400,8 @@ describe("TurnSection prompts", () => {
     const prompted = { ...turn, userMessage: "Do the thing" }
     const actionRow = () => screen.getByRole("button", { name: "Restore" }).parentElement!.parentElement!
     const { rerender } = render(<TurnSection turn={prompted} index={0} turnKey="turn" isLast={true} />, { wrapper })
-    expect(actionRow()).toHaveClass("h-2")
+    expect(actionRow()).toHaveClass("h-3.5")
+    expect(screen.getByRole("button", { name: "Restore" })).toHaveClass("h-5")
     expect(actionRow()).not.toHaveClass("min-h-6")
 
     rerender(<TurnSection turn={prompted} index={0} turnKey="turn" isLast={true} branchCount={2} />)

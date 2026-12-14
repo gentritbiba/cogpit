@@ -28,7 +28,7 @@ import { SessionPreview } from "./SessionPreview"
 import type { SessionRowProps } from "./SessionRow"
 import { STATUS_DOT } from "./statusDot"
 import { useHoverPrefetch } from "./useHoverPrefetch"
-import { CrewFold } from "./CrewFold"
+import { CrewFold, CrewToggle } from "./CrewFold"
 import type { CrewCounts, MemberStatus } from "./crew"
 import type { ActiveSessionInfo } from "./types"
 import { getSessionRecencyMs } from "../../../shared/session-ordering"
@@ -46,7 +46,7 @@ type SessionCardProps = SessionRowProps & {
    * the preview still names it.
    */
   showProject?: boolean
-  /** The crew riding with this session: the card closes with its line, and its dot and time are the crew's. */
+  /** The dot and timestamp reflect the whole crew, even while collapsed. */
   crew?: CardCrew
   /** For a crew member listed on its own: who started it, in place of the project. */
   lineage?: CardLineage
@@ -71,12 +71,7 @@ export interface CardLineage {
   onOpenParent: () => void
 }
 
-/**
- * A session in the sidebar's list: its title, then one quiet line saying
- * where it lives and what it is doing. The prompts, branch and vitals wait in
- * the hover preview; pull requests and a crew add a line only when there are
- * any.
- */
+/** The title and age share a line. Only sessions with extra context need a second one. */
 export const SessionCard = memo(function SessionCard({
   session: s,
   projectLabel,
@@ -130,11 +125,15 @@ export const SessionCard = memo(function SessionCard({
   const canResume = isDeferred && Boolean(onResumeSession) && !isReadOnly
   const hasTeamToggle = Boolean(teammateCount) && Boolean(onToggleTeammates)
   const hasPullRequests = Boolean(s.matchedPullRequestNumber) || Boolean(s.pullRequests?.length)
-  const hasFooter = canResume || hasTeamToggle || hasPullRequests
+  const hasFooter = canResume || hasTeamToggle || hasPullRequests || crew
 
   const statusBoard = useStatusLinkBoard(s.sessionId)
-  // The hover actions take the bottom corner unless a crew or a status line ends the card there.
-  const corner = crew || (statusBoard && !hasFooter) ? "top-1.5" : "bottom-1.5"
+  const hasQuickAction = archiveAction || (proc && onKill && isRunning && !isArchived && !isReadOnly)
+  const quickActionClass = cn(
+    "pointer-events-none absolute right-1 size-7 bg-transparent opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:opacity-100",
+    lineage ? "top-5" : "top-0.5 pointer-coarse:top-2",
+  )
+  const activityAt = crewIsAhead ? crew.activityAt : s.lastActivityAt || s.lastModified
 
   const { onHoverStart, onHoverEnd } = useHoverPrefetch(
     onPrefetchSession && !isActiveSession
@@ -154,8 +153,8 @@ export const SessionCard = memo(function SessionCard({
       data-session-card
       data-archived={isArchived || undefined}
       className={cn(
-        "motion-list-item list-row-lazy group relative flex flex-col rounded-lg transition-colors",
-        isActiveSession ? "bg-accent" : "hover:bg-accent/60",
+        "motion-list-item list-row-lazy group relative flex min-w-0 flex-col rounded-md transition-colors [--list-row-size:42px]",
+        isActiveSession ? "bg-foreground/[0.09]" : "hover:bg-foreground/[0.045]",
         isArchived && "opacity-60 hover:opacity-100 focus-within:opacity-100",
       )}
     >
@@ -165,7 +164,7 @@ export const SessionCard = memo(function SessionCard({
           data-crew-lineage
           onClick={lineage.onOpenParent}
           aria-label={`Open ${lineage.parentTitle}, which started this session`}
-          className="flex min-w-0 items-center gap-1.5 rounded-t-lg px-2.5 pl-6 pt-2 text-left text-[11px] leading-tight outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 items-center gap-1.5 rounded-t-lg px-2 pl-4 pt-1.5 text-left text-[11px] leading-tight outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ArrowUp className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate text-foreground/90">{lineage.parentTitle}</span>
@@ -174,168 +173,159 @@ export const SessionCard = memo(function SessionCard({
           )}
         </button>
       )}
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              data-live-session
-              data-session-search-item
-              onClick={() => onSelectSession(s.dirName, s.fileName)}
-              onMouseEnter={onHoverStart}
-              onMouseLeave={onHoverEnd}
-              onFocus={onHoverStart}
-              onBlur={onHoverEnd}
-              aria-current={isActiveSession ? "true" : undefined}
-              className={cn(
-                "flex w-full flex-col gap-1 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                lineage ? "pt-1" : "pt-2",
-                hasFooter || crew ? "pb-1.5" : "pb-2",
-              )}
-            />
-          }
-        >
-        <span className="flex items-start gap-2">
-          <span className="mt-[7px] flex w-1.5 shrink-0 justify-center" aria-hidden="true">
-            {shownDot && (
-              <span
-                data-status-dot={shownDot}
-                className={cn("size-1.5 rounded-full", STATUS_DOT[shownDot])}
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md has-[[data-session-meta]:empty]:grid-cols-[1rem_1fr]">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                data-live-session
+                data-session-search-item
+                onClick={() => onSelectSession(s.dirName, s.fileName)}
+                onMouseEnter={onHoverStart}
+                onMouseLeave={onHoverEnd}
+                onFocus={onHoverStart}
+                onBlur={onHoverEnd}
+                aria-current={isActiveSession ? "true" : undefined}
+                className={cn(
+                  "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid items-center rounded-md py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  lineage ? "pt-0.5" : "pointer-coarse:py-3",
+                )}
               />
-            )}
-          </span>
-          <span
-            className={cn(
-              "line-clamp-1 flex-1 text-sm leading-snug",
-              untitled ? "text-muted-foreground" : "font-medium text-foreground",
-            )}
+            }
           >
-            {headline}
-          </span>
-        </span>
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-[11px] text-muted-foreground">
-          {projectEyebrow && (
-            <span data-session-project className="flex min-w-0 items-center gap-1">
-              <ProjectFavicon
-                projectPath={projectPath}
-                fallback={<Folder className="size-3 shrink-0" aria-hidden="true" />}
-                className="size-3"
-              />
-              <span className="truncate">{projectEyebrow}</span>
+            <span data-session-headline className="relative col-span-full flex min-w-0 items-center gap-2 pr-2 pl-4 text-[13px] leading-5">
+              {shownDot && (
+                <span
+                  aria-hidden="true"
+                  data-status-dot={shownDot}
+                  className={cn("absolute left-1 size-1.5 rounded-full", STATUS_DOT[shownDot])}
+                />
+              )}
+              <span className={cn("min-w-0 flex-1 truncate", untitled ? "text-muted-foreground" : isActiveSession ? "font-medium text-foreground" : "text-foreground/90")}>
+                {headline}
+              </span>
+              <time
+                dateTime={activityAt}
+                data-crew-activity={crewIsAhead || undefined}
+                className={cn(
+                  "shrink-0 text-[11px] tabular-nums text-muted-foreground",
+                  crewIsAhead && isRecentlyActive({ ...s, lastActivityAt: activityAt }) && "text-success",
+                  hasQuickAction && "min-w-6 text-right group-hover:opacity-0 group-has-[:focus-visible]:opacity-0",
+                )}
+              >
+                {crewIsAhead && <span className="sr-only">crew active </span>}
+                {formatRelativeTime(activityAt)}
+              </time>
             </span>
-          )}
-          {isLive && !isDeferred && statusLabel && (
-            <span
-              data-session-live-state
-              className={cn("truncate", isNativeIdle ? "text-success" : getStatusColor(s.agentStatus, s.agentTerminalReason))}
-            >
-              {statusLabel}
+            <span data-session-meta className="flex min-w-0 items-center gap-1.5 overflow-hidden pr-1 pl-4 text-[11px] leading-[18px] text-muted-foreground empty:hidden">
+              {projectEyebrow && (
+                <span data-session-project className="flex min-w-0 shrink-[2] items-center gap-1">
+                  <ProjectFavicon
+                    projectPath={projectPath}
+                    fallback={<Folder className="size-3 shrink-0" aria-hidden="true" />}
+                    className="size-3"
+                  />
+                  <span className="truncate">{projectEyebrow}</span>
+                </span>
+              )}
+              {isLive && !isDeferred && statusLabel && (
+                <span
+                  data-session-live-state
+                  className={cn("truncate", isNativeIdle ? "text-success" : getStatusColor(s.agentStatus, s.agentTerminalReason))}
+                >
+                  {statusLabel}
+                </span>
+              )}
+              {isDeferred && (
+                <Badge variant="outline" className="border-warning/30 bg-warning/10 text-warning">
+                  deferred
+                </Badge>
+              )}
+              {isTeammate && (
+                <Badge variant="outline">
+                  <Bot data-icon="inline-start" />
+                  {headline !== s.agentName ? s.agentName : "Agent"}
+                </Badge>
+              )}
+              <SessionBadges access={s.access} />
+              {worktreeName && (
+                <Badge variant="outline">
+                  <GitBranch data-icon="inline-start" />
+                  {worktreeName}
+                </Badge>
+              )}
+              {isArchived && (
+                <span className="flex items-center gap-1">
+                  <Archive className="size-3 shrink-0" aria-label={archivedLabel} role="img" />
+                  Archived
+                </span>
+              )}
             </span>
-          )}
-          {isDeferred && (
-            <Badge variant="outline" className="border-warning/30 bg-warning/10 text-warning">
-              deferred
-            </Badge>
-          )}
-          {isTeammate && (
-            <Badge variant="outline">
-              <Bot data-icon="inline-start" />
-              {headline !== s.agentName ? s.agentName : "Agent"}
-            </Badge>
-          )}
-          <SessionBadges access={s.access} />
-          {worktreeName && (
-            <Badge variant="outline">
-              <GitBranch data-icon="inline-start" />
-              {worktreeName}
-            </Badge>
-          )}
-          {isArchived && (
-            <span className="flex items-center gap-1">
-              <Archive className="size-3 shrink-0" aria-label={archivedLabel} role="img" />
-              Archived
-            </span>
-          )}
-          {crewIsAhead ? (
-            <span
-              data-crew-activity
-              className={cn("ml-auto tabular-nums", isRecentlyActive({ ...s, lastActivityAt: crew.activityAt }) && "text-success")}
-            >
-              crew active {formatRelativeTime(crew.activityAt)}
-            </span>
-          ) : (
-            <span className="ml-auto tabular-nums">
-              {formatRelativeTime(s.lastActivityAt || s.lastModified)}
-            </span>
-          )}
-        </span>
-        </TooltipTrigger>
-        <TooltipContent side="right" className="max-w-[320px]">
-          <SessionPreview
-            session={s}
-            proc={proc}
-            statusLabel={statusLabel}
-            customName={customName}
-            worktreeName={worktreeName}
-            projectLabel={projectEyebrow ? undefined : projectLabel}
-          />
-        </TooltipContent>
-      </Tooltip>
+          </TooltipTrigger>
+          <TooltipContent side="right" className="max-w-[320px]">
+            <SessionPreview
+              session={s}
+              proc={proc}
+              statusLabel={statusLabel}
+              customName={customName}
+              worktreeName={worktreeName}
+              projectLabel={projectEyebrow ? undefined : projectLabel}
+            />
+          </TooltipContent>
+        </Tooltip>
 
+        {hasFooter && (
+          <div className="relative col-start-2 row-start-2 mr-2 flex max-w-60 flex-wrap items-center justify-self-start gap-x-2">
+            {s.matchedPullRequestNumber ? (
+              <Badge variant="outline" className="px-1">
+                Matched #{s.matchedPullRequestNumber}
+              </Badge>
+            ) : (
+              <PullRequestChips pullRequests={s.pullRequests} max={crew || projectEyebrow ? 1 : 2} layout="inline" />
+            )}
+            {crew && <CrewToggle counts={crew.counts} open={crew.open} onToggle={crew.onToggle} />}
+            {hasTeamToggle && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => onToggleTeammates?.(s.sessionId)}
+                aria-expanded={!teammatesCollapsed}
+                aria-label={teammatesCollapsed ? `Show ${teammateCount} team agents` : `Hide ${teammateCount} team agents`}
+              >
+                <Users data-icon="inline-start" />
+                {teammateCount}
+                <ChevronRight
+                  data-icon="inline-end"
+                  className={cn("transition-transform duration-150", !teammatesCollapsed && "rotate-90")}
+                />
+              </Button>
+            )}
+            {canResume && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={handleResume}
+                disabled={resuming}
+                className="text-warning"
+                title="Resume to evaluate deferred permission"
+                aria-label="Resume to evaluate"
+              >
+                <Play data-icon="inline-start" />
+                Resume
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
       {statusBoard && <SessionStatusLine board={statusBoard} />}
-
-      {hasFooter && (
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2 pl-6">
-          {s.matchedPullRequestNumber ? (
-            <Badge variant="outline" className="px-1">
-              Matched #{s.matchedPullRequestNumber}
-            </Badge>
-          ) : (
-            <PullRequestChips pullRequests={s.pullRequests} max={2} compact />
-          )}
-          {hasTeamToggle && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => onToggleTeammates?.(s.sessionId)}
-              aria-expanded={!teammatesCollapsed}
-              aria-label={teammatesCollapsed ? `Show ${teammateCount} team agents` : `Hide ${teammateCount} team agents`}
-            >
-              <Users data-icon="inline-start" />
-              {teammateCount}
-              <ChevronRight
-                data-icon="inline-end"
-                className={cn("transition-transform duration-150", !teammatesCollapsed && "rotate-90")}
-              />
-            </Button>
-          )}
-          {canResume && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={handleResume}
-              disabled={resuming}
-              className="text-warning"
-              title="Resume to evaluate deferred permission"
-              aria-label="Resume to evaluate"
-            >
-              <Play data-icon="inline-start" />
-              Resume
-            </Button>
-          )}
-        </div>
-      )}
-
-      {crew && (
+      {crew?.open && (
         <CrewFold
           host={s}
           members={crew.members}
-          counts={crew.counts}
           statusOf={crew.statusOf}
-          open={crew.open}
-          onToggle={crew.onToggle}
           sessionNames={sessionNames}
           activeSessionKey={activeSessionKey}
           onSelectSession={onSelectSession}
@@ -348,10 +338,7 @@ export const SessionCard = memo(function SessionCard({
           variant="ghost"
           size="icon-xs"
           onClick={archiveAction.run}
-          className={cn(
-            "absolute right-1.5 bg-popover text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-foreground",
-            corner,
-          )}
+          className={cn(quickActionClass, "text-muted-foreground hover:text-foreground")}
           title={archiveAction.label}
           aria-label={archiveAction.label}
         >
@@ -366,10 +353,7 @@ export const SessionCard = memo(function SessionCard({
           size="icon-xs"
           onClick={(event) => onKill(proc.pid, event)}
           disabled={killingPids.has(proc.pid)}
-          className={cn(
-            "absolute right-1.5 bg-popover text-destructive opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
-            corner,
-          )}
+          className={cn(quickActionClass, "text-destructive")}
           title={`Kill PID ${proc.pid}`}
           aria-label={`Kill process ${proc.pid}`}
         >

@@ -210,6 +210,89 @@ describe("ProjectFilesPanel", () => {
     expect(mocks.authFetch.mock.calls.some((call) => String(call[0]).startsWith("/api/git-diff"))).toBe(false)
   })
 
+  describe("HTML files", () => {
+    const markup = '<!doctype html><link rel="stylesheet" href="./report.css"><h1>Report</h1><img src="../mark.svg"><script>bad()</script>'
+    beforeEach(() => {
+      mocks.authFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url.startsWith("/api/git-status")) return jsonResponse({ isRepository: true, files: [{ path: "docs/report.html", indexStatus: " ", workTreeStatus: "M" }] })
+        if (url.startsWith("/api/project-files/tree")) return treeResponse(["docs/report.html"], url)
+        if (url.startsWith("/api/git-diff")) return jsonResponse({ path: "docs/report.html", original: "old", current: markup })
+        if (url.startsWith("/api/project-file?")) {
+          const content = url.includes("report.css") ? "h1 { color: blue }" : markup
+          return jsonResponse({ content, mtimeMs: 10, size: content.length })
+        }
+        if (url.startsWith("/api/local-file?")) return { ok: true, headers: new Headers({ "content-type": "image/svg+xml" }), blob: async () => new Blob(["<svg/>"], { type: "image/svg+xml" }) }
+        if (init?.method === "PUT") return jsonResponse({ ok: true, mtimeMs: 20, size: 16 })
+        throw new Error(`Unexpected request: ${url}`)
+      })
+    })
+
+    it("previews local assets in an isolated frame and saves only the edited source", async () => {
+      const user = userEvent.setup()
+      render(<ProjectFilesPanel cwd="/repo" onClose={vi.fn()} />)
+      await user.click(await screen.findByRole("button", { name: "docs" }))
+      await user.click(await screen.findByRole("button", { name: /report\.html/ }))
+      const title = "Preview of docs/report.html"
+      const frame = await screen.findByTitle(title)
+      expect(frame).toHaveAttribute("sandbox", "")
+      expect(frame).toHaveAttribute("referrerpolicy", "no-referrer")
+      const html = frame.getAttribute("srcdoc")!
+      expect(html).toContain("<h1>Report</h1>")
+      expect(html).toContain("data:image/svg+xml")
+      expect(html).toContain("h1 { color: blue }")
+      expect(html).toContain("default-src 'none'")
+      expect(html).not.toContain("bad()")
+      expect(mocks.authFetch.mock.calls.map(([url]) => decodeURIComponent(url))).toContain("/api/local-file?path=/repo/mark.svg")
+      await user.click(screen.getByRole("button", { name: "Edit" }))
+      const editor = await screen.findByRole("textbox", { name: "Editing docs/report.html" })
+      expect(editor).toHaveValue(markup)
+      const edited = "<h2>Draft</h2>"
+      fireEvent.change(editor, { target: { value: edited } })
+      await user.click(screen.getByRole("button", { name: "Preview" }))
+      expect((await screen.findByTitle(title)).getAttribute("srcdoc")).toContain(edited)
+      expect(screen.getByText("Unsaved")).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Save" }))
+      await screen.findByText("Saved")
+      expect(JSON.parse(mocks.authFetch.mock.calls.find(([url]) => url === "/api/project-file")![1].body).content).toBe(edited)
+    })
+
+    it("opens line targets in source and ignores external or out-of-project assets", async () => {
+      const user = userEvent.setup()
+      render(<ProjectFilesPanel cwd="/repo" onClose={vi.fn()} openRequest={{ file: "index.HTM", mode: "edit", line: 1, token: 1 }} />)
+      const editor = await screen.findByRole("textbox", { name: "Editing index.HTM" })
+      fireEvent.change(editor, { target: { value: '<meta http-equiv="refresh" content="0; url=https://example.org"><img src="../secret.png"><img src="https://example.org/photo.jpg"><link rel="stylesheet" href="%2e%2e/out.css"><p>OK</p>' } })
+      await user.click(screen.getByRole("button", { name: "Preview" }))
+      const html = (await screen.findByTitle("Preview of index.HTM")).getAttribute("srcdoc")!
+      expect(html).toContain("<p>OK</p>")
+      expect(html).not.toMatch(/refresh|example\.org|secret.png|out.css/)
+      expect(mocks.authFetch.mock.calls.some(([url]) => /secret|example\.org|out.css/.test(url))).toBe(false)
+    })
+
+    it("keeps text readable when a stylesheet is missing and skips oversized images", async () => {
+      const user = userEvent.setup()
+      render(<ProjectFilesPanel cwd="/repo" onClose={vi.fn()} openRequest={{ file: "page.html", mode: "edit", line: 1, token: 1 }} />)
+      const editor = await screen.findByRole("textbox", { name: "Editing page.html" })
+      const blob = vi.fn()
+      mocks.authFetch.mockImplementation(async (url: string) => {
+        if (url.startsWith("/api/local-file?")) {
+          return { ok: true, headers: new Headers({ "content-type": "image/png", "content-length": "48000000" }), blob }
+        }
+        throw new Error("Missing stylesheet")
+      })
+      fireEvent.change(editor, { target: { value: '<link rel="stylesheet" href="missing.css"><img src="large.png"><p>Readable</p>' } })
+      await user.click(screen.getByRole("button", { name: "Preview" }))
+      expect((await screen.findByTitle("Preview of page.html")).getAttribute("srcdoc")).toContain("<p>Readable</p>")
+      expect(blob).not.toHaveBeenCalled()
+    })
+
+    it("loads an HTML preview when switching from a diff", async () => {
+      const user = userEvent.setup()
+      render(<ProjectFilesPanel cwd="/repo" onClose={vi.fn()} openRequest={{ file: "docs/report.html", mode: "diff", token: 1 }} />)
+      await user.click(await screen.findByRole("button", { name: "Preview" }))
+      expect((await screen.findByTitle("Preview of docs/report.html")).getAttribute("srcdoc")).toContain("<h1>Report</h1>")
+    })
+  })
+
   describe("markdown files", () => {
     it("renders markdown by default and switches to the raw source for editing", async () => {
       const user = userEvent.setup()

@@ -63,7 +63,7 @@ describe("NewSessionButton", () => {
   it("starts in the project at hand in one click, saying which and its shortcut", () => {
     const props = renderButton({ project })
 
-    expect(newSession()).toHaveTextContent("New session")
+    expect(newSession()).toHaveTextContent(/^New$/)
     expect(newSession().getAttribute("title")).toMatch(/^New session in App \(.+\)$/)
     fireEvent.click(newSession())
 

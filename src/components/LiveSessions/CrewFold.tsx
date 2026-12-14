@@ -24,87 +24,39 @@ const STATE_ORDER: Record<MemberStatus["state"], number> = { "needs-you": 0, wor
 export interface CrewFoldProps {
   host: ActiveSessionInfo
   members: ActiveSessionInfo[]
-  counts: CrewCounts
   statusOf: (member: ActiveSessionInfo) => MemberStatus
-  open: boolean
-  onToggle: () => void
   sessionNames: Record<string, string>
   activeSessionKey: string | null
   onSelectSession: (dirName: string, fileName: string) => void
 }
 
-/**
- * The line that closes a crew's root card: how many sessions it started and
- * which of them need someone or are working. Open, it lists them by what they
- * are doing, the finished ones folded after the first few.
- */
-export function CrewFold({
-  host,
-  members,
-  counts,
-  statusOf,
-  open,
-  onToggle,
-  sessionNames,
-  activeSessionKey,
-  onSelectSession,
-}: CrewFoldProps) {
-  const [showAllDone, setShowAllDone] = useState(false)
-  const fold = open ? foldOrder(host, members, statusOf) : null
+export function CrewToggle({ counts, open, onToggle }: { counts: CrewCounts; open: boolean; onToggle: () => void }) {
   const summary = `Crew of ${counts.size}${counts.needsYou ? `, ${counts.needsYou} blocked` : ""}${counts.working ? `, ${counts.working} working` : ""}`
-
   return (
-    <div data-crew-fold className="mx-3 mb-2 ml-[26px] border-t border-border/60 pt-1.5">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-label={open ? `Hide crew: ${summary}` : `Show crew: ${summary}`}
-        className="flex w-full items-center gap-1.5 rounded-sm py-0.5 text-left text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <ChevronRight className={cn("size-3 shrink-0 transition-transform duration-150", open && "rotate-90")} aria-hidden="true" />
-        <span className="font-medium text-foreground">Crew</span>
-        <span className="tabular-nums">· {counts.size}</span>
-        {counts.needsYou > 0 && <span className="tabular-nums text-warning">· {counts.needsYou} blocked</span>}
-        {counts.working > 0 && <span className="tabular-nums">· {counts.working} working</span>}
-      </button>
-      {fold && (
-        <FoldList
-          fold={fold}
-          host={host}
-          showAllDone={showAllDone}
-          onShowAllDone={() => setShowAllDone(true)}
-          sessionNames={sessionNames}
-          activeSessionKey={activeSessionKey}
-          onSelectSession={onSelectSession}
-        />
-      )}
-    </div>
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      aria-label={open ? `Hide crew: ${summary}` : `Show crew: ${summary}`}
+      title={summary}
+      className="flex h-5 pointer-coarse:h-7 shrink-0 items-center gap-1 rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <ChevronRight className={cn("size-3 transition-transform duration-150", open && "rotate-90")} aria-hidden="true" />
+      Crew {counts.size}
+      {counts.needsYou > 0 && <span className="text-warning">· {counts.needsYou} blocked</span>}
+      {!counts.needsYou && counts.working > 0 && <span className="text-success">· {counts.working} active</span>}
+    </button>
   )
 }
 
-function FoldList({
-  fold: { byId, statusById, reports, ordered, done },
-  host,
-  showAllDone,
-  onShowAllDone,
-  sessionNames,
-  activeSessionKey,
-  onSelectSession,
-}: {
-  fold: ReturnType<typeof foldOrder>
-  host: ActiveSessionInfo
-  showAllDone: boolean
-  onShowAllDone: () => void
-  sessionNames: Record<string, string>
-  activeSessionKey: string | null
-  onSelectSession: (dirName: string, fileName: string) => void
-}) {
+export function CrewFold({ host, members, statusOf, sessionNames, activeSessionKey, onSelectSession }: CrewFoldProps) {
+  const [showAllDone, setShowAllDone] = useState(false)
+  const { byId, statusById, reports, ordered, done } = foldOrder(host, members, statusOf)
   const isDirect = (value: ActiveSessionInfo) => !value.crew || value.crew.parentId === host.sessionId || !byId.has(value.crew.parentId)
   const shown = showAllDone || done <= DONE_VISIBLE ? ordered : ordered.slice(0, ordered.length - (done - DONE_VISIBLE))
   const hiddenDone = ordered.length - shown.length
   return (
-    <ul className="mt-1 ml-1.5 flex flex-col gap-px border-l border-border/70 pl-1.5">
+    <ul className="mx-2 mb-1 ml-4 flex flex-col gap-px border-l border-border/70 pl-1.5">
       {shown.map((value) => {
         const status = statusById.get(value.sessionId)!
         const reportCount = reports.get(value.sessionId) ?? 0
@@ -146,7 +98,7 @@ function FoldList({
         <li>
           <button
             type="button"
-            onClick={onShowAllDone}
+            onClick={() => setShowAllDone(true)}
             className="rounded-sm px-1.5 py-1 text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             Show {hiddenDone} more done

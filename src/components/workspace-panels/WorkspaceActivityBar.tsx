@@ -16,6 +16,8 @@ interface WorkspaceActivityBarProps {
   activePanelId: string | null
   onTogglePanel: (panelId: string) => void
   actions?: readonly WorkspaceActivityAction[]
+  sidebarControl?: ReactNode
+  sessionHeader?: ReactNode
   /** App-wide controls at the end of the header. */
   footer?: ReactNode
 }
@@ -35,45 +37,55 @@ export function availableWorkspacePanels(
   return panels.filter((panel) => panel.when?.(context) ?? true)
 }
 
-const primary = new Map<string, string>([
-  [ids.fileChanges, "Changes"], [ids.browser, "Browser"], [ids.projectFiles, "Files"],
-])
-
 export function WorkspaceActivityBar({
-  panels, context, activePanelId, onTogglePanel, actions = [], footer,
+  panels, context, activePanelId, onTogglePanel, actions = [], footer, sidebarControl, sessionHeader,
 }: WorkspaceActivityBarProps) {
   const available = availableWorkspacePanels(panels, context)
   const home = actions.find((action) => action.id === "mission-control")
   const destinations = actions.filter((action) => action !== home)
-  const tools = available.filter((panel) => !primary.has(panel.id) && panel.id !== ids.crew)
+  const tools = available.filter((panel) => panel.id !== ids.browser && panel.id !== ids.crew)
+  const browser = available.find((panel) => panel.id === ids.browser)
+  const BrowserIndicator = browser?.indicator
   const crew = available.find((panel) => panel.id === ids.crew)
-  if (!available.length && !actions.length && !footer) return null
+  const CrewIndicator = crew?.indicator
+  if (!available.length && !actions.length && !footer && !sessionHeader && !sidebarControl) return null
   return (
-    <aside aria-label="Workspace panels" className="electron-drag window-inset-start flex h-11 shrink-0 items-center gap-1 border-b bg-canvas px-3">
-      {home && <Button className="electron-no-drag" size="sm" variant="ghost" aria-pressed={home.active} onClick={home.onSelect}>
-        <home.icon data-icon="inline-start" />Home
+    <aside aria-label="Workspace panels" className="electron-drag window-inset-start window-inset-end flex h-10 shrink-0 items-center gap-0.5 border-b bg-canvas px-2">
+      {sidebarControl}
+      {home && <Button aria-label="Home" title="Home" className="electron-no-drag shrink-0 text-muted-foreground hover:text-foreground" size="sm" variant="ghost" aria-pressed={home.active} onClick={home.onSelect}>
+        <home.icon data-icon="inline-start" /><span className="hidden lg:inline">Home</span>
       </Button>}
-      {crew && context.crew && (
-        <Button className="electron-no-drag min-w-0" size="sm" variant="ghost" aria-pressed={activePanelId === crew.id} onClick={() => onTogglePanel(crew.id)}>
-          <crew.icon data-icon="inline-start" />
-          <span className="truncate">Crew · {context.crew.size} <span className="hidden lg:inline"> · {context.crew.working} running</span>
-            {context.crew.needsYou > 0 && <span className="text-warning"> · {context.crew.needsYou} blocked</span>}
-          </span>
-        </Button>
-      )}
-      <div className="flex-1" />
+      {sidebarControl && <span aria-hidden className="mx-1.5 h-4 w-px shrink-0 bg-border" />}
+      {sessionHeader ?? <div className="flex-1" />}
       <div className="electron-no-drag flex items-center gap-0.5">
-        {Array.from(primary, ([id, label]) => {
-          const panel = available.find((entry) => entry.id === id)
-          if (!panel) return null
-          const Indicator = panel.indicator
-          return <Button key={id} size="sm" variant={activePanelId === id ? "secondary" : "ghost"}
-            aria-label={panel.title} title={panel.title} aria-pressed={activePanelId === id}
-            className="relative" onClick={() => onTogglePanel(id)}>
-            <panel.icon data-icon="inline-start" /><span className="hidden lg:inline">{label}</span>
-            {Indicator && <Indicator {...panel.indicatorProps} context={context} active={activePanelId === id} />}
+        {crew && context.crew && (
+          <Button
+            className="relative"
+            size="icon-sm"
+            variant={activePanelId === crew.id ? "secondary" : "ghost"}
+            aria-label={crew.title}
+            title={crew.title}
+            aria-pressed={activePanelId === crew.id}
+            onClick={() => onTogglePanel(crew.id)}
+          >
+            <crew.icon aria-hidden="true" />
+            {CrewIndicator && <CrewIndicator {...crew.indicatorProps} context={context} active={activePanelId === crew.id} />}
           </Button>
-        })}
+        )}
+        {browser && (
+          <Button
+            size="sm"
+            variant={activePanelId === browser.id ? "secondary" : "ghost"}
+            aria-label={browser.title}
+            title={browser.title}
+            aria-pressed={activePanelId === browser.id}
+            className="relative max-xl:size-8 max-xl:px-0"
+            onClick={() => onTogglePanel(browser.id)}
+          >
+            <browser.icon data-icon="inline-start" /><span className="hidden xl:inline">{browser.title}</span>
+            {BrowserIndicator && <BrowserIndicator {...browser.indicatorProps} context={context} active={activePanelId === browser.id} />}
+          </Button>
+        )}
         {(tools.length > 0 || destinations.length > 0) && (
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="Tools" title="Tools" />}>

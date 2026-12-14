@@ -72,6 +72,16 @@ describe("ProjectScopePicker", () => {
     expect(onChange).toHaveBeenCalledWith(null)
   })
 
+  it("shortens unique folders while keeping matching project names distinct", () => {
+    const props = { value: "work/lib", focused: options[1], totalSessions: 15, onChange: vi.fn() }
+    const { rerender } = render(<ProjectScopePicker {...props} options={options} />)
+    const trigger = screen.getByRole("button", { name: "Focused on work/lib. Change project" })
+    expect(trigger).toHaveTextContent("lib")
+    expect(trigger).not.toHaveTextContent("work/")
+    rerender(<ProjectScopePicker {...props} options={[...options, { ...options[1], key: "other/lib" }]} />)
+    expect(trigger).toHaveTextContent("work/lib")
+  })
+
   it("shows how many requests in other projects are waiting while focused", () => {
     render(<ProjectScopePicker options={options} value="work/lib" focused={options[1]} totalSessions={15} onChange={vi.fn()} />)
     expect(screen.getByLabelText("1 request in another project is waiting for you")).toHaveTextContent("1")
@@ -92,15 +102,15 @@ describe("ProjectScopePicker", () => {
     expect(trigger).toHaveAttribute("title", "No sessions listed")
   })
 
-  it("is one row: the trigger, a spacer, then the actions, in the layout it is given", () => {
+  it("keeps the project switcher and actions on one row below the window controls", () => {
     const { container } = render(
-      <ProjectScopePicker options={options} value={null} focused={null} totalSessions={15} onChange={vi.fn()} className="electron-drag">
+      <ProjectScopePicker options={options} value={null} focused={null} totalSessions={15} onChange={vi.fn()}>
         <button type="button">New</button>
       </ProjectScopePicker>,
     )
 
     const row = container.firstElementChild as HTMLElement
-    expect(row).toHaveClass("electron-drag")
+    expect(row).not.toHaveClass("window-inset-start")
     const parts = Array.from(row.children).filter((child) => child.getAttribute("data-testid") !== "popover")
     expect(parts).toHaveLength(3)
     expect(parts[0]).toBe(screen.getByRole("button", { name: "Choose a project to focus on" }))

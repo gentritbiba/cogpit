@@ -8,6 +8,7 @@ import {
   type WorkspacePanelIndicatorProps,
   type WorkspacePanelProps,
 } from "@/plugin-api"
+import { cn } from "@/lib/utils"
 import { BUILT_IN_PLUGIN_ID } from "@/plugins/builtInPanelIds"
 import { useOpenSession } from "@/contexts/SessionContext"
 import { latestBrowserActivity } from "../../../shared/session/browserActivity"
@@ -148,30 +149,22 @@ function CrewWorkspacePanel(props: WorkspacePanelProps) {
   )
 }
 
-/**
- * The crew on the rail: how many members wait on the user, or a dot while
- * any of them works. Nothing when the crew is idle.
- */
-function CrewIndicator({ context }: WorkspacePanelIndicatorProps) {
+function CrewIndicator({ context, active }: WorkspacePanelIndicatorProps) {
   const crew = context.crew
   if (!crew) return null
-  if (crew.needsYou > 0) {
-    return (
-      <span
-        role="status"
-        aria-label={`${crew.needsYou} blocked ${crew.needsYou === 1 ? "member" : "members"}`}
-        className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-warning px-1 text-[9px] font-semibold text-warning-foreground"
-      >
-        {crew.needsYou}
-      </span>
-    )
-  }
-  if (crew.working === 0) return null
+  const { needsYou, working, unreadFinished = 0 } = crew
+  if (!needsYou && !working && (!unreadFinished || active)) return null
+  const label = [needsYou && `${needsYou} blocked`, working && `${working} running`, unreadFinished && `${unreadFinished} finished, unread`]
+    .filter(Boolean).join(" · ")
   return (
     <span
       role="status"
-      aria-label={`${crew.working} ${crew.working === 1 ? "session" : "sessions"} working`}
-      className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-success ring-2 ring-success/30"
+      aria-label={label}
+      title={label}
+      className={cn(
+        "absolute right-0.5 top-0.5 size-1.5 rounded-full ring-2 ring-background",
+        needsYou ? "bg-warning" : working ? "bg-success" : "bg-info",
+      )}
     />
   )
 }

@@ -8,6 +8,8 @@ import {
   WorkspaceActivityBar,
   WorkspacePanelHost,
 } from "../WorkspaceActivityBar"
+import { builtInWorkspacePlugin } from "../builtInWorkspacePlugin"
+import { collectWorkspacePanels } from "@/plugin-api"
 import { DesktopWorkspacePanels } from "../DesktopWorkspacePanels"
 import type {
   RegisteredWorkspacePanel,
@@ -61,6 +63,29 @@ const panels: RegisteredWorkspacePanel[] = [
 ]
 
 describe("WorkspaceActivityBar", () => {
+  it("keeps Crew icon-only alongside Browser even when members need attention", () => {
+    const onTogglePanel = vi.fn()
+    const crew = { rootId: "root", size: 14, working: 3, needsYou: 2 }
+    render(
+      <WorkspaceActivityBar
+        panels={[
+          collectWorkspacePanels([builtInWorkspacePlugin]).find(panel => panel.id === "cogpit.crew")!,
+          { ...panels[1], id: "cogpit.browser", title: "Browser" },
+        ]}
+        context={{ ...context, crew }}
+        activePanelId="cogpit.crew"
+        onTogglePanel={onTogglePanel}
+      />,
+    )
+    const button = screen.getByRole("button", { name: "Crew", pressed: true })
+    expect(button.querySelector("svg")).toBeInTheDocument()
+    expect(button.textContent).toBe("")
+    expect(screen.getByRole("status", { name: "2 blocked · 3 running" })).toHaveClass("bg-warning")
+    fireEvent.click(button)
+    expect(onTogglePanel).toHaveBeenCalledWith("cogpit.crew")
+    expect(screen.getByRole("button", { name: "Browser" })).toBeInTheDocument()
+  })
+
   it("puts plugins behind Tools and excludes unavailable panels", async () => {
     const user = userEvent.setup()
     const onTogglePanel = vi.fn()

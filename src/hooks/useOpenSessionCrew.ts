@@ -31,12 +31,13 @@ export function useOpenSessionCrew(sessionId: string | null): OpenSessionCrew | 
     if (!sessionId || !sessions || !procBySession) return null
     const own = sessions.find((session) => session.sessionId === sessionId)
     const rootId = own?.crew?.rootId ?? sessionId
+    const unreadFinished = delegated.unread - delegated.unreadRunning
     const members = sessions.filter((session) => session.crew?.rootId === rootId)
     if (members.length === 0) {
       if (delegated.total === 0) return null
-      return { rootId, size: delegated.total, needsYou: 0, working: delegated.running }
+      return { rootId, size: delegated.total, needsYou: 0, working: delegated.running, unreadFinished }
     }
     const counts = countCrew(members, (member) => memberStatus(member, procBySession, pendingSets))
-    return { rootId, size: counts.size, needsYou: counts.needsYou, working: counts.working }
+    return { rootId, size: counts.size, needsYou: counts.needsYou, working: Math.max(counts.working, delegated.running), unreadFinished }
   }, [sessionId, sessions, procBySession, pendingSets, delegated])
 }

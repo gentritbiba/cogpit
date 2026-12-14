@@ -59,7 +59,6 @@ interface PrimarySessionBrowserProps {
   mobile?: boolean
   historyProject?: string | null
   externalSearch?: string
-  headerActions?: ReactNode
 }
 
 /** Canonical primary session navigation shared by desktop and mobile shells. */
@@ -68,7 +67,6 @@ export function PrimarySessionBrowser({
   mobile = false,
   historyProject,
   externalSearch,
-  headerActions,
 }: PrimarySessionBrowserProps) {
   const { sessionSource, actions } = useSessionControls()
   const { config } = useAppContext()
@@ -93,7 +91,6 @@ export function PrimarySessionBrowser({
       onPrefetchSession={navigation.onPrefetchSession}
       isMobile={mobile}
       historyProject={historyProject} externalSearch={externalSearch}
-      headerActions={headerActions}
     />
   )
 }
@@ -116,7 +113,7 @@ export function MissionControlView({ navigation, pendingComposer }: { navigation
     <Suspense fallback={<LazyViewFallback label="Loading Home…" />}>
       <div className="motion-session-enter flex min-h-0 flex-1 flex-col">
         {browsing || state.dashboardProject ? (
-          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 pt-10">
+          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 pt-3">
             <div className="mb-2">
               <Button variant="ghost" size="sm" onClick={() => { navigation.onSelectProject(null); setBrowsing(false) }}>
                 <ArrowLeft data-icon="inline-start" /> Back to Home
