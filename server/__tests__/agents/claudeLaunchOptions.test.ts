@@ -14,7 +14,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   }),
 }))
 
-import { claudeLaunchOptions, INITIALIZE_MCP_DELIVERY_VERSION } from "../../agents/claudeExecutable"
+import { claudeLaunchOptions } from "../../agents/claudeExecutable"
 
 function launchWith(path: string, version: string | null) {
   mocks.path = path
@@ -23,13 +23,13 @@ function launchWith(path: string, version: string | null) {
 }
 
 describe("claudeLaunchOptions", () => {
-  it("sends MCP servers in the initialize request to a CLI at least as new as the SDK's own", () => {
+  it("sends MCP servers in the initialize request from CLI 2.1.326 onward", () => {
     expect(launchWith("/opt/current/claude", "2.1.326")).toEqual({ pathToClaudeCodeExecutable: "/opt/current/claude", mcpServersDelivery: "initialize" })
     expect(launchWith("/opt/newer/claude", "2.2.0")).toEqual({ pathToClaudeCodeExecutable: "/opt/newer/claude", mcpServersDelivery: "initialize" })
   })
 
   it("keeps them on the command line for an older CLI, or one that will not say its version", () => {
-    expect(launchWith("/opt/older/claude", "2.1.306").mcpServersDelivery).toBe("argv")
+    expect(launchWith("/opt/older/claude", "2.1.325").mcpServersDelivery).toBe("argv")
     expect(launchWith("/opt/silent/claude", null).mcpServersDelivery).toBe("argv")
   })
 
@@ -41,9 +41,9 @@ describe("claudeLaunchOptions", () => {
     expect(execFileSync).toHaveBeenCalledOnce()
   })
 
-  it("names the release the installed Agent SDK bundles", () => {
+  it("sends MCP servers in the initialize request to the installed SDK's CLI version", () => {
     const sdkEntry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk")
     const { claudeCodeVersion } = JSON.parse(readFileSync(join(dirname(sdkEntry), "package.json"), "utf-8")) as { claudeCodeVersion: string }
-    expect(INITIALIZE_MCP_DELIVERY_VERSION.join(".")).toBe(claudeCodeVersion)
+    expect(launchWith("/opt/bundled-version/claude", claudeCodeVersion).mcpServersDelivery).toBe("initialize")
   })
 })

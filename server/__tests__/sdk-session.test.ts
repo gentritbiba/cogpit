@@ -884,6 +884,27 @@ describe("sdk-session silent turn failures", () => {
     expect(String(message)).toContain("CLI exited with code 1")
   })
 
+  it("reports a failed auto-mode safety check alongside the turn's assistant reply", async () => {
+    const streamBus = await import("../lib/streamBus")
+    const { createSDKSession, describeErrorResult, observeSDKResult } = await loadModule()
+    scriptedMessages = [{
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      result: "I described the changes I would make.",
+      permission_denials: [{ tool_name: "Edit", tool_use_id: "edit-1", tool_input: {}, auto_mode_unchecked: "no_verdict" }],
+    }]
+
+    const state = createSDKSession({ sessionId: "unchecked-action", cwd: "/tmp", message: "hi" })
+    const followed = observeSDKResult(state, 1)
+
+    const result = await followed.completion
+    const message = "Auto mode could not complete a safety check, so it skipped an action."
+    expect(result.result).toBe("I described the changes I would make.")
+    expect(describeErrorResult(result)).toBe(message)
+    expect(streamBus.publishError).toHaveBeenCalledWith("unchecked-action", message)
+  })
+
   it("says nothing in the chat about a turn that was stopped, then or when the CLI exits", async () => {
     const streamBus = await import("../lib/streamBus")
     const { createSDKSession, observeSDKResult, describeErrorResult } = await loadModule()
@@ -2448,6 +2469,21 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
     expect(state.permissionMode).toBe("default")
     expect(result).toMatchObject({ permissionMode: "default", permissionChange: null, appliedLive: ["model"], staged: [] })
     expect(streamBus.publishError).toHaveBeenCalledWith("mode-refused", expect.stringContaining("not launched with --dangerously-skip-permissions"))
+    releaseQueryAfterMessages?.()
+  })
+
+  it("stores the mode in the switch response without approving asks under a different requested mode", async () => {
+    const { sdk, state } = await liveSession("mode-fallback", [{ ...INIT, permissionMode: "plan" }], { permissionMode: "plan" })
+    const resolve = vi.fn()
+    state.pendingPermissions.set("req-bash", { requestId: "req-bash", toolName: "Bash", input: {}, toolUseId: "req-bash", timestamp: 0, resolve })
+    setPermissionModeSpy!.mockResolvedValueOnce({ mode: "default" })
+
+    const result = await sdk.updateSDKSession("mode-fallback", { permissionMode: "bypassPermissions" })
+
+    expect(result).toMatchObject({ permissionMode: "default", permissionChange: { autoApproved: [] } })
+    expect(state.permissionMode).toBe("default")
+    expect(storedConfigs.get("mode-fallback.jsonl")).toEqual({ permissionMode: "default" })
+    expect(resolve).not.toHaveBeenCalled()
     releaseQueryAfterMessages?.()
   })
 

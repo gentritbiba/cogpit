@@ -1,9 +1,9 @@
 {
   "upstream": "https://github.com/openai/codex",
-  "ref": "rust-v0.167.2",
-  "cliVersion": "0.167.2",
+  "ref": "rust-v0.174.0",
+  "cliVersion": "0.174.0",
   "generator": "codex app-server generate-json-schema --experimental",
-  "schemaSha256": "322627cbbe48debac9ef8caca789cf051ed69b1cb3a7de033a7e83cfe13c89fe",
+  "schemaSha256": "7abc5d1eeb44f44ab448e3bad1d06902629a6bd1c5c2810eb30324a91b268c35",
   "license": "Apache-2.0",
   "compatibility": "Outgoing known request fields use generated contracts. Unknown incoming fields are retained by existing decoders; native RPC IDs remain unchanged."
 }
