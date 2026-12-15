@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { render } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import { Alert } from "../alert"
@@ -7,6 +8,21 @@ import { Progress } from "../progress"
 import { Skeleton } from "../skeleton"
 
 describe("shared UI motion", () => {
+  it("keeps timeline spacer height changes synchronous under reduced motion", () => {
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(readFileSync("src/index.css", "utf8"))
+    const reduced = Array.from(sheet.cssRules).find(
+      (rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText === "(prefers-reduced-motion: reduce)",
+    )
+    const spacer = document.createElement("div")
+    spacer.className = "timeline-reserve"
+    const rule = Array.from(reduced?.cssRules ?? []).find(
+      (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && spacer.matches(rule.selectorText),
+    )
+    expect(rule?.style.transitionDuration).toBe("0ms")
+    expect(rule?.style.transitionDelay).toBe("0ms")
+  })
+
   it("uses Base UI's measured height and transition states for collapsibles", () => {
     const { container } = render(
       <Collapsible defaultOpen>
