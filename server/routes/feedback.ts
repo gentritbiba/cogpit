@@ -14,6 +14,10 @@ function systemLabel() {
 }
 
 export function registerFeedbackRoutes(use: UseFn) {
+  const attempts: number[] = []
+  let inFlight = false
+  let cooldownUntil = 0
+
   use("/api/feedback/choice", (req, res, next) => {
     if (req.method !== "POST" || !/^\/?$/.test(req.url ?? "")) return next()
     withJsonBody(req, res, body => {
@@ -39,15 +43,27 @@ export function registerFeedbackRoutes(use: UseFn) {
       if (!message || (message.system && message.system !== systemLabel())) {
         return sendJson(res, 400, { error: "Check the message and email" })
       }
+      const now = Date.now()
+      while (attempts.length && attempts[0] <= now - 60_000) attempts.shift()
+      if (inFlight || now < cooldownUntil || attempts.length >= 3) {
+        return sendJson(res, 429, { error: "Try again later" })
+      }
+      attempts.push(now)
+      inFlight = true
       try {
         const response = await fetch(endpoint, {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify(message), redirect: "error", signal: AbortSignal.timeout(10000),
         })
         if (response.status === 201) return sendJson(res, 201, { sent: true })
-        if (response.status === 429) return sendJson(res, 429, { error: "Try again later" })
+        if (response.status === 429) {
+          cooldownUntil = Date.now() + 60_000
+          return sendJson(res, 429, { error: "Try again later" })
+        }
       } catch {
         // A timeout may follow a successful write. Never retry a private message automatically.
+      } finally {
+        inFlight = false
       }
       sendJson(res, 502, { error: "Delivery unconfirmed" })
     }, { maxBytes: MAX_FEEDBACK_BYTES })

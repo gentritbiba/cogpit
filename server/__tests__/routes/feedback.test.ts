@@ -1,9 +1,10 @@
 // @vitest-environment node
-import { afterEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { collectRoutes, createMockReqRes, getRouteHandler } from "../http-fixtures"
 import { registerFeedbackRoutes } from "../../routes/feedback"
 
-const routes = collectRoutes(registerFeedbackRoutes)
+let routes: ReturnType<typeof collectRoutes>
+beforeEach(() => { routes = collectRoutes(registerFeedbackRoutes) })
 const usage = vi.hoisted(() => ({ usageDataEnabled: vi.fn(() => false), recordTelemetry: vi.fn() }))
 vi.mock("../../telemetry", () => usage)
 
@@ -19,6 +20,7 @@ async function call(body?: unknown, suffix = "") {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
@@ -38,14 +40,41 @@ it("sends only reviewed fields with usage off", async () => {
 })
 
 it("rejects extra data and propagates failures without echoing or retrying", async () => {
-  const send = vi.fn().mockResolvedValueOnce(new Response("private", { status: 429 })).mockRejectedValue(new Error("private"))
+  const send = vi.fn().mockRejectedValueOnce(new Error("private")).mockResolvedValue(new Response("private", { status: 429 }))
   vi.stubGlobal("fetch", send)
   expect((await call({ message: "Hi", session: "private" })).status).toBe(400)
   expect((await call({ message: "Hi", system: "other" })).status).toBe(400)
   expect((await call({ message: "x".repeat(17000) })).status).toBe(413)
-  expect((await call({ message: "Hello" })).status).toBe(429)
   expect(await call({ message: "Hello" })).toEqual({ status: 502, body: { error: "Delivery unconfirmed" } })
+  expect((await call({ message: "Hello" })).status).toBe(429)
+  expect((await call({ message: "Hello" })).status).toBe(429)
   expect(send).toHaveBeenCalledTimes(2)
+})
+
+it("keeps simultaneous messages out of the upstream queue", async () => {
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { release = resolve })
+  const send = vi.fn(() => pending)
+  vi.stubGlobal("fetch", send)
+  const first = call({ message: "first" })
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  const rest = await Promise.all(Array.from({ length: 11 }, () => call({ message: "more" })))
+  expect(rest.every(response => response.status === 429)).toBe(true)
+  expect(send).toHaveBeenCalledOnce()
+  release(new Response(null, { status: 201 }))
+  expect((await first).status).toBe(201)
+})
+
+it("bounds submissions per server over a rolling minute", async () => {
+  const send = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
+  vi.stubGlobal("fetch", send)
+  const now = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  for (let i = 0; i < 3; i++) expect((await call({ message: "ok" })).status).toBe(201)
+  expect((await call({ message: "extra" })).status).toBe(429)
+  expect(send).toHaveBeenCalledTimes(3)
+  clock.mockReturnValue(now + 60_000)
+  expect((await call({ message: "ok" })).status).toBe(201)
 })
 
 it("accepts fixed choices only and honors opt-out", async () => {

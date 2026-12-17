@@ -109,6 +109,10 @@ computer running Cogpit. Leave out secrets. Cogpit attaches no logs, paths,
 conversation content, install ID or account details. This works with usage
 data off.
 
+Each Cogpit server forwards one message at a time and allows three attempts
+per rolling minute. It remembers only timing and whether a send is in progress.
+If the Worker asks it to slow down, it pauses submissions for a minute.
+
 Your Cogpit server forwards it to `https://telemetry.cogpit.dev/v1/feedback`.
 The Worker adds the time and country, stores it in private Cloudflare R2
 under `feedback/` for 90 days, where the developer reads it. An optional
