@@ -41,12 +41,24 @@ export function KeyboardShortcutsDialog({ open, onOpenChange }: KeyboardShortcut
   useReportFeature("keyboard_shortcuts.open", open)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <KeyboardShortcutsDialogContent key={open ? "open" : "closed"} />
+      <DialogContent className="max-w-2xl gap-0 overflow-hidden p-0" showCloseButton={false}>
+        <DialogHeader className="p-4 pb-3">
+          <DialogTitle className="flex items-center gap-2">
+            <Keyboard data-icon="inline-start" aria-hidden="true" className="size-4" />
+            Keyboard shortcuts
+          </DialogTitle>
+          <DialogDescription>
+            Click a shortcut, then press a new key combination. Changes are saved on this device.
+          </DialogDescription>
+        </DialogHeader>
+        <Separator />
+        {open && <ShortcutSettings />}
+      </DialogContent>
     </Dialog>
   )
 }
 
-function KeyboardShortcutsDialogContent() {
+export function ShortcutSettings() {
   const [query, setQuery] = useState("")
   const [recording, setRecording] = useState<KeybindingCommand | null>(null)
   const [conflict, setConflict] = useState<string | null>(null)
@@ -94,19 +106,7 @@ function KeyboardShortcutsDialogContent() {
   const groups = KEYBINDING_GROUPS
 
   return (
-    <DialogContent className="max-w-2xl gap-0 overflow-hidden p-0" showCloseButton={false}>
-      <DialogHeader className="p-4 pb-3">
-        <DialogTitle className="flex items-center gap-2">
-          <Keyboard data-icon="inline-start" aria-hidden="true" className="size-4" />
-          Keyboard shortcuts
-        </DialogTitle>
-        <DialogDescription>
-          Click a shortcut, then press a new key combination. Changes are saved on this device.
-        </DialogDescription>
-      </DialogHeader>
-
-      <Separator />
-
+    <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 p-3">
         <InputGroup className="flex-1">
           <InputGroupAddon>
@@ -141,8 +141,9 @@ function KeyboardShortcutsDialogContent() {
         </Alert>
       )}
 
-      <ScrollArea className="h-[min(28rem,60vh)]">
+      <ScrollArea className="h-[min(28rem,60vh)] min-h-0">
         <div className="flex flex-col gap-4 px-3 pb-4">
+          {!filtered.length && <p className="py-8 text-center text-sm text-muted-foreground">No matching shortcuts</p>}
           {groups.map((group) => {
             const definitions = filtered.filter((definition) => definition.group === group)
             if (definitions.length === 0) return null
@@ -154,11 +155,11 @@ function KeyboardShortcutsDialogContent() {
                   return (
                     <div
                       key={definition.command}
-                      className="flex min-h-12 items-center gap-3 rounded-md px-2 py-1.5 hover:bg-accent"
+                      className="flex min-h-12 flex-wrap items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent"
                     >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm">{definition.label}</p>
-                        <p className="truncate text-xs text-muted-foreground">
+                      <div className="min-w-0 basis-full sm:flex-1">
+                        <p className="text-sm">{definition.label}</p>
+                        <p className="text-xs text-muted-foreground">
                           {definition.description}
                         </p>
                       </div>
@@ -194,6 +195,6 @@ function KeyboardShortcutsDialogContent() {
           })}
         </div>
       </ScrollArea>
-    </DialogContent>
+    </div>
   )
 }

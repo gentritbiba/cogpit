@@ -9,6 +9,11 @@
   that was mid-turn.
 - **Apps.** The desktop app, a browser tab (`npx cogpit`) and a phone all show
   the same server, and the user may be on any of them.
+- **Settings.** Open the gear menu on desktop or tap the gear on mobile.
+  General has editor and terminal preferences. Appearance and Shortcuts save
+  immediately. Agents has setup, accounts and executables. Integrations has
+  plugins, search by meaning and Slack links. Sharing has network access,
+  shared sessions and screen sharing on the local machine.
 - **Agents.** Claude Code, Codex and GitHub Copilot CLI, each with the user's
   own login. Transcripts stay where each CLI writes them (`~/.claude/projects`,
   `~/.codex/sessions`, `~/.copilot/session-state`); Cogpit reads them in place.

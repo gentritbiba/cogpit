@@ -30,7 +30,6 @@ vi.mock("@/components/ChatArea", async (importOriginal) => ({
   ChatArea: () => null,
 }))
 
-vi.mock("@/components/ConfigDialog", () => ({ ConfigDialog: () => null }))
 vi.mock("@/components/ProjectSwitcherModal", () => ({ ProjectSwitcherModal: () => null }))
 vi.mock("@/components/ThemeSelectorModal", () => ({ ThemeSelectorModal: () => null }))
 vi.mock("@/components/KeyboardShortcutsDialog", () => ({

@@ -247,9 +247,9 @@ function explain(error: unknown, where: string): Error {
   const code = error instanceof ScreenRefusal || error instanceof DeviceRequestError ? error.code : undefined
   switch (code) {
     case "SCREEN_DISABLED":
-      return new Error(`Screen sharing is off on ${where}. Only a person at ${where === LOCAL_CALLER ? "this" : "that"} computer can turn it on (Settings → Screen sharing); ask the user.`)
+      return new Error(`Screen sharing is off on ${where}. Only a person at ${where === LOCAL_CALLER ? "this" : "that"} computer can turn it on (Settings → Sharing → Screen sharing); ask the user.`)
     case "SCREEN_VIEW_ONLY":
-      return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Screen sharing.`)
+      return new Error(`${where[0].toUpperCase()}${where.slice(1)} shares its screen view only: screenshots work, input and the clipboard do not. A person there can allow control in Settings → Sharing → Screen sharing.`)
     case "SCREEN_STOPPED":
       return new Error(`The person at ${where} stopped screen sharing from the system, so it is now off. Only they can turn it on again; ask the user.`)
     case "FORBIDDEN":

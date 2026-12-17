@@ -99,7 +99,7 @@ export function ScreenSharingOff({ local, machine, onTurnOn, stopped = false, on
         actions={onCheckAgain && <Button variant="outline" size="sm" onClick={onCheckAgain}><RefreshCw data-icon="inline-start" />Check again</Button>}
       >
         {stopped ? "The person at that computer ended it. " : ""}
-        It can only be turned on there: open Cogpit on that machine, then Settings → Screen sharing.
+        It can only be turned on there: open Cogpit on that machine, then Settings → Sharing → Screen sharing.
       </State>
     )
   }

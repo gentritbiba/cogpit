@@ -103,6 +103,7 @@ import { accessReadOnlyReason, SessionReadOnlyNotice, type ReadOnlyReason } from
 import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
 
 // Lazy-loaded components (only rendered when user opens them)
+const ConfigDialog = lazy(() => import("@/components/ConfigDialog").then((module) => ({ default: module.ConfigDialog })))
 const BranchModal = lazy(() => import("@/components/BranchModal").then(m => ({ default: m.BranchModal })))
 const WorkflowsPanel = lazy(() => import("@/components/WorkflowsPanel").then(m => ({ default: m.WorkflowsPanel })))
 
@@ -1091,7 +1092,8 @@ export default function App() {
     )
   }
 
-  if (!config.claudeDir) {
+  const configPath = config.claudeDir
+  if (!configPath) {
     if (configAdminEnabled) return withOpenSession(<SetupScreen onConfigured={config.retryConfig} />)
     return withOpenSession(
       <div className="dark flex h-dvh items-center justify-center bg-canvas text-sm text-muted-foreground">
@@ -1317,12 +1319,25 @@ export default function App() {
     )
   }
 
+  const settings = config.showConfigDialog && (
+    <Suspense fallback={null}>
+      <ConfigDialog
+        theme={themeCtx}
+        open
+        currentPath={configPath}
+        onClose={config.handleCloseConfigDialog}
+        onSaved={config.handleConfigSaved}
+      />
+    </Suspense>
+  )
+
   // ─── MOBILE LAYOUT ──────────────────────────────────────────────────────────
   if (isMobile) {
     return withOpenSession(
       <AppProvider value={appContextValue}>
       <PtyProvider enabled={terminalEnabled}>
       <StreamingOverlayProvider store={streamingOverlayStore} agentProgress={agentProgress}>
+        {settings}
         <MobileAppShell
           navigation={{
             panels,
@@ -1390,6 +1405,7 @@ export default function App() {
     <AppProvider value={appContextValue}>
     <PtyProvider enabled={terminalEnabled}>
       <StreamingOverlayProvider store={streamingOverlayStore} agentProgress={agentProgress}>
+        {settings}
         {stop.review && <EmergencyStop {...stop} />}
         <DesktopAppShell
           navigation={{

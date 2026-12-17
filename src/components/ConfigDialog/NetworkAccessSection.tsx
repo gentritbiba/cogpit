@@ -126,7 +126,7 @@ export function NetworkAccessSection({
   minPasswordLength,
 }: NetworkAccessSectionProps) {
   return (
-    <div className="flex flex-col gap-4 border-t pt-5">
+    <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           {networkAccess ? (

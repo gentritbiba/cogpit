@@ -60,7 +60,7 @@ function NextStep({ agent, onSignIn }: { agent: AgentCheck; onSignIn?: SignInHan
       <p className="text-xs text-muted-foreground">
         Cogpit can't start the program chosen in Settings
         {path && <> at <code className="break-all font-mono">{path}</code></>}. Pick another under
-        Settings → {agent.displayName} executable.
+        Settings → Agents → {agent.displayName} executable.
       </p>
     )
   }
