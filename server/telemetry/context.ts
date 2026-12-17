@@ -31,7 +31,7 @@ export function telemetryEnabled(env: NodeJS.ProcessEnv, development: boolean): 
   return !development && !env.VITEST && env.NODE_ENV !== "test" && flag(env.CI) !== true
 }
 
-export function osName(): string {
+function osName(): string {
   switch (platform()) {
     case "darwin": return "macos"
     case "win32": return "windows"

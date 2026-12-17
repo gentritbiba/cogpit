@@ -1,17 +1,16 @@
-import { arch, release } from "node:os"
+import { arch, release, type } from "node:os"
 import { MAX_FEEDBACK_BYTES, parseFeedback } from "../../packages/telemetry-ingest/src/feedbackContract"
 import { isFeedbackChoice } from "../../shared/contracts/telemetry"
 import { isRecord } from "../../shared/objects"
 import { sendJson, withJsonBody, type UseFn } from "../http"
 import { recordTelemetry, usageDataEnabled } from "../telemetry"
-import { osName } from "../telemetry/context"
 import { getAppVersion } from "./hello"
 
 const endpoint = "https://telemetry.cogpit.dev/v1/feedback"
 
 function systemLabel() {
   const version = release().match(/^\d+(?:\.\d+)?/)?.[0]
-  return version ? `Cogpit ${getAppVersion()} · ${osName()} ${version} ${arch()}` : undefined
+  return version ? `Cogpit ${getAppVersion()} · ${type().replace("Windows_NT", "Windows")} ${version} ${arch()}` : undefined
 }
 
 export function registerFeedbackRoutes(use: UseFn) {

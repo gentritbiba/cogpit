@@ -31,7 +31,7 @@ The events themselves:
 | `feedback.choice` | Only when you tap an optional answer with usage data on | One `choice` code from the list below |
 | `screen.started` | Someone starts watching or controlling this computer's screen: each Screen panel connection, or the first screenshot, display wake, input, Skydive or clipboard request from an agent or other caller after 30 seconds without one | Whether it was a person or an agent, whether it came through another computer acting as a hub, and which screen backend the computer uses (such as `wlr`, `x11`, `macos` or `windows`) |
 
-Onboarding counts three more `feature.used` names once per visit. `setup.blocked`
+Onboarding counts three more `feature.used` names once per page load per device. `setup.blocked`
 means a completed setup check found no runnable agent. `guide.open` means
 the Get started checklist appeared. `guide.folder_ready` means it had a
 folder, including an automatic selection. No folder name or path is sent.
@@ -100,7 +100,7 @@ install a new ID.
 
 “Talk to the developer” is separate from usage data. Only pressing Send sends
 your message, an optional reply email, and, if checked, the displayed Cogpit
-version, operating system, OS version and processor architecture of the
+version, system name, kernel version and processor architecture of the
 computer running Cogpit. Leave out secrets. Cogpit attaches no logs, paths,
 conversation content, install ID or account details. This works with usage
 data off.

@@ -16,10 +16,31 @@ function fixture() {
     method: "POST", body: JSON.stringify(body),
     headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
   }), { cf: { country: "US", region: "Texas" } }), env, { waitUntil: p => pending.push(p) })
-  return { send, put, limit, fetchMock, pending }
+  return { send, put, limit, fetchMock, pending, env }
 }
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+it("requires HTTPS notification configuration before accepting a message", async () => {
+  const { env, send, put } = fixture()
+  env.FEEDBACK_WEBHOOK_URL = ""
+  expect((await send({ message: "hello" })).status).toBe(503)
+  expect(put).not.toHaveBeenCalled()
+})
+
+it("retries the alert without storing another copy or failing the sender", async () => {
+  vi.useFakeTimers()
+  const { send, put, fetchMock, pending } = fixture()
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  expect((await send({ message: "hello" })).status).toBe(201)
+  await vi.advanceTimersByTimeAsync(1000)
+  await Promise.all(pending)
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(put).toHaveBeenCalledTimes(1)
+})
 
 it("archives before acknowledging and sends only an object key to the webhook", async () => {
   const { send, put, fetchMock, pending } = fixture()
