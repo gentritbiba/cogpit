@@ -503,6 +503,34 @@ async fn the_person_stopping_one_display_ends_every_viewers_stream() {
 }
 
 #[tokio::test]
+async fn a_stopped_capture_cancels_queued_input_before_waiting_for_the_viewers_close() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    let fake = state.fake().unwrap();
+    viewer.text().await;
+    viewer.frame().await;
+    let drag =
+        json!({ "type": "drag", "from": { "x": 0.1, "y": 0.1 }, "to": { "x": 0.9, "y": 0.9 } });
+    viewer
+        .send(json!({ "type": "input", "events": vec![drag; 30] }))
+        .await;
+    until(|| fake.events().len() >= 3).await;
+    // The viewer reads nothing from here on, so it never answers the Close.
+    assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let events = fake.events();
+    assert_eq!(
+        serde_json::to_value(&events.last().unwrap().event).unwrap(),
+        json!({ "type": "button", "button": "left", "action": "up" })
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        fake.events().len(),
+        events.len(),
+        "input went on while closing"
+    );
+}
+
+#[tokio::test]
 async fn an_unknown_display_waits_for_a_configure() {
     let (mut viewer, _state, _data) = watching("fake", "?display=nope").await;
     viewer.text().await;
