@@ -1,6 +1,6 @@
 ---
 name: cogpit
-description: Use Cogpit to show interactive views in chat for distributions, breakdowns, trends, comparisons and simulations, even when the user never asks for a chart. Also covers delegating to sessions on this or another computer (cogpit-session), reading earlier sessions (cogpit-memory), the shared Browser panel (agent-browser), a computer's screen (cogpit-session screen), and showing media, progress or choices in replies.
+description: Use Cogpit to show interactive views in chat for distributions, breakdowns, trends, comparisons and simulations, even when the user never asks for a chart. Also covers delegating to sessions on this or another computer (cogpit-session), reading earlier sessions (cogpit-memory), the shared Browser panel (agent-browser), a computer's screen (cogpit-session screen), Skydive on macOS (cogpit-session skydive), and showing media, progress or choices in replies. Also use it when Cogpit itself misbehaves or confuses the user, or several back-and-forths trace to Cogpit rather than their code, and offer to help them report it on GitHub.
 ---
 
 # Cogpit
@@ -30,9 +30,10 @@ Read only the guide your task needs:
 | Run a session on another computer | [Devices](references/devices.md) |
 | Chat with your crew, or reply in a linked Slack thread | [Messaging](references/messaging.md) |
 | Find or read earlier sessions, turns and tool calls | [Memory](references/memory.md) |
-| Use a browser the user can watch or take over; a computer's screen and keyboard | [Browser](references/browser.md), [Screen](references/screen.md) |
+| Use a browser the user can watch or take over; a computer's screen, keyboard and Skydive on macOS | [Browser](references/browser.md), [Screen](references/screen.md) |
 | Use the user's accounts on other services (Gmail, ClickUp, Slack, …) | [Connections](references/connections.md) |
 | Show progress, decisions or a checklist as interface blocks | [Structured replies](references/structure.md) |
+| Cogpit itself is broken or confusing: help the user report it on GitHub | [Report a problem](references/report-issue.md) |
 
 Inside Cogpit, `~/.cogpit/bin` is first on PATH (`cogpit-session` and the
 `agent-browser` shim), and `COGPIT_SESSION_ID`, `COGPIT_PORT`,

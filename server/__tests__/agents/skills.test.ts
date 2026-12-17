@@ -2,6 +2,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { load as loadYaml } from "js-yaml"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AGENT_KINDS, descriptorFor } from "../../../shared/session/agent-descriptors"
 import { COGPIT_SKILL_FILES } from "../../agents/bundledSkills"
@@ -64,6 +65,11 @@ describe("the cogpit skill", () => {
       .map(([, target]) => target.startsWith("references/") ? target : `references/${target}`))
     for (const reference of references) expect(linked, reference).toContain(reference)
     for (const target of linked) expect(COGPIT_SKILL_FILES, target).toHaveProperty([target])
+  })
+
+  it("has frontmatter that parses as YAML", () => {
+    const frontmatter = COGPIT_SKILL_FILES["SKILL.md"].match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? ""
+    expect(loadYaml(frontmatter)).toEqual({ name: "cogpit", description: expect.stringContaining("report it on GitHub") })
   })
 
   it("keeps the entry point short so an agent reads only the layer it needs", () => {
