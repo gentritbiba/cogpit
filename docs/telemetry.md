@@ -50,7 +50,7 @@ Model names are sent only when they are a vendor's public model name, such as
 `claude-opus-5-5` or `gpt-5.5-codex`. Any other name, for example a local or fine-tuned model,
 is sent as `other`.
 
-## What is never sent
+## What usage data never includes
 
 - prompts, replies, tool inputs or their output
 - code, file contents, file or folder names, paths, project or repository names, branch names
@@ -68,9 +68,13 @@ a short word such as a model name. Anything else is dropped.
 
 Cogpit sends events to `telemetry.cogpit.dev`, a service Cogpit runs on Cloudflare. It reads
 your country and region from Cloudflare's view of the connection, keeps a copy of each event,
-and forwards the events to PostHog for analysis. It never stores or forwards your IP address,
-and PostHog's own location lookup is turned off. Events are anonymous: PostHog keeps no person
-profile for them.
+and forwards the events to PostHog for analysis. PostHog's location lookup is off and
+it keeps no person profile for these events.
+
+Cloudflare processes your IP to handle the connection. The Worker disables
+observability, including invocation logs, for both usage data and direct messages.
+It does not save request headers or include your IP in stored records, alerts or
+events sent to PostHog.
 
 ## Turn it off
 
@@ -108,6 +112,5 @@ data off.
 Your Cogpit server forwards it to `https://telemetry.cogpit.dev/v1/feedback`.
 The Worker adds the time and country, stores it in private Cloudflare R2
 under `feedback/` for 90 days, where the developer reads it. An optional
-alert to the developer carries only the storage key. It does not store or forward your IP or
-send the message to PostHog. If you include an email, the developer can
+alert to the developer carries only the storage key. Direct messages never go to PostHog. If you include an email, the developer can
 reply by email.

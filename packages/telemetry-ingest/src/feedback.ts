@@ -16,7 +16,6 @@ async function notify(url: string, key: string) {
       // Never log the webhook URL or its response.
     }
   }
-  console.error("Feedback notification failed", key)
 }
 
 export async function receiveFeedback(request: Request, env: Env, context: WaitUntil) {
