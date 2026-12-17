@@ -51,7 +51,7 @@ it("archives before acknowledging and sends only an object key to the webhook", 
   expect(key).toMatch(/^feedback\/\d{4}-\d\d-\d\d\/[a-f0-9-]{36}\.json$/)
   expect(JSON.parse(stored)).toEqual({ ...message, country: "US", receivedAt: expect.any(String) })
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith("https://notify.invalid/secret", expect.objectContaining({
-    body: JSON.stringify({ text: `New Cogpit message in R2: ${key}` }),
+    redirect: "manual", body: JSON.stringify({ text: `New Cogpit message in R2: ${key}` }),
   }))
 })
 

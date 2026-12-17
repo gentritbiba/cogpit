@@ -7,7 +7,7 @@ async function notify(url: string, key: string) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, attempt * 1000))
     try {
       const response = await fetch(url, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(4000),
+        method: "POST", redirect: "manual", signal: AbortSignal.timeout(4000),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: `New Cogpit message in R2: ${key}` }),
       })
