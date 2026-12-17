@@ -66,8 +66,8 @@ describe("CommandPalette", () => {
 
       await user.type(screen.getByRole("combobox", { name: "Search commands" }), "help")
 
-      expect(screen.getAllByRole("option").slice(0, 3).map((option) => option.textContent))
-        .toEqual(["Documentation", "Keyboard shortcuts", "Report an issue"])
+      expect(screen.getAllByRole("option").slice(0, 4).map((option) => option.textContent))
+        .toEqual(["Documentation", "Keyboard shortcuts", "Talk to the developer", "Report an issue"])
 
       await user.keyboard("{Enter}")
       expect(open).toHaveBeenCalledWith(DOCUMENTATION_URL, "_blank", "noopener,noreferrer")

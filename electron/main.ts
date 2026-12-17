@@ -128,13 +128,13 @@ function readAppMark(): string | null {
   }
 }
 
-function openKeyboardShortcuts(): void {
+function openHelpDialog(hook: "__cogpitOpenKeyboardShortcuts" | "__cogpitOpenFeedback"): void {
   const win = mainWindow ?? createWindow()
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
-  void callRendererHook(win, "__cogpitOpenKeyboardShortcuts").then((handled) => {
-    if (!handled) console.error("[main] Keyboard shortcuts could not reach the renderer")
+  void callRendererHook(win, hook).then((handled) => {
+    if (!handled) console.error("[main] Help menu could not reach the renderer")
   })
 }
 
@@ -205,7 +205,8 @@ function failStartup(err: unknown, logPath: string | null): void {
 async function startApp(): Promise<void> {
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(process.platform, {
     openExternal: (url) => void shell.openExternal(url),
-    openKeyboardShortcuts,
+    openKeyboardShortcuts: () => openHelpDialog("__cogpitOpenKeyboardShortcuts"),
+    openFeedback: () => openHelpDialog("__cogpitOpenFeedback"),
   })))
 
   // Show the window straight away; the server can take seconds to start.
