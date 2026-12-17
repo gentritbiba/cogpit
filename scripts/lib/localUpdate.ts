@@ -3,11 +3,14 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, 
 import { basename, dirname, join, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { bundledCoreBinary } from "../../electron/bundledCore.ts"
+import { verifyLocalSigning } from "./localSigning.ts"
 
 export interface LocalUpdateJob {
   format: 1
   appPath: string
   stagedApp: string
+  /** The signer the build was verified against: a certificate fingerprint or "-" for ad hoc. */
+  identity: string
   pid: number
   status: "building" | "starting" | "waiting" | "installing"
   relaunch: boolean
@@ -23,14 +26,24 @@ export function writeJob(job: LocalUpdateJob): void {
   renameSync(`${path}.tmp`, path)
 }
 
-export function readJob(appPath: string): LocalUpdateJob {
+type RecordedJob = Omit<LocalUpdateJob, "identity"> & { identity?: string }
+
+/** Any job this script has written, including ones from before it recorded the signer: enough to recover or clean up. */
+function readRecordedJob(appPath: string): RecordedJob {
   const directory = updateDirectory(appPath)
-  const job: LocalUpdateJob = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"))
-  if (job.format !== 1 || job.appPath !== appPath || !Number.isSafeInteger(job.pid) || job.pid <= 0
+  const job: RecordedJob = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"))
+  if (job.format !== 1 || job.appPath !== appPath || !(job.identity === undefined || typeof job.identity === "string")
+    || !Number.isSafeInteger(job.pid) || job.pid <= 0
     || typeof job.stagedApp !== "string" || !resolve(job.stagedApp).startsWith(`${join(directory, "build")}${sep}`)) {
     throw new Error(`Unrecognized update state at ${directory}; it has been left untouched.`)
   }
   return job
+}
+
+export function readJob(appPath: string): LocalUpdateJob {
+  const job = readRecordedJob(appPath)
+  if (job.identity === undefined) throw new Error(`The update at ${updateDirectory(appPath)} has no verified signer and will not be installed.`)
+  return { ...job, identity: job.identity }
 }
 
 export function processExists(pid: number): boolean {
@@ -91,7 +104,7 @@ export function acquireUpdate(appPath: string, isAlive = processExists): string 
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
     if (!lstatSync(directory).isDirectory()) throw new Error(`Update path is not a directory: ${directory}`)
-    const previousJob = readJob(appPath)
+    const previousJob = readRecordedJob(appPath)
     if (isAlive(previousJob.pid)) {
       throw new Error(`A local update is already ${previousJob.status} (PID ${previousJob.pid}). Quit Cogpit when you are ready to apply it.`)
     }
@@ -139,6 +152,7 @@ export async function applyWhenClosed(job: LocalUpdateJob, options: {
   install?: (job: LocalUpdateJob) => void
   validateStaged?: (appPath: string) => string
   validateInstalled?: (appPath: string) => string
+  verifySigning?: (appPath: string, stagedApp: string, identity: string) => void
 } = {}): Promise<void> {
   const processes = options.processes ?? runningAppProcesses
   const wait = options.wait ?? (() => delay(1000))
@@ -147,8 +161,10 @@ export async function applyWhenClosed(job: LocalUpdateJob, options: {
   while (processes(job.appPath).length > 0) await wait()
   const validateStaged = options.validateStaged ?? validateUpdate
   const validateInstalled = options.validateInstalled ?? validateApp
+  const verifySigning = options.verifySigning ?? verifyLocalSigning
   validateStaged(job.stagedApp)
   if (existsSync(job.appPath)) validateInstalled(job.appPath)
+  verifySigning(job.appPath, job.stagedApp, job.identity)
   // Check again after validation, including helpers that can outlive the window.
   if (processes(job.appPath).length > 0) return applyWhenClosed(job, options)
   job.status = "installing"

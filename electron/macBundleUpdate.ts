@@ -38,7 +38,7 @@ export interface StagedMacUpdate { version: string; appPath: string; stagedApp: 
 export function replaceableAppPath(executablePath: string, resourcesPath: string): string | null {
   const appPath = dirname(dirname(dirname(executablePath)))
   if (!appPath.endsWith(".app") || appPath.startsWith("/Volumes/") || appPath.includes("/AppTranslocation/")) return null
-  // A bundle installed by `bun run electron:update` is the developer's own build.
+  // A local build (`electron:update` or `electron:package`) is the developer's own.
   if (existsSync(join(resourcesPath, "local-build.json"))) return null
   try {
     accessSync(dirname(appPath), constants.W_OK)

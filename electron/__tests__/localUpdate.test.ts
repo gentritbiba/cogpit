@@ -12,7 +12,7 @@ beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "cogpit-local-update-test-")))
   const appPath = join(root, "Cogpit.app")
   const directory = acquireUpdate(appPath)
-  job = { format: 1, appPath, stagedApp: join(directory, "build/mac/Cogpit.app"), pid: process.pid, status: "building", relaunch: false }
+  job = { format: 1, appPath, stagedApp: join(directory, "build/mac/Cogpit.app"), identity: "A".repeat(40), pid: process.pid, status: "building", relaunch: false }
   writeJob(job)
   mkdirSync(appPath)
   writeFileSync(join(appPath, "old-only"), "old")
@@ -80,6 +80,31 @@ describe("local update ownership", () => {
   })
 })
 
+describe("jobs from before the signer was recorded", () => {
+  const writeLegacyJob = () => {
+    const { identity: _identity, ...legacy } = job
+    writeFileSync(join(updateDirectory(job.appPath), "job.json"), JSON.stringify(legacy))
+  }
+
+  it("are never installed", () => {
+    writeLegacyJob()
+    expect(() => readJob(job.appPath)).toThrow("no verified signer")
+  })
+
+  it("still recover an interrupted swap and clean up after a dead builder", () => {
+    writeLegacyJob()
+    renameSync(job.appPath, join(updateDirectory(job.appPath), "previous.app"))
+    acquireUpdate(job.appPath, () => false)
+    expect(readFileSync(join(job.appPath, "old-only"), "utf8")).toBe("old")
+    expect(existsSync(job.stagedApp)).toBe(false)
+  })
+
+  it("still block a new build while their installer runs", () => {
+    writeLegacyJob()
+    expect(() => acquireUpdate(job.appPath, () => true)).toThrow("already building")
+  })
+})
+
 describe("local app replacement", () => {
   it("replaces the entire bundle and removes obsolete files and the temporary backup", () => {
     installApp(job)
@@ -118,13 +143,15 @@ describe("local app replacement", () => {
 })
 
 describe("waiting for a safe install", () => {
+  const checks = { validateStaged: () => "2.6.6", validateInstalled: () => "2.6.5", verifySigning: () => {} }
+
   it("waits for the app and remaining helpers before replacing any files", async () => {
     const processes = vi.fn().mockReturnValueOnce([10, 11]).mockReturnValueOnce([11]).mockReturnValue([])
     const wait = vi.fn(async () => {
       expect(existsSync(join(job.appPath, "old-only"))).toBe(true)
       expect(readJob(job.appPath).status).toBe("waiting")
     })
-    await applyWhenClosed(job, { processes, wait, validateStaged: () => "2.6.6", validateInstalled: () => "2.6.5" })
+    await applyWhenClosed(job, { processes, wait, ...checks })
     expect(wait).toHaveBeenCalledTimes(2)
     expect(existsSync(join(job.appPath, "new-only"))).toBe(true)
   })
@@ -132,7 +159,7 @@ describe("waiting for a safe install", () => {
   it("keeps waiting if the app reopens during bundle validation", async () => {
     const processes = vi.fn().mockReturnValueOnce([]).mockReturnValueOnce([20]).mockReturnValueOnce([20]).mockReturnValue([])
     const wait = vi.fn(async () => {})
-    await applyWhenClosed(job, { processes, wait, validateStaged: () => "2.6.6", validateInstalled: () => "2.6.5" })
+    await applyWhenClosed(job, { processes, wait, ...checks })
     expect(wait).toHaveBeenCalledTimes(1)
     expect(existsSync(join(job.appPath, "new-only"))).toBe(true)
   })
@@ -150,10 +177,30 @@ describe("waiting for a safe install", () => {
   it("holds the new build to the update rules and the installed one to any Cogpit's", async () => {
     const validateStaged = vi.fn(() => "3.7.0")
     const validateInstalled = vi.fn(() => "3.6.1")
-    await applyWhenClosed(job, { processes: () => [], validateStaged, validateInstalled })
+    await applyWhenClosed(job, { processes: () => [], validateStaged, validateInstalled, verifySigning: () => {} })
     expect(validateStaged).toHaveBeenCalledWith(job.stagedApp)
     expect(validateInstalled).toHaveBeenCalledWith(job.appPath)
   })
+
+  it("checks the signature again once the app has quit, against the identity the build was checked for", async () => {
+    const processes = vi.fn().mockReturnValueOnce([10]).mockReturnValue([])
+    const verifySigning = vi.fn()
+    const wait = vi.fn(async () => expect(verifySigning).not.toHaveBeenCalled())
+    await applyWhenClosed(job, { ...checks, processes, wait, verifySigning })
+    expect(verifySigning).toHaveBeenCalledWith(job.appPath, job.stagedApp, job.identity)
+  })
+
+  it("leaves the installed app intact when the signature no longer matches", async () => {
+    const verifySigning = () => { throw new Error("Refusing to replace Cogpit") }
+    await expect(applyWhenClosed(job, { ...checks, processes: () => [], verifySigning })).rejects.toThrow("Refusing to replace Cogpit")
+    expect(existsSync(join(job.appPath, "old-only"))).toBe(true)
+    expect(existsSync(job.stagedApp)).toBe(true)
+  })
+
+  it("keeps the expected signer in the job the installer reads back", () => {
+    expect(readJob(job.appPath).identity).toBe(job.identity)
+  })
+
 })
 
 describe.skipIf(process.platform !== "darwin")("bundle validation on macOS", () => {
