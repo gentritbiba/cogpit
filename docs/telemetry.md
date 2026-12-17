@@ -83,3 +83,19 @@ remembers which sessions you used from Cogpit and when their last reported turn 
 their tokens and turns are counted once. That list never leaves your computer, and entries
 older than 45 days are dropped. Deleting the file gives the
 install a new ID.
+
+## Direct messages to the developer
+
+“Talk to the developer” is separate from usage data. Only pressing Send sends
+your message, an optional reply email, and, if checked, the displayed Cogpit
+version, operating system, OS version and processor architecture of the
+computer running Cogpit. Leave out secrets. Cogpit attaches no logs, paths,
+conversation content, install ID or account details. This works with usage
+data off.
+
+Your Cogpit server forwards it to `https://telemetry.cogpit.dev/v1/feedback`.
+The Worker adds the time and country, stores it in private Cloudflare R2
+under `feedback/` for 90 days, and sends the developer a webhook alert
+containing only the storage key. It does not store or forward your IP or
+send the message to PostHog. If you include an email, the developer can
+reply by email.

@@ -30,3 +30,20 @@ Without the R2 binding it forwards only.
 
 Tests run with the root Vitest suite (`bun run test`), and
 `bun run typecheck:telemetry-ingest` checks the Worker.
+
+## Direct feedback
+
+Before enabling the new client, set the Worker secret with
+`bunx wrangler@4 secret put FEEDBACK_WEBHOOK_URL` from this package. Use a
+private HTTPS webhook that accepts a JSON POST with a `text` field and
+returns 2xx without redirecting. The URL itself authorizes delivery. Only
+the R2 key goes there. Restrict archive read access to maintainers. On
+`cogpit-telemetry-archive`, add an R2 lifecycle rule deleting objects with
+prefix `feedback/` after 90 days. Leave `events/` alone.
+
+Deploy this Worker with the existing ARCHIVE binding and the FEEDBACK_LIMIT
+binding in wrangler.jsonc (10 accepted attempts per minute per Cloudflare
+location, shared key, no IP). Without the secret or bindings the endpoint
+returns 503. POST /v1/feedback returns 201 only after R2 writes, 429 when
+limited. Notification retries twice. On a failure log, open the object in
+R2 using the logged key. Check the feedback/ prefix for missed notifications.
