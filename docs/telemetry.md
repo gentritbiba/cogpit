@@ -107,7 +107,7 @@ data off.
 
 Your Cogpit server forwards it to `https://telemetry.cogpit.dev/v1/feedback`.
 The Worker adds the time and country, stores it in private Cloudflare R2
-under `feedback/` for 90 days, and sends the developer a webhook alert
-containing only the storage key. It does not store or forward your IP or
+under `feedback/` for 90 days, where the developer reads it. An optional
+alert to the developer carries only the storage key. It does not store or forward your IP or
 send the message to PostHog. If you include an email, the developer can
 reply by email.

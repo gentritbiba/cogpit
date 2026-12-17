@@ -21,7 +21,7 @@ async function notify(url: string, key: string) {
 
 export async function receiveFeedback(request: Request, env: Env, context: WaitUntil) {
   const { ARCHIVE, FEEDBACK_WEBHOOK_URL, FEEDBACK_LIMIT } = env
-  if (!ARCHIVE || !FEEDBACK_WEBHOOK_URL?.startsWith("https://") || !FEEDBACK_LIMIT) {
+  if (!ARCHIVE || !FEEDBACK_LIMIT) {
     return json(503, { error: "Feedback unavailable" })
   }
   if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return json(415, { error: "Use JSON" })
@@ -41,6 +41,6 @@ export async function receiveFeedback(request: Request, env: Env, context: WaitU
   } catch {
     return json(503, { error: "Could not store feedback" })
   }
-  context.waitUntil(notify(FEEDBACK_WEBHOOK_URL, key))
+  if (FEEDBACK_WEBHOOK_URL?.startsWith("https://")) context.waitUntil(notify(FEEDBACK_WEBHOOK_URL, key))
   return json(201, { accepted: true })
 }

@@ -24,11 +24,13 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it("requires HTTPS notification configuration before accepting a message", async () => {
-  const { env, send, put } = fixture()
-  env.FEEDBACK_WEBHOOK_URL = ""
-  expect((await send({ message: "hello" })).status).toBe(503)
-  expect(put).not.toHaveBeenCalled()
+it("stores a message without alerting when no HTTPS webhook is configured", async () => {
+  const { env, send, put, fetchMock, pending } = fixture()
+  env.FEEDBACK_WEBHOOK_URL = "http://notify.invalid/plain"
+  expect((await send({ message: "hello" })).status).toBe(201)
+  expect(put).toHaveBeenCalledTimes(1)
+  expect(pending).toHaveLength(0)
+  expect(fetchMock).not.toHaveBeenCalled()
 })
 
 it("retries the alert without storing another copy or failing the sender", async () => {
