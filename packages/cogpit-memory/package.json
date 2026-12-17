@@ -44,6 +44,9 @@
   "dependencies": {
     "better-sqlite3": "^12.6.2"
   },
+  "overrides": {
+    "semver": "7.8.6"
+  },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
     "bun-types": "latest",

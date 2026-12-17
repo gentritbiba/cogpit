@@ -3,9 +3,9 @@
 
 use objc2_core_foundation::{CFBoolean, CFString, CGRect};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
-    CGDisplayMirrorsDisplay, CGDisplayMode, CGError, CGGetActiveDisplayList, CGMainDisplayID,
-    CGSessionCopyCurrentDictionary,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsAsleep,
+    CGDisplayIsBuiltin, CGDisplayMirrorsDisplay, CGDisplayMode, CGError, CGGetOnlineDisplayList,
+    CGMainDisplayID, CGSessionCopyCurrentDictionary,
 };
 
 use crate::error::ScreenError;
@@ -26,13 +26,15 @@ pub(super) struct Target {
     pub scale: f64,
 }
 
-/// Active displays, without the ones that mirror another.
-fn active() -> Result<Vec<CGDirectDisplayID>, ScreenError> {
+/// Connected displays, asleep ones included (the active list leaves them
+/// out, and they must stay listed to be woken), without the ones that
+/// mirror another.
+fn online() -> Result<Vec<CGDirectDisplayID>, ScreenError> {
     let mut ids = [0 as CGDirectDisplayID; MAX_DISPLAYS];
     let mut count = 0u32;
     // SAFETY: `ids` holds `MAX_DISPLAYS` entries and `count` is a valid out pointer.
     let error =
-        unsafe { CGGetActiveDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
+        unsafe { CGGetOnlineDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
     if error != CGError::Success {
         return Err(ScreenError::Other(format!(
             "macOS could not list the displays (CGError {})",
@@ -72,7 +74,7 @@ pub(super) fn list() -> Result<Vec<DisplayInfo>, ScreenError> {
     let main = CGMainDisplayID();
     let mut external = 0;
     let mut displays = Vec::new();
-    for id in active()? {
+    for id in online()? {
         let Some(target) = describe(id) else {
             continue;
         };
@@ -99,10 +101,20 @@ pub(super) fn list() -> Result<Vec<DisplayInfo>, ScreenError> {
 pub(super) fn find(id: &str) -> Result<Target, ScreenError> {
     let not_found = || ScreenError::DisplayNotFound(id.into());
     let wanted: CGDirectDisplayID = id.parse().map_err(|_| not_found())?;
-    if !active()?.contains(&wanted) {
+    if !online()?.contains(&wanted) {
         return Err(not_found());
     }
     describe(wanted).ok_or_else(not_found)
+}
+
+/// `Asleep` while display `id` is switched off to save power.
+pub(super) fn awake(id: CGDirectDisplayID) -> Result<(), ScreenError> {
+    if CGDisplayIsAsleep(id) {
+        return Err(ScreenError::Asleep(format!(
+            "The display {id} is switched off to save power; wake it to show it again"
+        )));
+    }
+    Ok(())
 }
 
 /// Whether the login window covers the session (the screen is locked).

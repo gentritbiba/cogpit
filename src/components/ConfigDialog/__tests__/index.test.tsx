@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({ authFetch: vi.fn() }))
 vi.mock("@/lib/auth", () => ({ authFetch: mocks.authFetch }))
 
+import { DevicePaneProvider } from "@/contexts/DevicePaneContext"
 import { ConfigDialog } from "@/components/ConfigDialog"
 import { PASSWORD_MIN_LENGTH } from "../../../../shared/contracts/password"
 import { MISSING_CODEX, agentCheck } from "@/components/AgentCheck/__tests__/fixtures"
@@ -64,15 +65,18 @@ const EXECUTABLE_REPORT = {
   active: { source: "path", path: "/Users/me/.local/bin/claude", version: "2.1.258" },
 }
 
-function renderDialog() {
+function renderDialog(deviceId = "local") {
   const onSaved = vi.fn()
   render(
-    <ConfigDialog
-      open
-      currentPath={SAVED_CONFIG.claudeDir}
-      onClose={vi.fn()}
-      onSaved={onSaved}
-    />,
+    <DevicePaneProvider value={deviceId}>
+      <ConfigDialog
+        open
+        theme={{ theme: "dark", activeTheme: "dark", setTheme: vi.fn(), setPreview: vi.fn() }}
+        currentPath={SAVED_CONFIG.claudeDir}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />
+    </DevicePaneProvider>,
   )
   return { onSaved }
 }
@@ -101,7 +105,7 @@ describe("ConfigDialog editor routing", () => {
     const { onSaved } = renderDialog()
 
     await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
-    await user.click(screen.getByRole("checkbox", { name: /Open files in Cogpit/ }))
+    await user.click(screen.getByRole("switch", { name: /Open files in Cogpit/ }))
 
     expect(editorInput()).toBeDisabled()
     expect(screen.getByText("Not used while files open in Cogpit.")).toBeInTheDocument()
@@ -121,7 +125,7 @@ describe("ConfigDialog editor routing", () => {
     renderDialog()
 
     await waitFor(() => expect(editorInput()).toBeDisabled())
-    expect(screen.getByRole("checkbox", { name: /Open files in Cogpit/ })).toBeChecked()
+    expect(screen.getByRole("switch", { name: /Open files in Cogpit/ })).toBeChecked()
     // Nothing changed yet, so there is nothing to save.
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
   })
@@ -136,8 +140,9 @@ describe("ConfigDialog Code Mode", () => {
     const user = userEvent.setup()
     mockConfig()
     const { onSaved } = renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
-    const checkbox = await screen.findByRole("checkbox", { name: /Run Claude Code sessions in Code Mode/ })
+    const checkbox = await screen.findByRole("switch", { name: /Run Claude Code sessions in Code Mode/ })
     await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
     expect(checkbox).not.toBeChecked()
     await user.click(checkbox)
@@ -148,11 +153,32 @@ describe("ConfigDialog Code Mode", () => {
     expect(JSON.parse(save?.[1]?.body as string)).toMatchObject({ codeMode: true })
   })
 
+  it("lets a failed save be retried without reopening Settings", async () => {
+    const user = userEvent.setup()
+    mockConfig()
+    const respond = mocks.authFetch.getMockImplementation()!
+    let attempts = 0
+    mocks.authFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/config" && init?.method === "POST" && attempts++ === 0) return Promise.reject(new Error("offline"))
+      return respond(url, init)
+    })
+    const { onSaved } = renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
+    await user.click(await screen.findByRole("switch", { name: /Run Claude Code sessions in Code Mode/ }))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(await screen.findByText(/Could not save/)).toBeInTheDocument()
+    expect(onSaved).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVED_CONFIG.claudeDir))
+  })
+
   it("restores the saved choice when reopened", async () => {
     mockConfig({ codeMode: true })
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: /Run Claude Code sessions in Code Mode/ })).toBeChecked())
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Run Claude Code sessions in Code Mode/ })).toBeChecked())
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
   })
 })
@@ -166,8 +192,8 @@ describe("ConfigDialog network password", () => {
     const user = userEvent.setup()
     mockConfig()
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Sharing" }))
 
-    await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
     await user.click(screen.getByRole("switch", { name: "Network Access" }))
     const password = screen.getByLabelText("Password")
     await user.type(password, "a".repeat(PASSWORD_MIN_LENGTH - 1))
@@ -190,6 +216,7 @@ describe("ConfigDialog executable picker", () => {
   it("starts collapsed, summarising the choice and the running version", async () => {
     mockConfig()
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
     const trigger = await screen.findByRole("button", { name: /Claude Code executable/ })
     await waitFor(() => expect(trigger).toHaveTextContent("Automatic · v2.1.258"))
@@ -200,6 +227,7 @@ describe("ConfigDialog executable picker", () => {
     const user = userEvent.setup()
     mockConfig()
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
     await expandPicker(user)
 
     await waitFor(() => expect(screen.getByText(/Now running: v2\.1\.258/)).toBeInTheDocument())
@@ -214,6 +242,7 @@ describe("ConfigDialog executable picker", () => {
     const user = userEvent.setup()
     mockConfig()
     const { onSaved } = renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
     await expandPicker(user)
 
     await waitFor(() => expect(screen.getByRole("radio", { name: "Automatic" })).toBeChecked())
@@ -231,6 +260,7 @@ describe("ConfigDialog executable picker", () => {
     const user = userEvent.setup()
     mockConfig()
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
     await expandPicker(user)
 
     await waitFor(() => expect(screen.getByRole("radio", { name: "Automatic" })).toBeChecked())
@@ -245,6 +275,7 @@ describe("ConfigDialog executable picker", () => {
     const user = userEvent.setup()
     mockConfig({ agentExecutable: { source: "npm" } })
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
     await expandPicker(user)
 
     await waitFor(() => expect(screen.getByRole("radio", { name: "Global npm install" })).toBeChecked())
@@ -261,6 +292,7 @@ describe("ConfigDialog account switcher", () => {
   it("shows no accounts section when the switcher is not installed", async () => {
     mockConfig()
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
     await screen.findByRole("button", { name: /Claude Code executable/ })
     await waitFor(() => expect(mocks.authFetch).toHaveBeenCalledWith("/api/agent-accounts/claude"))
@@ -270,6 +302,7 @@ describe("ConfigDialog account switcher", () => {
   it("shows the managed accounts when the switcher is installed", async () => {
     mockConfig({}, ACCOUNTS_REPORT)
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
     const trigger = await screen.findByRole("button", { name: /Claude Code accounts/ })
     expect(trigger).toHaveTextContent("me@example.com · 2 accounts")
@@ -285,6 +318,7 @@ describe("ConfigDialog agents section", () => {
     mockConfig({}, { status: "missing" }, [agentCheck(), MISSING_CODEX])
     const user = userEvent.setup()
     renderDialog()
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
     const trigger = await screen.findByRole("button", { name: /Agents.*1 of 2 ready/ })
     await user.click(trigger)
@@ -293,4 +327,39 @@ describe("ConfigDialog agents section", () => {
     expect(screen.getByText("npm install -g @openai/codex")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument()
   })
+})
+
+it("keeps pending changes across tabs and exposes appearance and shortcut controls", async () => {
+  const user = userEvent.setup()
+  mockConfig()
+  renderDialog()
+  await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
+  await user.type(screen.getByLabelText("Terminal application"), "Ghostty")
+  await user.click(screen.getByRole("tab", { name: "Appearance" }))
+  expect(screen.getByRole("button", { name: "Default Dark" })).toHaveAttribute("aria-pressed", "true")
+  expect(screen.getByText("Unsaved changes")).toBeVisible()
+  await user.click(screen.getByRole("tab", { name: "Shortcuts" }))
+  expect(screen.getByLabelText("Search keyboard shortcuts")).toBeVisible()
+  await user.click(screen.getByRole("tab", { name: "General" }))
+  expect(screen.getByLabelText("Terminal application")).toHaveValue("Ghostty")
+})
+
+it("hides local sharing controls when configuring a remote machine", async () => {
+  mockConfig({ networkAccess: true })
+  renderDialog("remote")
+  await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
+  expect(screen.queryByRole("tab", { name: "Sharing" })).not.toBeInTheDocument()
+  expect(screen.queryByLabelText("Network Access")).not.toBeInTheDocument()
+})
+
+it("points back to Sharing when a missing password blocks saving on another tab", async () => {
+  const user = userEvent.setup()
+  mockConfig()
+  renderDialog()
+  await waitFor(() => expect(editorInput()).toHaveValue("cursor"))
+  await user.click(screen.getByRole("tab", { name: "Sharing" }))
+  await user.click(screen.getByRole("switch", { name: "Network Access" }))
+  await user.click(screen.getByRole("tab", { name: "General" }))
+  expect(screen.getByText("Check the password in Sharing")).toBeVisible()
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
 })

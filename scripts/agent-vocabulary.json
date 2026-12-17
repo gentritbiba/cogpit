@@ -4,7 +4,7 @@
     "These numbers may only go DOWN. Cogpit's scripts/check-agents.ts fails if a",
     "file exceeds its budget, and also if it comes in under — so a cleanup must",
     "lower the number in the same commit. Delete the entry once a file reaches zero.",
-    "Seeded at 110 files / 363 lines."
+    "Seeded at 109 files / 362 lines."
   ],
   "files": {
     "electron/main.ts": 1,
@@ -72,7 +72,6 @@
     "shared/usageCost/pricing.ts": 1,
     "shared/versions.ts": 2,
     "src/App.tsx": 1,
-    "src/components/AppShell/DesktopOverlays.tsx": 1,
     "src/components/AppShell/PreviewAppShell.tsx": 1,
     "src/components/ChatInput/ChatInputSettings.tsx": 6,
     "src/components/ChatInput/ErrorBanner.tsx": 1,

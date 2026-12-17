@@ -19,11 +19,13 @@ use core_screen::input::{Action, Button, InputEvent};
 use core_screen::keys::Key;
 use core_screen::{CaptureOptions, DisplayInfo, Frame};
 use serde_json::json;
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::Event;
+use x11rb::protocol::dpms::{self, ConnectionExt as _};
+use x11rb::protocol::screensaver::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
-    InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, Mapping, Window, WindowClass,
+    InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, Mapping, ScreenSaver, Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -746,6 +748,53 @@ fn shares_the_clipboard_with_other_clients() {
         backend.clipboard_get().unwrap().as_deref(),
         Some(large.as_str())
     );
+}
+
+fn saver(connection: &RustConnection, root: Window) -> u8 {
+    connection
+        .screensaver_query_info(root)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .state
+}
+
+#[test]
+#[ignore = "needs the X server scripts/x11-container-test.sh starts"]
+fn wakes_the_screen_from_its_saver_and_dpms() {
+    let _server = exclusive();
+    let (backend, _data) = backend();
+    let (connection, root) = connect();
+    connection
+        .force_screen_saver(ScreenSaver::ACTIVE)
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(saver(&connection, root), u8::from(screensaver::State::ON));
+    backend.wake("right").unwrap();
+    assert_eq!(saver(&connection, root), u8::from(screensaver::State::OFF));
+
+    let has_dpms = connection
+        .extension_information(dpms::X11_EXTENSION_NAME)
+        .unwrap()
+        .is_some();
+    eprintln!("DPMS: {has_dpms}");
+    if has_dpms {
+        connection.dpms_enable().unwrap().check().unwrap();
+        connection
+            .dpms_force_level(dpms::DPMSMode::OFF)
+            .unwrap()
+            .check()
+            .unwrap();
+        let level = || connection.dpms_info().unwrap().reply().unwrap().power_level;
+        assert_eq!(level(), dpms::DPMSMode::OFF);
+        backend.wake("left").unwrap();
+        assert_eq!(level(), dpms::DPMSMode::ON);
+    }
+    assert!(matches!(
+        backend.wake("middle"),
+        Err(core_screen::ScreenError::DisplayNotFound(_))
+    ));
 }
 
 #[test]

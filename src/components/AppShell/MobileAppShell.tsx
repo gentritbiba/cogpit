@@ -1,3 +1,5 @@
+import { Settings } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { WorktreeStartupStatus } from "@/components/WorktreeStartupStatus"
 import { lazy, Suspense, useState, type ReactNode } from "react"
 import { ChatArea } from "@/components/ChatArea"
@@ -64,6 +66,9 @@ export function MobileAppShell({
 
   const headerAccessory = (
     <div className="ml-auto flex items-center gap-1 empty:hidden">
+      <Button variant="ghost" size="icon-lg" aria-label="Settings" onClick={config.openConfigDialog}>
+        <Settings />
+      </Button>
       <UpdatesMenu side="bottom" className="size-10" />
       {AccountControl && (
         <AccountControl

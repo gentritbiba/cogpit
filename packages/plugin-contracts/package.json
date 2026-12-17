@@ -6,6 +6,6 @@
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "default": "./dist/index.js" } },
   "files": ["dist", "README.md"],
   "scripts": { "build": "tsc -p tsconfig.build.json", "typecheck": "tsc --noEmit -p tsconfig.json" },
-  "dependencies": { "semver": "7.8.5", "zod": "4.6.6" },
+  "dependencies": { "semver": "7.8.6", "zod": "4.6.6" },
   "devDependencies": { "@types/semver": "7.7.1", "typescript": "~5.6.2" }
 }

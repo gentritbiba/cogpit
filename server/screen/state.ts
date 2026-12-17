@@ -15,7 +15,7 @@ import type { ScreenCaller } from "./caller"
 import { releaseScreenCore } from "./core"
 import { changeScreenMode, screenMode, sharingGeneration } from "./settings"
 
-/** How long a caller counts as present after its last screenshot, input or clipboard request. */
+/** How long a caller counts as present after its last screenshot, wake, input or clipboard request. */
 export const AGENT_PRESENCE_MS = 30_000
 
 interface AgentPresence {
@@ -174,9 +174,9 @@ export interface AgentInput {
 }
 
 /**
- * A caller watched (a screenshot or a clipboard read) or controlled the screen
- * (`control`): it counts as present for {@link AGENT_PRESENCE_MS}, and
- * `activity`, what its input did, is what the panel captions. `admitted` is
+ * A caller watched (a screenshot, a wake or a clipboard read) or controlled the
+ * screen (`control`): it counts as present for {@link AGENT_PRESENCE_MS}, and
+ * `activity`, what it did, is what the panel captions. `admitted` is
  * what the call started under: one that finished after Stop, even once sharing
  * is on again, is not counted.
  */
@@ -201,17 +201,14 @@ export function noteAgent(caller: ScreenCaller, admitted: ScreenAdmission, contr
   }
   const name = cleanActorLabel(caller.name)
   if (name) agent.name = name
-  if (control && controlling) {
-    agent.inputAt = at
-    if (activity) caption = {
-      ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
-      summary: activity.summary,
-      at: new Date(at).toISOString(),
-      ...(activity.display ? { display: activity.display } : {}),
-      ...(activity.point ? { point: activity.point } : {}),
-    }
-  } else {
-    agent.shotAt = at
+  if (control && controlling) agent.inputAt = at
+  else agent.shotAt = at
+  if (activity && (controlling || !control)) caption = {
+    ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+    summary: activity.summary,
+    at: new Date(at).toISOString(),
+    ...(activity.display ? { display: activity.display } : {}),
+    ...(activity.point ? { point: activity.point } : {}),
   }
   scheduleExpiry()
   notify()

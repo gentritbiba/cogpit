@@ -17,6 +17,7 @@ import {
   sendScreenInput,
   stopScreenSharing,
   takeScreenshot,
+  wakeScreenDisplay,
   whenScreenCallMayGo,
   writeScreenClipboard,
 } from "../screen/service"
@@ -79,6 +80,16 @@ const ROUTES: Record<string, Partial<Record<string, Handler>>> = {
   },
   "/screenshot": {
     GET: screenshot,
+  },
+  "/wake": {
+    POST: async (req, res) => {
+      const body = await readJsonBody<unknown>(req)
+      const display = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as { display?: unknown }).display : null
+      if (display !== undefined && typeof display !== "string") throw new ScreenRefusal(400, "INVALID_REQUEST", "The body must be a JSON object whose display, if given, is a string")
+      await wakeScreenDisplay(display, screenCallerFrom(req))
+      res.statusCode = 204
+      res.end()
+    },
   },
   "/input": {
     POST: async (req, res) => {

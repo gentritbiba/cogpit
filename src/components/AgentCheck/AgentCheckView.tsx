@@ -1,4 +1,6 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
+import { QuickFeedback } from "@/components/feedback/QuickFeedback"
+import { canContinueSetup } from "../../../shared/contracts/agentCheck"
 import { RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -35,10 +37,16 @@ export function AgentCheckView({ check, onSignInStarted }: { check: AgentCheckSt
 }
 
 export function CheckAgainButton({ check }: { check: AgentCheckState }) {
+  const [previous, setPrevious] = useState<AgentCheckState["agents"]>()
+  const blocked = previous !== undefined && check.agents && previous !== check.agents &&
+    !check.checking && !check.error && !canContinueSetup(check.agents)
   return (
-    <Button type="button" variant="outline" onClick={check.recheck} disabled={check.checking}>
-      {check.checking ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}
-      Check again
-    </Button>
+    <div className="flex flex-col items-start gap-2">
+      <Button type="button" variant="outline" onClick={() => { setPrevious(check.agents); check.recheck() }} disabled={check.checking}>
+        {check.checking ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}
+        Check again
+      </Button>
+      {blocked && <QuickFeedback topic="windows" />}
+    </div>
   )
 }

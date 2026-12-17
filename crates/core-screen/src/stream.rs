@@ -30,6 +30,8 @@ const DEFAULT_FPS: u32 = 30;
 const MAX_FPS: u32 = 60;
 const DISPLAYS_EVERY: Duration = Duration::from_secs(2);
 const INPUT_QUEUE: usize = 256;
+/// How long a closing stream waits for the viewer's own Close.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -331,6 +333,23 @@ enum Change {
     Ended(Message),
 }
 
+/// Closes with the WebSocket handshake, reading what the viewer still had in
+/// flight. Dropping a socket with unread data makes Windows reset it, and the
+/// viewer then loses the message sent just before the Close.
+async fn close(socket: &mut WebSocket) {
+    let _ = tokio::time::timeout(CLOSE_WAIT, async {
+        if socket.send(Message::Close(None)).await.is_err() {
+            return;
+        }
+        while let Some(Ok(message)) = socket.recv().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
 async fn send(socket: &mut WebSocket, message: Message) -> bool {
     socket.send(message).await.is_ok()
 }
@@ -342,7 +361,6 @@ async fn tell(socket: &mut WebSocket, change: Change) -> bool {
         Change::Error(message) => send(socket, message).await,
         Change::Ended(message) => {
             let _ = send(socket, message).await;
-            let _ = socket.send(Message::Close(None)).await;
             false
         }
     }
@@ -373,6 +391,7 @@ async fn serve(
             Ok(status) => status,
             Err(error) => {
                 let _ = send(&mut socket, error_message(&error)).await;
+                close(&mut socket).await;
                 return;
             }
         }
@@ -394,16 +413,17 @@ async fn serve(
                     error_message(&ScreenError::Unavailable(reason).into()),
                 )
                 .await;
-                let _ = socket.send(Message::Close(None)).await;
+                close(&mut socket).await;
                 return;
             }
             Ok(Err(error)) => {
                 let _ = send(&mut socket, error_message(&error.into())).await;
-                let _ = socket.send(Message::Close(None)).await;
+                close(&mut socket).await;
                 return;
             }
             Err(error) => {
                 let _ = send(&mut socket, error_message(&error)).await;
+                close(&mut socket).await;
                 return;
             }
         }
@@ -420,9 +440,9 @@ async fn serve(
         errors_tx,
         cancel.clone(),
     ));
-    // Declared after `input`, so it is dropped first: queued input is
-    // cancelled before the queue closes.
-    let _cancel = CancelOnDrop(cancel);
+    // Dropped before `input` when the stream ends: queued input is cancelled
+    // before the queue closes.
+    let cancel = CancelOnDrop(cancel);
 
     let viewer = Viewer {
         state: state.clone(),
@@ -445,7 +465,6 @@ async fn serve(
         // Sharing went off, maybe while the stream set up: it closes
         // before anything else is sent or queued.
         if ends.has_changed().unwrap_or(true) {
-            let _ = socket.send(Message::Close(None)).await;
             break;
         }
         let due = view
@@ -523,6 +542,10 @@ async fn serve(
             }
         }
     }
+    // Input stops before the close handshake can make anyone wait.
+    drop(cancel);
+    drop(input);
+    close(&mut socket).await;
 }
 
 fn queue_input(

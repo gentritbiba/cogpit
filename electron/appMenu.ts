@@ -4,6 +4,7 @@ import { DOCUMENTATION_URL, REPORT_ISSUE_URL } from "../shared/helpLinks"
 export interface AppMenuActions {
   openExternal(url: string): void
   openKeyboardShortcuts(): void
+  openFeedback(): void
 }
 
 /**
@@ -45,6 +46,7 @@ export function appMenuTemplate(platform: NodeJS.Platform, actions: AppMenuActio
         { label: "Documentation", click: () => actions.openExternal(DOCUMENTATION_URL) },
         { label: "Keyboard Shortcuts", click: () => actions.openKeyboardShortcuts() },
         { type: "separator" },
+        { label: "Talk to the developer", click: () => actions.openFeedback() },
         { label: "Report an Issue", click: () => actions.openExternal(REPORT_ISSUE_URL) },
       ],
     },

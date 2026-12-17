@@ -72,6 +72,7 @@ async fn an_unknown_backend_is_unavailable_everywhere() {
     // The fake's test routes exist only where the fake runs.
     assert_eq!(get(&state, "/fake/events").await.status, 404);
     assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 404);
+    assert_eq!(post(&state, "/fake/sleep", json!({})).await.status, 404);
 }
 
 #[tokio::test]
@@ -167,6 +168,63 @@ async fn the_fake_stops_the_captures_of_displays_it_has() {
         &post(&state, "/fake/stop?display=nope", json!({})).await,
         404,
         "SCREEN_DISPLAY_NOT_FOUND",
+    );
+}
+
+#[tokio::test]
+async fn a_sleeping_display_answers_asleep_until_woken() {
+    let (state, _data) = state("fake");
+    assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+    let sleep = post(&state, "/fake/sleep?display=fake-1", json!({})).await;
+    assert_eq!(sleep.status, 204);
+    assert_error(
+        &get(&state, "/screenshot").await,
+        409,
+        "SCREEN_DISPLAY_ASLEEP",
+    );
+    // The other display and the status are as before.
+    let other = get(&state, "/screenshot?display=fake-2").await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(
+        get(&state, "/status").await.json()["displays"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_eq!(post(&state, "/wake", json!({})).await.status, 204);
+    assert_eq!(state.fake().unwrap().wakes(), 1);
+    assert_eq!(get(&state, "/screenshot").await.status, StatusCode::OK);
+    // Waking an awake display changes nothing.
+    let again = post(&state, "/wake", json!({ "display": "fake-2" })).await;
+    assert_eq!(again.status, 204);
+    assert_eq!(state.fake().unwrap().wakes(), 1);
+
+    assert_error(
+        &post(&state, "/wake", json!({ "display": "nope" })).await,
+        404,
+        "SCREEN_DISPLAY_NOT_FOUND",
+    );
+    assert_error(
+        &post(&state, "/wake", json!({ "display": 3 })).await,
+        400,
+        "INVALID_REQUEST",
+    );
+    assert_error(
+        &post(&state, "/fake/sleep?display=nope", json!({})).await,
+        404,
+        "SCREEN_DISPLAY_NOT_FOUND",
+    );
+}
+
+#[tokio::test]
+async fn waking_needs_a_backend_that_can() {
+    let (state, _data) = state("vnc");
+    assert_error(
+        &post(&state, "/wake", json!({})).await,
+        503,
+        "SCREEN_UNAVAILABLE",
     );
 }
 
@@ -386,4 +444,32 @@ async fn asking_for_a_permission_answers_the_status() {
         400,
         "INVALID_REQUEST",
     );
+}
+
+#[tokio::test]
+async fn skydive_validates_messages_and_never_uses_the_real_mac_under_a_fake_backend() {
+    let (state, _data) = state("fake");
+    for body in [
+        json!({"action":"launch"}),
+        json!({"action":"stop"}),
+        json!({"action":"send","text":" "}),
+        json!({"action":"send","text":"X".repeat(10001)}),
+        json!({"action":"send","text":"x\u{0}y"}),
+    ] {
+        assert_error(
+            &post(&state, "/skydive", body).await,
+            400,
+            "INVALID_REQUEST",
+        );
+    }
+    for body in [
+        json!({"action":"status"}),
+        json!({"action":"send","text":"Hello"}),
+    ] {
+        assert_error(
+            &post(&state, "/skydive", body).await,
+            503,
+            "SCREEN_UNAVAILABLE",
+        );
+    }
 }

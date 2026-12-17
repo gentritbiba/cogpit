@@ -1,3 +1,4 @@
+import { openFeedback } from "@/components/feedback/preferences"
 import { useState } from "react"
 import {
   Activity,
@@ -7,6 +8,7 @@ import {
   ChartColumn,
   Globe,
   Keyboard,
+  MessageSquare,
   Puzzle,
   Search,
   Settings,
@@ -140,6 +142,10 @@ export function AppMenu({
             <DropdownMenuItem onClick={onOpenKeyboardShortcuts}>
               <Keyboard />
               Keyboard shortcuts
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={openFeedback}>
+              <MessageSquare />
+              Talk to the developer
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => window.open(REPORT_ISSUE_URL, "_blank", "noopener,noreferrer")}>
               <Bug />

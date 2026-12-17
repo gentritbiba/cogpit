@@ -17,6 +17,7 @@ import { registerSessionCommandRoutes } from "./routes/session-commands"
 import { registerCodexThreadRoutes } from "./routes/codex-threads"
 import { registerConfigBrowserRoutes } from "./routes/config-browser"
 import { registerConfigRoutes } from "./routes/config"
+import { registerFeedbackRoutes } from "./routes/feedback"
 import { registerTelemetryRoutes } from "./routes/telemetry"
 import { telemetryFeatures } from "./telemetry/features"
 import { registerDeviceRoutes } from "./routes/devices"
@@ -124,6 +125,7 @@ export const API_ROUTE_REGISTRY = [
   apiRoute("config", registerConfigRoutes),
   apiRoute("appearance", registerAppearanceRoutes),
   apiRoute("telemetry", registerTelemetryRoutes),
+  apiRoute("feedback", registerFeedbackRoutes),
   apiRoute("edition", registerEditionRoutes),
   apiRoute("projects", registerProjectRoutes),
   apiRoute("session-send", registerSessionSendRoutes),

@@ -24,8 +24,8 @@ export class ScreenRefusal extends Error {
   }
 }
 
-export const SCREEN_DISABLED_MESSAGE = "Screen sharing is off on this computer. A person at it can turn it on in Settings → Screen sharing."
-export const SCREEN_VIEW_ONLY_MESSAGE = "Screen sharing on this computer is view only. A person at it can allow control in Settings → Screen sharing."
+export const SCREEN_DISABLED_MESSAGE = "Screen sharing is off on this computer. A person at it can turn it on in Settings → Sharing → Screen sharing."
+export const SCREEN_VIEW_ONLY_MESSAGE = "Screen sharing on this computer is view only. A person at it can allow control in Settings → Sharing → Screen sharing."
 
 /**
  * Refuse unless `mode` (this computer's, or what a device reported) allows
@@ -279,6 +279,20 @@ export async function sendScreenInput(input: ScreenInputRequest, caller: ScreenC
   noteAgent(caller, admitted, true, summarizeInput(input))
 }
 
+type SkydiveRequest = { action: "status" } | { action: "send"; text: string }
+type SkydiveResult = { status: "closed" | "hidden" | "ready" | "draft" | "working" | "unknown" }
+
+export async function skydiveRequest(request: SkydiveRequest, caller: ScreenCaller, admitted: ScreenAdmission): Promise<SkydiveResult> {
+  const control = request.action !== "status"
+  const answer = await core("POST", "/skydive", request, {
+    admitted, needed: "control", sent: () => noteAgent(caller, admitted, control),
+  })
+  requireStillAdmitted(admitted, "control", "Skydive status")
+  const result = JSON.parse(answer.body.toString("utf8")) as SkydiveResult
+  if (control) noteAgent(caller, admitted, true, { summary: "Asked Skydive" })
+  return result
+}
+
 export interface ScreenShot {
   image: Buffer
   contentType: string
@@ -357,6 +371,18 @@ export async function writeScreenClipboard(text: string, caller: ScreenCaller): 
   const admitted = screenAdmission()
   await core("PUT", "/clipboard", { text }, { admitted, needed: "control", sent: () => noteAgent(caller, admitted, true) })
   noteAgent(caller, admitted, true, { summary: "Replaced the clipboard" })
+}
+
+/**
+ * Turn on a display switched off to save power (`SCREEN_DISPLAY_ASLEEP`). It
+ * shows the screen and types or clicks nothing, so view only allows it; the
+ * caller counts as watching, and the panel captions the wake.
+ */
+export async function wakeScreenDisplay(display: string | undefined, caller: ScreenCaller): Promise<void> {
+  requireScreenMode("view")
+  const admitted = screenAdmission()
+  await core("POST", "/wake", display === undefined ? {} : { display }, { admitted, needed: "view", sent: () => noteAgent(caller, admitted) })
+  noteAgent(caller, admitted, false, { summary: "Woke the display" })
 }
 
 /** Stop: every screen socket closes and sharing turns off until a person turns it on again. */

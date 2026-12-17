@@ -102,7 +102,7 @@ describe("useScreenSocket", () => {
       emit({ type: "error", code: "SCREEN_LOCKED", message: "The screen is locked" })
     })
     expect(result.current.displays.map((display) => display.id)).toEqual(["fake-0", "fake-1"])
-    expect(result.current.error).toEqual({ code: "SCREEN_LOCKED", message: "The screen is locked" })
+    expect(result.current.error).toEqual({ code: "SCREEN_LOCKED", message: "The screen is locked", display: null })
 
     act(() => emit({ type: "hello", status: STATUS }))
     expect(result.current.error).toBeNull()
@@ -131,6 +131,49 @@ describe("useScreenSocket", () => {
     expect(MockWebSocket.instances).toHaveLength(2)
     expect(result.current.status).toBe("connecting")
     vi.useRealTimers()
+  })
+
+  it("names the display each connection was last configured to show on its errors", () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    const asleep = { type: "error", code: "SCREEN_DISPLAY_ASLEEP", message: "asleep" } as const
+    act(() => {
+      MockWebSocket.latest().open()
+      emit(asleep)
+    })
+    expect(result.current.error).toEqual({ code: "SCREEN_DISPLAY_ASLEEP", message: "asleep", display: null })
+    act(() => {
+      result.current.send({ type: "configure", display: "fake-1" })
+      result.current.send({ type: "configure", maxWidth: 640 })
+      emit(asleep)
+    })
+    expect(result.current.error?.display).toBe("fake-1")
+
+    act(() => {
+      MockWebSocket.latest().drop()
+      result.current.retry()
+      MockWebSocket.latest().open()
+      emit(asleep)
+    })
+    expect(result.current.error?.display).toBeNull()
+  })
+
+  it("opens a fresh socket on reconnect, even while connected, and forgets the asleep error", () => {
+    const { result } = renderHook(() => useScreenSocket("local"))
+    act(() => {
+      MockWebSocket.latest().open()
+      emit({ type: "hello", status: STATUS })
+      emit({ type: "error", code: "SCREEN_DISPLAY_ASLEEP", message: "The display fake-0 is switched off to save power" })
+    })
+    const first = MockWebSocket.latest()
+    expect(result.current.error?.code).toBe("SCREEN_DISPLAY_ASLEEP")
+
+    act(() => result.current.retry())
+    expect(MockWebSocket.instances).toHaveLength(1)
+    act(() => result.current.reconnect())
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(first.readyState).toBe(MockWebSocket.CLOSED)
+    expect(result.current.error).toBeNull()
+    expect(result.current.hello).toBeNull()
   })
 
   it("takes a frame after an error as recovery", async () => {

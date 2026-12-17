@@ -1,3 +1,4 @@
+import type { FeedbackChoice } from "../../shared/contracts/telemetry"
 import type { IncomingMessage } from "node:http"
 
 /**
@@ -74,6 +75,7 @@ export interface TelemetryEvents {
     reason: string
     httpStatus?: number
   }
+  "feedback.choice": { choice: FeedbackChoice }
   "feature.used": {
     feature: string
     client: ClientSurface

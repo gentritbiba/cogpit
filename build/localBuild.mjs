@@ -1,4 +1,4 @@
-// electron-builder afterPack hook for `bun run electron:update`: marks the
+// electron-builder afterPack hook for local builds (`electron:update`, `electron:package`): marks the
 // bundle as a local build before it is signed, so the signature covers it.
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"

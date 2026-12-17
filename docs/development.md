@@ -41,13 +41,15 @@ bun run build
 # Build and serve the web app
 bun run serve
 
-# Build a local ad-hoc signed macOS package for this Mac's architecture
+# Build a local macOS package for this Mac's architecture
 bun run electron:package
 ```
 
 Desktop packages carry a release build of `cogpit-core` in `resources/bin/`. The packaging commands build it and stage it in `core-dist/<platform>-<arch>/` first (`bun run build:core --release --stage`); electron-builder refuses to package an app without it or without `NOTICE` in `resources/`.
 
-`electron:package`, `electron:update` and the release ad-hoc sign the Mac app, which needs no Apple Developer account. macOS grants Screen Recording and Accessibility only to a signed bundle. An ad-hoc signature changes with every build, so if Screen control reports a missing permission after an install while Cogpit is on in System Settings, remove Cogpit from that list, add it again and restart Cogpit.
+For local builds, `electron:update` and `electron:package` use a valid Apple Development identity from the login keychain, then Developer ID Application if available. If several match, set `COGPIT_MAC_IDENTITY` to the desired fingerprint from `security find-identity -v -p codesigning`. Both fail if the built app is not signed by that identity, or if its certificate was not issued by Apple. `electron:update` also checks the replacement against the installed app’s designated requirement, once after building and again just before replacing it. Keep the same identity across updates. Both mark the bundle as a local build, so it does not replace itself with a public release.
+
+With no usable identity, or with `COGPIT_MAC_IDENTITY=-`, local builds use ad-hoc signing. The updater refuses to downgrade an existing certificate signature. Public releases currently use ad-hoc signing too. On the first switch to certificate signing, or after an ad-hoc update, remove any stale Cogpit entries from Accessibility and Screen Recording in System Settings, add the installed app again and restart it.
 
 `bun run electron:package:signed` uses a local Developer ID and builds the host targets. It requires a paid Apple Developer account and signing credentials. The [release workflow](../.github/workflows/release.yml) builds the distribution artifacts for each supported platform.
 

@@ -27,7 +27,7 @@ DM the bot cannot open itself), `--channel C1,C2` (channels it may also post
 in), `--auto-post on|off` (default off) and `--daily-cap N` (default 20).
 Linking again changes only the options given.
 
-**Settings → Slack links** lists each link with its session, bot, connection
+**Settings → Integrations → Slack links** lists each link with its session, bot, connection
 state, who it listens to, where it may post and today's posts, plus messages
 still waiting. From there you can switch auto-post or unlink a session. Adding
 bots and linking stay in the CLI, so tokens are read from files on the host and

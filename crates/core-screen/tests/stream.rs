@@ -457,6 +457,33 @@ async fn a_capture_the_person_stopped_says_so_and_closes() {
 }
 
 #[tokio::test]
+async fn a_display_that_sleeps_says_so_and_shows_again_at_once_when_woken() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    viewer.text().await;
+    let (header, _) = viewer.frame().await;
+    viewer.ack(&header).await;
+    let sleep = post(&state, "/fake/sleep?display=fake-1", json!({})).await;
+    assert_eq!(sleep.status, 204);
+    let error = viewer.text().await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "SCREEN_DISPLAY_ASLEEP");
+    // Said once while the capture keeps retrying, and the stream stays open.
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    viewer.nothing().await;
+
+    let woken = Instant::now();
+    assert_eq!(post(&state, "/wake", json!({})).await.status, 204);
+    let (header, _) = viewer.frame().await;
+    assert_eq!(header["display"], "fake-1");
+    // Not after the capture's back-off, by then 4 s.
+    assert!(
+        woken.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        woken.elapsed()
+    );
+}
+
+#[tokio::test]
 async fn the_person_stopping_one_display_ends_every_viewers_stream() {
     let (state, _data) = state("fake");
     let addr = serve(state.clone()).await;
@@ -473,6 +500,34 @@ async fn the_person_stopping_one_display_ends_every_viewers_stream() {
         assert_eq!(viewer.text().await["code"], "SCREEN_STOPPED");
         assert!(matches!(viewer.receive(WAIT).await, Some(Incoming::Closed)));
     }
+}
+
+#[tokio::test]
+async fn a_stopped_capture_cancels_queued_input_before_waiting_for_the_viewers_close() {
+    let (mut viewer, state, _data) = watching("fake", "").await;
+    let fake = state.fake().unwrap();
+    viewer.text().await;
+    viewer.frame().await;
+    let drag =
+        json!({ "type": "drag", "from": { "x": 0.1, "y": 0.1 }, "to": { "x": 0.9, "y": 0.9 } });
+    viewer
+        .send(json!({ "type": "input", "events": vec![drag; 30] }))
+        .await;
+    until(|| fake.events().len() >= 3).await;
+    // The viewer reads nothing from here on, so it never answers the Close.
+    assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let events = fake.events();
+    assert_eq!(
+        serde_json::to_value(&events.last().unwrap().event).unwrap(),
+        json!({ "type": "button", "button": "left", "action": "up" })
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        fake.events().len(),
+        events.len(),
+        "input went on while closing"
+    );
 }
 
 #[tokio::test]

@@ -27,8 +27,8 @@ export interface ScreenDisplay {
 
 /**
  * Someone watching or driving the screen right now. People count while their
- * `/__screen` socket is open. Every screenshot, input and clipboard request
- * counts as an agent for 30 s: a screenshot or clipboard read as watching
+ * `/__screen` socket is open. Every screenshot, wake, input and clipboard request
+ * counts as an agent for 30 s: a screenshot, a wake or a clipboard read as watching
  * (`control: false`), input or a clipboard write as controlling (`control: true`).
  */
 export interface ScreenPresence {
@@ -42,7 +42,7 @@ export interface ScreenPresence {
   control: boolean
 }
 
-/** The latest input an agent sent, for the panel's caption. */
+/** The latest input an agent sent, or its wake of a display, for the panel's caption. */
 export interface ScreenAgentActivity {
   /** Absent for a caller that named no session. */
   sessionId?: string
@@ -173,6 +173,8 @@ export type ScreenErrorCode =
   | "SCREEN_PERMISSION"
   | "SCREEN_DISPLAY_NOT_FOUND"
   | "SCREEN_LOCKED"
+  /** The display is switched off to save power; `POST /api/screen/wake` turns it on. */
+  | "SCREEN_DISPLAY_ASLEEP"
   /**
    * The person at that computer stopped the capture with the system's own control
    * (the macOS menu-bar indicator, a desktop's "stop sharing"). The server treats it

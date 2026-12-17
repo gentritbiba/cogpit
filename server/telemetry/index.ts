@@ -76,6 +76,10 @@ interface Running {
 
 let running: Running | null = null
 
+export function usageDataEnabled(): boolean {
+  return running !== null
+}
+
 function save(run: Running): Promise<void> {
   if (run.saveTimer) clearTimeout(run.saveTimer)
   run.saveTimer = null

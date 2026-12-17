@@ -27,7 +27,7 @@ wayland-client = { version = "0.31", default-features = false }
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
 
 # -- x11 --
-x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
+x11rb = { version = "0.14", features = ["damage", "dpms", "randr", "shm", "xfixes", "xtest"] }
 
 # -- wlr --
 wayland-protocols-misc = { version = "0.3", default-features = false, features = ["client"] }
@@ -47,8 +47,8 @@ zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] 
 block2 = "0.6"
 libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
-objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSRunningApplication", "libc"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFArray"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "objc2", "CGColorSpace", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGSession", "CGWindow"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMBase", "CMSampleBuffer", "CMTime"] }
@@ -72,6 +72,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/x11.rs reads the screen saver's state back.
+x11rb = { version = "0.14", features = ["screensaver"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

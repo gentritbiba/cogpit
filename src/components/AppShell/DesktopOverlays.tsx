@@ -18,7 +18,6 @@ import { BUILT_IN_WORKSPACE_PANEL_IDS } from "@/plugins/builtInPanelIds"
 import type { DesktopAppShellProps } from "./desktopTypes"
 
 const CommandPaletteHost = lazy(() => import("@/components/CommandPaletteHost").then((module) => ({ default: module.CommandPaletteHost })))
-const ConfigDialog = lazy(() => import("@/components/ConfigDialog").then((module) => ({ default: module.ConfigDialog })))
 const KeyboardShortcutsDialog = lazy(() => import("@/components/KeyboardShortcutsDialog").then((module) => ({ default: module.KeyboardShortcutsDialog })))
 const ProjectSwitcherModal = lazy(() => import("@/components/ProjectSwitcherModal").then((module) => ({ default: module.ProjectSwitcherModal })))
 const ThemeSelectorModal = lazy(() => import("@/components/ThemeSelectorModal").then((module) => ({ default: module.ThemeSelectorModal })))
@@ -118,15 +117,6 @@ export function DesktopOverlays({
       {chrome.workflowsPanel}
       {chrome.undoDialog}
       {chrome.branchModal}
-
-      <Suspense fallback={null}>
-        <ConfigDialog
-          open={config.showConfigDialog}
-          currentPath={config.claudeDir ?? ""}
-          onClose={config.handleCloseConfigDialog}
-          onSaved={config.handleConfigSaved}
-        />
-      </Suspense>
 
       <Suspense fallback={null}>
         <ProjectSwitcherModal

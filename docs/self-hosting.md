@@ -245,7 +245,7 @@ found".
 `WAYLAND_DISPLAY` or `DISPLAY`, so Cogpit looks for that user's session itself: its Wayland
 socket and session bus under `/run/user/<uid>`, and X11 displays in `/tmp/.X11-unix`. While
 `you` is logged in to a desktop on this machine, its screen can be shared once a person there
-turns sharing on in Settings → Screen sharing; sharing stays off until then. Without a desktop
+turns sharing on in Settings → Sharing → Screen sharing; sharing stays off until then. Without a desktop
 session for that user, the Screen panel says "Cogpit runs outside your desktop session".
 
 ---

@@ -10,11 +10,11 @@ import { __installEditionUiForTest, __resetEditionUiForTest } from "@/edition/re
 import type { MainView } from "@/hooks/useSessionState"
 import { showSession } from "@/__tests__/sessionContextMock"
 
-const mocks = vi.hoisted(() => ({ tab: "chat" as MobileTab, mainView: "sessions" as MainView }))
+const mocks = vi.hoisted(() => ({ openSettings: vi.fn(), tab: "chat" as MobileTab, mainView: "sessions" as MainView }))
 vi.mock("@/contexts/AppContext", () => ({
   useAppContext: () => ({
     state: { mobileTab: mocks.tab, mainView: mocks.mainView, extensionViewId: "reports", pendingDirName: null },
-    config: { defaultAgentKind: "claude" },
+    config: { openConfigDialog: mocks.openSettings, defaultAgentKind: "claude" },
   }),
 }))
 vi.mock("@/contexts/SessionContext", async () => (await import("@/__tests__/sessionContextMock")).withSessionHooks({ useSessionContext: () => ({ isSubAgentView: false }) }))
@@ -111,6 +111,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   __resetEditionUiForTest()
+})
+
+it("opens settings from the mobile header", () => {
+  render(<MobileAppShell {...props()} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  expect(mocks.openSettings).toHaveBeenCalledOnce()
 })
 
 describe("mobile chat continuity", () => {

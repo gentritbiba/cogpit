@@ -70,7 +70,7 @@ describe("AgentCheckList", () => {
     const claude = row("Claude Code")
     expect(within(claude).getByText("Not found")).toBeInTheDocument()
     expect(within(claude).getByText("/opt/old/claude")).toBeInTheDocument()
-    expect(claude).toHaveTextContent("Pick another under Settings → Claude Code executable.")
+    expect(claude).toHaveTextContent("Pick another under Settings → Agents → Claude Code executable.")
     expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument()
     expect(canContinueSetup([stale])).toBe(false)
   })

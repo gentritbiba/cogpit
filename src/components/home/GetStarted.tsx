@@ -1,4 +1,7 @@
-import type { ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import { openFeedback, useFeedbackFlag } from "@/components/feedback/preferences"
+import { QuickFeedback } from "@/components/feedback/QuickFeedback"
+import { useOnboardingMilestone } from "@/hooks/useOnboardingMilestone"
 import { Circle, CircleCheck, ExternalLink, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -20,6 +23,12 @@ interface GetStartedProps {
  * first task needs, each ticked from the real state as it happens.
  */
 export function GetStarted({ agent, projectName, folderButton, onCheckAgents, onDismiss }: GetStartedProps) {
+  const [hidden] = useFeedbackFlag("hidden")
+  const [seen, markSeen] = useFeedbackFlag("visited")
+  const [firstVisit] = useState(!seen)
+  useEffect(() => { if (!seen) markSeen(true) }, [seen, markSeen])
+  useOnboardingMilestone("guide.open", true)
+  useOnboardingMilestone("guide.folder_ready", projectName !== null)
   return (
     <section aria-labelledby="get-started-title" className="relative flex flex-col gap-3 rounded-xl border bg-card/40 p-4 pr-10">
       <div className="flex flex-col gap-1">
@@ -41,15 +50,19 @@ export function GetStarted({ agent, projectName, folderButton, onCheckAgents, on
         </Step>
         <Step done={false} title="Send your first task" detail="Describe it below, or start with an example." />
       </ol>
-      <a
-        href={FIRST_SESSION_GUIDE_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex w-fit items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-      >
-        Read the first-session guide
-        <ExternalLink className="size-3" aria-hidden="true" />
-      </a>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+        <a
+          href={FIRST_SESSION_GUIDE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex w-fit items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        >
+          Read the first-session guide
+          <ExternalLink className="size-3" aria-hidden="true" />
+        </a>
+        {!hidden && <button type="button" className="hover:text-foreground hover:underline" onClick={openFeedback}>Talk to the developer</button>}
+        {firstVisit && <QuickFeedback topic="trial" />}
+      </div>
       <Button
         variant="ghost"
         size="icon-xs"
