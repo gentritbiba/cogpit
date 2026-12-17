@@ -11,6 +11,7 @@ mod capture;
 mod display;
 mod input;
 mod permission;
+mod power;
 mod skydive;
 
 use std::ffi::CStr;
@@ -30,6 +31,7 @@ use crate::types::{BackendStatus, CaptureOptions, DisplayInfo, PermissionKind};
 use capture::ScreenCaptureKit;
 use input::Injector;
 use permission::Permissions;
+use power::Activity;
 
 pub fn open(context: &BackendContext) -> Opened {
     let sck = ScreenCaptureKit::load().map_err(OpenError::Unavailable)?;
@@ -39,6 +41,7 @@ pub fn open(context: &BackendContext) -> Opened {
         permissions: Permissions::new(state_dir),
         injector: Mutex::new(None),
         clipboard: Mutex::new(()),
+        activity: Activity::default(),
     }))
 }
 
@@ -50,6 +53,7 @@ struct MacBackend {
     injector: Mutex<Option<Injector>>,
     /// Holds Cogpit's reads off its own clear-then-write of the pasteboard.
     clipboard: Mutex<()>,
+    activity: Activity,
 }
 
 impl MacBackend {
@@ -97,6 +101,7 @@ impl Backend for MacBackend {
             return Err(ScreenError::Permission(self.permissions.capture_reason()));
         }
         let target = display::find(display)?;
+        display::awake(target.id)?;
         match self.sck.start(&target, options) {
             Ok(stream) => Ok(Box::new(stream)),
             Err(ScreenError::Permission(_)) => {
@@ -116,6 +121,20 @@ impl Backend for MacBackend {
         injector
             .get_or_insert_with(Injector::new)
             .inject(&target, event)
+    }
+
+    /// `IOPMAssertionDeclareUserActivity`, confirmed by `CGDisplayIsAsleep`.
+    fn wake(&self, display: &str) -> Result<(), ScreenError> {
+        let target = display::find(display)?;
+        self.activity.declare(target.id)
+    }
+
+    fn release(&self) {
+        self.activity.end();
+    }
+
+    fn shutdown(&self) {
+        self.activity.end();
     }
 
     fn request_permission(&self, kind: PermissionKind) -> Result<BackendStatus, ScreenError> {

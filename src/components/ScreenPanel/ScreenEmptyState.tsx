@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { ArrowUpCircle, Eye, Lock, MonitorOff, MonitorSmartphone, MousePointer2, RefreshCw, ShieldAlert, Unplug } from "lucide-react"
+import { ArrowUpCircle, Eye, Lock, MonitorOff, MonitorSmartphone, Moon, MousePointer2, RefreshCw, ShieldAlert, Sun, Unplug } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Empty,
@@ -205,6 +205,37 @@ export function ScreenUnavailable({ reason, onRetry }: { reason: string | undefi
       actions={<Button variant="outline" size="sm" onClick={onRetry}><RefreshCw data-icon="inline-start" />Check again</Button>}
     >
       {reason ?? "Cogpit found no screen it can capture on this machine."}
+    </State>
+  )
+}
+
+/**
+ * The display is switched off to save power. Waking it only turns it on, so
+ * anyone who may watch can: `onWake` answers an error to show, or null.
+ */
+export function ScreenAsleep({ message, onWake }: { message: string; onWake: () => Promise<string | null> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function wake(): Promise<void> {
+    setBusy(true)
+    setError(await onWake())
+    setBusy(false)
+  }
+
+  return (
+    <State
+      icon={<Moon />}
+      title="The display is asleep"
+      actions={<>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void wake()}>
+          {busy ? <Spinner data-icon="inline-start" /> : <Sun data-icon="inline-start" />}
+          Wake display
+        </Button>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </>}
+    >
+      {message} Waking it turns the screen on; it clicks and types nothing.
     </State>
   )
 }

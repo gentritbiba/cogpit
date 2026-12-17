@@ -1,7 +1,8 @@
 //! The test backend: two synthetic displays whose frames change when input
 //! arrives (they draw the pointer, the typed text and an event log), an
-//! in-memory clipboard, and a record of every injected event for tests to
-//! check. Chosen only by the boot config (`screenBackend: "fake"`).
+//! in-memory clipboard, a record of every injected event for tests to
+//! check, and displays that sleep until woken. Chosen only by the boot
+//! config (`screenBackend: "fake"`).
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,6 +68,9 @@ struct FakeState {
     clipboard: Option<String>,
     /// Bumped per display each time the person stops its open captures.
     stops: [u64; 2],
+    /// Displays switched off to save power.
+    asleep: [bool; 2],
+    wakes: usize,
 }
 
 #[derive(Default)]
@@ -136,6 +140,26 @@ impl FakeBackend {
         Ok(())
     }
 
+    /// Switches `display` (every display without one) off to save power:
+    /// its captures, open and new, answer [`ScreenError::Asleep`] until it
+    /// is woken.
+    pub fn sleep(&self, display: Option<&str>) -> Result<(), ScreenError> {
+        let only = display.map(|display| self.index(display)).transpose()?;
+        let mut state = self.shared.lock();
+        for (index, asleep) in state.asleep.iter_mut().enumerate() {
+            if only.is_none_or(|only| only == index) {
+                *asleep = true;
+            }
+        }
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
+    /// How many times a display was woken from sleep.
+    pub fn wakes(&self) -> usize {
+        self.shared.lock().wakes
+    }
+
     fn index(&self, display: &str) -> Result<usize, ScreenError> {
         DISPLAYS
             .iter()
@@ -176,7 +200,13 @@ impl Backend for FakeBackend {
         _options: &CaptureOptions,
     ) -> Result<Box<dyn Capture>, ScreenError> {
         let index = self.index(display)?;
-        let stops = self.shared.lock().stops[index];
+        let stops = {
+            let state = self.shared.lock();
+            if state.asleep[index] {
+                return Err(asleep(index));
+            }
+            state.stops[index]
+        };
         self.shared.captures.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(FakeCapture {
             shared: self.shared.clone(),
@@ -228,6 +258,17 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
+    fn wake(&self, display: &str) -> Result<(), ScreenError> {
+        let index = self.index(display)?;
+        let mut state = self.shared.lock();
+        if std::mem::take(&mut state.asleep[index]) {
+            state.wakes += 1;
+            state.versions[index] += 1;
+        }
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
     fn release(&self) {
         let takes = *self
             .shared
@@ -255,13 +296,18 @@ impl Capture for FakeCapture {
             .shared
             .changed
             .wait_timeout_while(state, timeout, |state| {
-                state.stops[index] == stops && Some(state.versions[index]) == seen
+                state.stops[index] == stops
+                    && !state.asleep[index]
+                    && Some(state.versions[index]) == seen
             })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.stops[index] != stops {
             return Err(ScreenError::Stopped(
                 "The person at this computer stopped the capture".into(),
             ));
+        }
+        if state.asleep[index] {
+            return Err(asleep(index));
         }
         if Some(state.versions[index]) == seen {
             return Ok(None);
@@ -275,6 +321,13 @@ impl Drop for FakeCapture {
     fn drop(&mut self) {
         self.shared.captures.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+fn asleep(index: usize) -> ScreenError {
+    ScreenError::Asleep(format!(
+        "The display {} is switched off to save power; wake it to show it again",
+        DISPLAYS[index].id
+    ))
 }
 
 fn describe(event: &InputEvent, display: &FakeDisplay) -> String {
@@ -460,6 +513,53 @@ mod tests {
             .unwrap();
         assert!(first.next_frame(NO_WAIT).unwrap().is_some());
         assert!(second.next_frame(NO_WAIT).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_sleeping_display_answers_asleep_until_woken() {
+        let fake = Arc::new(FakeBackend::new());
+        let mut capture = fake
+            .open_capture("fake-1", &CaptureOptions::default())
+            .unwrap();
+        capture.next_frame(NO_WAIT).unwrap();
+        let sleeper = {
+            let fake = fake.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                fake.sleep(Some("fake-1")).unwrap();
+            })
+        };
+        // An open capture hears it at once.
+        let error = capture.next_frame(Duration::from_secs(10)).unwrap_err();
+        sleeper.join().unwrap();
+        assert!(matches!(error, ScreenError::Asleep(_)), "{error:?}");
+        assert_eq!(error.code(), "SCREEN_DISPLAY_ASLEEP");
+        assert!(matches!(
+            fake.open_capture("fake-1", &CaptureOptions::default()),
+            Err(ScreenError::Asleep(_))
+        ));
+        // The other display is awake.
+        let mut other = fake
+            .open_capture("fake-2", &CaptureOptions::default())
+            .unwrap();
+        assert!(other.next_frame(NO_WAIT).unwrap().is_some());
+
+        fake.wake("fake-1").unwrap();
+        fake.wake("fake-1").unwrap();
+        assert_eq!(fake.wakes(), 1);
+        let mut capture = fake
+            .open_capture("fake-1", &CaptureOptions::default())
+            .unwrap();
+        assert!(capture.next_frame(NO_WAIT).unwrap().is_some());
+        assert!(matches!(
+            fake.wake("nope"),
+            Err(ScreenError::DisplayNotFound(_))
+        ));
+        fake.sleep(None).unwrap();
+        assert!(matches!(
+            capture.next_frame(NO_WAIT),
+            Err(ScreenError::Asleep(_))
+        ));
     }
 
     #[test]

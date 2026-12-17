@@ -12,6 +12,7 @@ use self::capture::{OutputCapture, Protocol};
 use self::client::Client;
 use self::clipboard::DataControl;
 use self::input::Input;
+use self::power::Power;
 use super::session::GraphicalSession;
 use super::{Backend, BackendContext, Capture, OpenError, Opened};
 use crate::error::ScreenError;
@@ -26,8 +27,11 @@ mod image;
 mod input;
 mod keymap;
 mod output;
+mod power;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+/// A display Cogpit woke goes back off once no capture of it ran this long.
+const PUT_BACK_AFTER: Duration = Duration::from_secs(60);
 /// How long asking for capture permission waits for Hyprland's prompt to show.
 const PERMISSION_PROBE: Duration = Duration::from_secs(1);
 /// How long `status` waits for Hyprland's IPC.
@@ -36,12 +40,20 @@ const HYPRLAND_IPC: Duration = Duration::from_millis(300);
 /// `NotApplicable` when the compositor lacks the protocols, so selection
 /// tries the portal next.
 pub fn open(session: &GraphicalSession, _context: &BackendContext) -> Opened {
-    open_with(session, Protocol::Ext)
+    open_with(session, Protocol::Ext, PUT_BACK_AFTER, true)
+        .map(|backend| Arc::new(backend) as Arc<dyn Backend>)
 }
 
 /// Opens the backend capturing with `protocol` where the compositor offers
-/// it (tests prove both).
-fn open_with(session: &GraphicalSession, protocol: Protocol) -> Opened {
+/// it (tests prove both), putting woken displays back after
+/// `put_back_after`, and watching for activity only with `idle_notify`
+/// (tests prove a compositor without it).
+fn open_with(
+    session: &GraphicalSession,
+    protocol: Protocol,
+    put_back_after: Duration,
+    idle_notify: bool,
+) -> Result<WlrBackend, OpenError> {
     let Some(socket) = &session.wayland else {
         return Err(OpenError::NotApplicable(
             "there is no Wayland display".into(),
@@ -85,22 +97,28 @@ fn open_with(session: &GraphicalSession, protocol: Protocol) -> Opened {
             .as_deref()
             .and_then(|runtime| hyprland::instance_dir(runtime, socket));
     }
+    if !idle_notify {
+        client.globals.idle = None;
+    }
     let protocol = match protocol {
         Protocol::Ext if client.globals.ext_capture.is_none() => Protocol::Screencopy,
         Protocol::Screencopy if client.globals.screencopy.is_none() => Protocol::Ext,
         protocol => protocol,
     };
-    Ok(Arc::new(WlrBackend {
-        client: Arc::new(client),
+    let client = Arc::new(client);
+    Ok(WlrBackend {
+        power: Power::new(client.clone(), put_back_after),
+        client,
         input: Mutex::new(Input::default()),
         protocol,
-    }))
+    })
 }
 
 struct WlrBackend {
     client: Arc<Client>,
     input: Mutex<Input>,
     protocol: Protocol,
+    power: Arc<Power>,
 }
 
 impl WlrBackend {
@@ -159,14 +177,16 @@ impl Backend for WlrBackend {
         options: &CaptureOptions,
     ) -> Result<Box<dyn Capture>, ScreenError> {
         let (_, output) = self.client.output(display)?;
-        let capture = OutputCapture::open(
-            self.client.clone(),
-            display,
-            output.proxy,
-            self.protocol,
-            options,
-        )?;
-        Ok(Box::new(capture))
+        self.power.watched(display, || {
+            let capture = OutputCapture::open(
+                self.client.clone(),
+                display,
+                output.proxy,
+                self.protocol,
+                options,
+            )?;
+            Ok(Box::new(capture))
+        })
     }
 
     fn inject(&self, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
@@ -183,6 +203,20 @@ impl Backend for WlrBackend {
             }
         }
         Ok(self.status())
+    }
+
+    /// `wlr-output-power-management`'s `set_mode(on)`, confirmed by its
+    /// `mode` event; put back as [`power`] says.
+    fn wake(&self, display: &str) -> Result<(), ScreenError> {
+        self.power.wake(display)
+    }
+
+    fn release(&self) {
+        self.power.release();
+    }
+
+    fn shutdown(&self) {
+        self.power.shutdown();
     }
 
     fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {
@@ -210,8 +244,13 @@ mod desktop_tests {
     use super::*;
 
     fn backend(protocol: Protocol) -> Arc<dyn Backend> {
-        match open_with(&GraphicalSession::discover(), protocol) {
-            Ok(backend) => backend,
+        match open_with(
+            &GraphicalSession::discover(),
+            protocol,
+            PUT_BACK_AFTER,
+            true,
+        ) {
+            Ok(backend) => Arc::new(backend),
             Err(error) => panic!("the wlr backend did not open: {error:?}"),
         }
     }
@@ -279,6 +318,295 @@ mod desktop_tests {
         // The source the compositor selected last must still be alive.
         let got = backend.clipboard_get().unwrap().unwrap();
         assert!(texts.contains(&got), "{got:?}");
+    }
+
+    /// Sway's IPC, as an idle daemon would switch outputs off.
+    fn sway(command: &str) -> String {
+        let output = std::process::Command::new("swaymsg")
+            .args(command.split(' '))
+            .output()
+            .expect("swaymsg runs");
+        assert!(output.status.success(), "swaymsg {command}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn sway_power(display: &str) -> bool {
+        let outputs: serde_json::Value = serde_json::from_str(&sway("-t get_outputs")).unwrap();
+        outputs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|output| output["name"] == display)
+            .unwrap_or_else(|| panic!("no output {display}"))["power"]
+            .as_bool()
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_wakes_a_display_switched_off_to_save_power() {
+        let backend = backend(Protocol::Ext);
+        let display = primary(backend.as_ref());
+        sway(&format!("output {} power off", display.id));
+        assert!(!sway_power(&display.id));
+        let mut capture = backend
+            .open_capture(&display.id, &CaptureOptions::default())
+            .unwrap();
+        let error = (0..20)
+            .find_map(|_| capture.next_frame(Duration::from_millis(500)).err())
+            .expect("a capture of a display switched off fails");
+        assert!(matches!(error, ScreenError::Asleep(_)), "{error:?}");
+        drop(capture);
+
+        backend.wake(&display.id).unwrap();
+        assert!(sway_power(&display.id));
+        // Awake already: nothing to do.
+        backend.wake(&display.id).unwrap();
+        assert!(sway_power(&display.id));
+        assert!(matches!(
+            backend.wake("no-such-output"),
+            Err(ScreenError::DisplayNotFound(_))
+        ));
+    }
+
+    fn backend_with(put_back_after: Duration, idle_notify: bool) -> Arc<WlrBackend> {
+        let session = GraphicalSession::discover();
+        match open_with(&session, Protocol::Ext, put_back_after, idle_notify) {
+            Ok(backend) => Arc::new(backend),
+            Err(error) => panic!("the wlr backend did not open: {error:?}"),
+        }
+    }
+
+    /// Switches the primary display off as an idle daemon would, then wakes it.
+    fn asleep_then_woken(backend: &dyn Backend) -> String {
+        let display = primary(backend).id;
+        sway(&format!("output {display} power off"));
+        assert!(!sway_power(&display));
+        backend.wake(&display).unwrap();
+        assert!(sway_power(&display));
+        display
+    }
+
+    fn eventually(within: Duration, check: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        check()
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_puts_a_display_it_woke_back_once_nothing_captures_it() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        let display = asleep_then_woken(backend.as_ref());
+        let capture = backend
+            .open_capture(&display, &CaptureOptions::default())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(sway_power(&display), "put back while a capture ran");
+        drop(capture);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(sway_power(&display), "put back before its time");
+        assert!(eventually(Duration::from_secs(3), || !sway_power(&display)));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_leaves_a_display_it_woke_on_once_the_person_is_active() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        let person = self::backend(Protocol::Ext);
+        let display = asleep_then_woken(backend.as_ref());
+        // The person's pointer, from another connection, right after the wake.
+        person
+            .inject(&display, &InputEvent::Move { x: 0.3, y: 0.3 })
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(sway_power(&display));
+        backend.release();
+        assert!(sway_power(&display), "release put back a display in use");
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_a_put_back_held_up_while_the_person_acts_leaves_the_display_on() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        let person = self::backend(Protocol::Ext);
+        let display = asleep_then_woken(backend.as_ref());
+        std::thread::sleep(Duration::from_millis(500));
+        // The put-back falls due while the power control is held up...
+        let slow = backend.client.power_control_held();
+        std::thread::sleep(Duration::from_millis(1000));
+        // ...and the person acts meanwhile.
+        person
+            .inject(&display, &InputEvent::Move { x: 0.6, y: 0.6 })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(slow);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(sway_power(&display));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_never_puts_back_a_display_that_was_already_on() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        let display = primary(backend.as_ref()).id;
+        sway(&format!("output {display} power on"));
+        backend.wake(&display).unwrap();
+        backend.wake(&display).unwrap();
+        // A capture that ends starts the put-back clock of a woken display.
+        let mut capture = backend
+            .open_capture(&display, &CaptureOptions::default())
+            .unwrap();
+        assert!(
+            capture
+                .next_frame(Duration::from_secs(5))
+                .unwrap()
+                .is_some()
+        );
+        drop(capture);
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(sway_power(&display), "put back by the timer");
+        backend.release();
+        assert!(sway_power(&display), "put back by a release");
+        backend.shutdown();
+        assert!(sway_power(&display), "put back by the shutdown");
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_leaves_a_display_it_woke_on_without_idle_notify() {
+        let backend = backend_with(Duration::from_secs(1), false);
+        let display = asleep_then_woken(backend.as_ref());
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(sway_power(&display));
+        backend.release();
+        assert!(sway_power(&display));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_puts_displays_it_woke_back_when_sharing_goes_off_and_at_shutdown() {
+        let backend = backend_with(PUT_BACK_AFTER, true);
+        let display = asleep_then_woken(backend.as_ref());
+        backend.release();
+        assert!(!sway_power(&display));
+        // Waking works again after a release.
+        backend.wake(&display).unwrap();
+        assert!(sway_power(&display));
+        backend.shutdown();
+        assert!(!sway_power(&display));
+        sway(&format!("output {display} power on"));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_power_checks_never_make_a_wake_fail() {
+        let socket = GraphicalSession::discover()
+            .wayland
+            .expect("a Wayland display");
+        let client = Arc::new(Client::connect(&socket, OPEN_TIMEOUT).unwrap());
+        let display = primary(self::backend(Protocol::Ext).as_ref()).id;
+        let (_, output) = client.output(&display).unwrap();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // A capture asking whether its display is on, over and over.
+        let checker = {
+            let (client, output, done) = (client.clone(), output.proxy.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !done.load(Ordering::SeqCst) {
+                    client.powered(&output, Duration::from_secs(2));
+                }
+            })
+        };
+        for round in 0..40 {
+            let on = round % 2 == 1;
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            if let Err(error) = client.set_power(&display, &output.proxy, on, deadline, || true) {
+                done.store(true, Ordering::SeqCst);
+                panic!("round {round}: {error}");
+            }
+        }
+        done.store(true, Ordering::SeqCst);
+        checker.join().unwrap();
+        assert!(sway_power(&display));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_a_capture_opening_as_a_woken_display_goes_back_is_never_left_frozen() {
+        let backend = backend_with(Duration::from_secs(1), true);
+        for offset in [900, 980, 1000, 1020, 1100] {
+            let display = asleep_then_woken(backend.as_ref());
+            std::thread::sleep(Duration::from_millis(offset));
+            let mut capture = backend
+                .open_capture(&display, &CaptureOptions::default())
+                .unwrap();
+            let mut asleep = false;
+            for _ in 0..6 {
+                match capture.next_frame(Duration::from_millis(500)) {
+                    Err(ScreenError::Asleep(_)) => asleep = true,
+                    Err(error) => panic!("{offset} ms: {error:?}"),
+                    Ok(_) => {}
+                }
+            }
+            // Either the capture kept it on, or it opened after and says so.
+            assert!(
+                sway_power(&display) || asleep,
+                "{offset} ms: off under a capture"
+            );
+            drop(capture);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_a_wake_under_way_when_the_core_stops_is_put_back() {
+        let backend = backend_with(PUT_BACK_AFTER, true);
+        let display = primary(backend.as_ref()).id;
+        sway(&format!("output {display} power off"));
+        let waking = {
+            let (backend, display) = (backend.clone(), display.clone());
+            std::thread::spawn(move || backend.wake(&display))
+        };
+        std::thread::sleep(Duration::from_millis(1));
+        backend.shutdown();
+        let woken = waking.join().unwrap();
+        assert!(!sway_power(&display), "left on after shutdown ({woken:?})");
+        assert!(matches!(
+            backend.wake(&display),
+            Err(ScreenError::Unavailable(_))
+        ));
+        sway(&format!("output {display} power on"));
+    }
+
+    #[test]
+    #[ignore = "needs Sway; switches its primary output off and on"]
+    fn wlr_a_wake_held_up_past_the_shutdown_never_turns_the_display_on() {
+        let backend = backend_with(PUT_BACK_AFTER, true);
+        let display = primary(backend.as_ref()).id;
+        sway(&format!("output {display} power off"));
+        // A compositor slow to hand out the power control.
+        let slow = backend.client.power_control_held();
+        let waking = {
+            let (backend, display) = (backend.clone(), display.clone());
+            std::thread::spawn(move || backend.wake(&display))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let stopping = std::time::Instant::now();
+        backend.shutdown();
+        assert!(stopping.elapsed() < Duration::from_secs(1));
+        drop(slow);
+        let woken = waking.join().unwrap();
+        assert!(
+            matches!(woken, Err(ScreenError::Unavailable(_))),
+            "{woken:?}"
+        );
+        assert!(!sway_power(&display));
+        sway(&format!("output {display} power on"));
     }
 
     #[test]

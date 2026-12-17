@@ -373,6 +373,18 @@ export async function writeScreenClipboard(text: string, caller: ScreenCaller): 
   noteAgent(caller, admitted, true, { summary: "Replaced the clipboard" })
 }
 
+/**
+ * Turn on a display switched off to save power (`SCREEN_DISPLAY_ASLEEP`). It
+ * shows the screen and types or clicks nothing, so view only allows it; the
+ * caller counts as watching, and the panel captions the wake.
+ */
+export async function wakeScreenDisplay(display: string | undefined, caller: ScreenCaller): Promise<void> {
+  requireScreenMode("view")
+  const admitted = screenAdmission()
+  await core("POST", "/wake", display === undefined ? {} : { display }, { admitted, needed: "view", sent: () => noteAgent(caller, admitted) })
+  noteAgent(caller, admitted, false, { summary: "Woke the display" })
+}
+
 /** Stop: every screen socket closes and sharing turns off until a person turns it on again. */
 export async function stopScreenSharing(): Promise<void> {
   await setScreenMode("off", { code: "SCREEN_DISABLED", message: SCREEN_DISABLED_MESSAGE })

@@ -68,8 +68,8 @@ of the machine the window is on: this computer, or the device you switched to.
     yours, where the platform offers its clipboard.
 - **Who is on the screen.** A row under the toolbar lists everyone watching or
   controlling it right now: people with the panel open (and the device they came
-  from), and anything that took a screenshot, sent input or used the clipboard
-  in the last 30 seconds: an agent by its session's title, any other caller by
+  from), and anything that took a screenshot, woke a display, sent input or used
+  the clipboard in the last 30 seconds: an agent by its session's title, any other caller by
   the device, user or computer it came from.
 - **What the agent did.** An agent's latest action on the screen shows as a
   caption over the picture for a few seconds.
@@ -83,15 +83,39 @@ When there is nothing to show, the panel says why and what to do:
 | This screen can't be shared | The reason comes from the computer, for example a desktop without screen-copy support, or Cogpit running outside your desktop session. The panel checks again by itself. |
 | This machine needs an update | The device runs a Cogpit from before Screen. Update it. |
 | Lost the connection | Cogpit keeps retrying; Try again retries at once. |
+| The display is asleep | The display is switched off to save power. **Wake display** turns it on and connects again (see below). |
+
+### Waking a display
+
+A display switched off to save power shows nothing. **Wake display** in the
+panel, or `cogpit-session screen wake` for agents, turns it on. It only turns
+the screen on: nothing is clicked or typed, so View only allows it, and anyone
+who may watch the screen can do it. It counts as watching the screen, and the
+panel's caption says "Woke the display".
+
+How it is turned on, and when it goes off again, depends on the computer:
+
+- **Hyprland, Sway and other wlroots desktops**: Cogpit switches the display on
+  itself. A desktop that turns displays off when idle would not turn it off
+  again until someone used the computer and it went idle once more, so Cogpit
+  turns it back off once nothing has shown it for a minute, or when sharing
+  turns off, unless someone used the computer meanwhile. On a desktop that
+  cannot tell Cogpit about that, it stays on.
+- **X11**: the display is woken and the screen saver reset; the desktop's own
+  timeouts turn it off again later.
+- **macOS and Windows**: Cogpit reports activity, as a person would, which
+  wakes the display; it sleeps again on its own schedule.
+- **GNOME and KDE**: Cogpit cannot wake the display there; a wake answers that
+  it is not supported.
 
 ## Agents
 
 Agents use the screen through `cogpit-session screen`: `status`, `shot`,
-`click`, `move`, `drag`, `scroll`, `type`, `key` and `clipboard`, with
+`wake`, `click`, `move`, `drag`, `scroll`, `type`, `key` and `clipboard`, with
 `--device NAME` for a hub device. `shot` saves a screenshot on the agent's
 machine and prints its path and size; coordinates for the other commands are
 pixels of that screenshot. Agents follow the same setting as people: nothing
-while it is off, screenshots only in View only. The Cogpit agent skill's
+while it is off, screenshots and waking a display only in View only. The Cogpit agent skill's
 `references/screen.md` has the details.
 
 ## When someone is on your screen
@@ -132,7 +156,7 @@ the picture includes the pointer.
   choose **Ask for screen capture** again. A Hyprland rule that blocks virtual
   keyboards silently mutes Cogpit's keys.
 - A display switched off to save power cannot be shown until it wakes; the
-  panel says so.
+  panel says so and offers **Wake display** (see Waking a display).
 - Cogpit reads the keyboard layout when it first uses the screen. After
   switching layouts, restart Cogpit.
 

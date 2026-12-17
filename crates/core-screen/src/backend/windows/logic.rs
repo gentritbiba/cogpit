@@ -75,6 +75,17 @@ pub fn move_stroke(x: i32, y: i32, desktop: Area) -> Stroke {
     }
 }
 
+/// A relative move of no distance: input that wakes the monitors and
+/// restarts the idle timer without moving the pointer.
+pub fn wake_stroke() -> Stroke {
+    Stroke::Mouse {
+        dx: 0,
+        dy: 0,
+        data: 0,
+        flags: MOUSEEVENTF_MOVE,
+    }
+}
+
 /// Windows reads injected buttons as physical ones, so with the buttons
 /// swapped for a left hand, the primary button is the right one.
 pub fn button_stroke(button: Button, action: Action, swapped: bool) -> Stroke {
@@ -461,6 +472,19 @@ mod tests {
         assert_eq!(absolute(-5000, 0, 1920), absolute(0, 0, 1920));
         assert_eq!(absolute(5000, 0, 1920), absolute(1919, 0, 1920));
         assert_eq!(absolute(3, 0, 1), 0);
+    }
+
+    #[test]
+    fn waking_is_a_relative_move_of_no_distance() {
+        assert_eq!(
+            wake_stroke(),
+            Stroke::Mouse {
+                dx: 0,
+                dy: 0,
+                data: 0,
+                flags: MOUSEEVENTF_MOVE,
+            }
+        );
     }
 
     #[test]
