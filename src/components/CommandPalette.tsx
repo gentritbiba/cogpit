@@ -1,3 +1,4 @@
+import { openFeedback } from "@/components/feedback/preferences"
 import { type ComponentType } from "react"
 import { defaultFilter, useCommandState } from "cmdk"
 import {
@@ -452,6 +453,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       Keyboard,
       props.onOpenKeyboardShortcuts,
     ),
+    helpAction("feedback", "Talk to the developer", "contact feedback suggestion message", MessageSquare, openFeedback),
     helpAction(
       "report-issue",
       "Report an issue",

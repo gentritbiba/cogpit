@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils"
 import { ProcessPanel } from "@/components/ProcessPanel"
 import { OpenSessionBackgroundServers } from "@/components/stats/BackgroundServers"
 import { UndoConfirmDialog } from "@/components/UndoConfirmDialog"
+import { FeedbackHost } from "@/components/feedback/FeedbackHost"
 import { SetupScreen } from "@/components/SetupScreen"
 import { QueuedTurns } from "@/components/QueuedTurns"
 import { TodoProgressPanel } from "@/components/TodoProgressPanel"
@@ -960,6 +961,7 @@ export default function App() {
     >
       <BrowserTargetProvider sessionId={sessionId} open={can("browser") && !previewSessionId ? openProjectWorkspacePanel : undefined}>
         {node}
+        <FeedbackHost />
       </BrowserTargetProvider>
     </OpenSessionProvider>
   )

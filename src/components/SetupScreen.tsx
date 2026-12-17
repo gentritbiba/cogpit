@@ -18,6 +18,7 @@ import { useAgentCheck } from "@/hooks/useAgentCheck"
 import { useConfigValidation } from "@/hooks/useConfigValidation"
 import { soleDescriptorWhere } from "@/lib/agents"
 import { authFetch } from "@/lib/auth"
+import { useOnboardingMilestone } from "@/hooks/useOnboardingMilestone"
 import { agentReadiness, canContinueSetup } from "../../shared/contracts/agentCheck"
 
 interface SetupScreenProps {
@@ -126,6 +127,7 @@ export function SetupScreen({ onConfigured }: SetupScreenProps) {
   const [continueError, setContinueError] = useState<string | null>(null)
   const agents = check.agents ?? []
   const canContinue = canContinueSetup(agents)
+  useOnboardingMilestone("setup.blocked", !!check.agents && !check.checking && !check.error && !canContinue)
   const anyReady = agents.some((agent) => agentReadiness(agent) === "ready")
 
   const handleContinue = useCallback(async () => {

@@ -5,7 +5,7 @@ import type { BrowserWindow } from "electron"
  * Each is registered once the part of the app that handles it has mounted, so
  * its presence doubles as the "ready" ack.
  */
-export type RendererHook = "__cogpitRevealSession" | "__cogpitOpenKeyboardShortcuts"
+export type RendererHook = "__cogpitRevealSession" | "__cogpitOpenKeyboardShortcuts" | "__cogpitOpenFeedback"
 
 /** How long a call keeps retrying to reach a renderer that is still booting. */
 const RETRY_ATTEMPTS = 20

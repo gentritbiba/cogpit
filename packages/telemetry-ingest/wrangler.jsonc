@@ -10,5 +10,9 @@
   // Optional raw copy of every accepted batch. Create the bucket first:
   //   bunx wrangler@4 r2 bucket create cogpit-telemetry-archive
   "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "cogpit-telemetry-archive" }],
-  "observability": { "enabled": true }
+  "ratelimits": [
+    { "name": "FEEDBACK_LIMIT", "namespace_id": "71904", "simple": { "limit": 10, "period": 60 } }
+  ],
+  // Invocation logs can capture request headers on both endpoints.
+  "observability": { "enabled": false }
 }

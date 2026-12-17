@@ -28,7 +28,19 @@ The events themselves:
 | `agent.error` | An agent fails to start or a turn fails | The agent, whether it was the start or a turn, the kind of failure (such as not installed, not signed in, or a model that is not available) and its HTTP status code |
 | `usage.daily` | Once a day, for the day before | For each agent and model: input, cached input, cache write, output and reasoning tokens, number of responses and sessions, and the estimated cost |
 | `feature.used` | You use a feature such as branching a session, answering a permission, sharing a session, opening the Browser panel, saving settings, changing or stopping screen sharing, managing automations or worktrees, or a `cogpit-session` command (including `skydive`, without the instructions) | The feature's name and which kind of client used it |
+| `feedback.choice` | Only when you tap an optional answer with usage data on | One `choice` code from the list below |
 | `screen.started` | Someone starts watching or controlling this computer's screen: each Screen panel connection, or the first screenshot, display wake, input, Skydive or clipboard request from an agent or other caller after 30 seconds without one | Whether it was a person or an agent, whether it came through another computer acting as a hub, and which screen backend the computer uses (such as `wlr`, `x11`, `macos` or `windows`) |
+
+Onboarding counts three more `feature.used` names once per page load per device. `setup.blocked`
+means a completed setup check found no runnable agent. `guide.open` means
+the Get started checklist appeared. `guide.folder_ready` means it had a
+folder, including an automatic selection. No folder name or path is sent.
+
+The Windows answers are works in PowerShell (`win_shell`), works only in WSL
+(`win_wsl`) and neither (`win_neither`). The first-visit answers are expected
+built-in AI (`trial_ai`), need setup help (`trial_setup`) and wanted a demo
+(`trial_demo`). Opening or dismissing these questions sends no answer or event.
+Settings → General can hide feedback links without changing usage data.
 
 Token counts and turns cover only sessions you started or messaged from Cogpit, never agent
 work you ran elsewhere. They start from the day Cogpit first sent usage data and are never sent
@@ -38,7 +50,7 @@ Model names are sent only when they are a vendor's public model name, such as
 `claude-opus-5-5` or `gpt-5.5-codex`. Any other name, for example a local or fine-tuned model,
 is sent as `other`.
 
-## What is never sent
+## What usage data never includes
 
 - prompts, replies, tool inputs or their output
 - code, file contents, file or folder names, paths, project or repository names, branch names
@@ -56,14 +68,18 @@ a short word such as a model name. Anything else is dropped.
 
 Cogpit sends events to `telemetry.cogpit.dev`, a service Cogpit runs on Cloudflare. It reads
 your country and region from Cloudflare's view of the connection, keeps a copy of each event,
-and forwards the events to PostHog for analysis. It never stores or forwards your IP address,
-and PostHog's own location lookup is turned off. Events are anonymous: PostHog keeps no person
-profile for them.
+and forwards the events to PostHog for analysis. PostHog's location lookup is off and
+it keeps no person profile for these events.
+
+Cloudflare processes your IP to handle the connection. The Worker disables
+observability, including invocation logs, for both usage data and direct messages.
+It does not save request headers or include your IP in stored records, alerts or
+events sent to PostHog.
 
 ## Turn it off
 
 Set `COGPIT_TELEMETRY=0`, or the common `DO_NOT_TRACK=1`, in the environment Cogpit starts in.
-While it is off Cogpit sends nothing and writes no usage data file.
+While it is off Cogpit sends no usage data and writes no usage data file. You can still send a direct message below.
 
 - **Desktop app:** set it where the app can see it. On macOS and Linux that is your login
   environment, such as `~/.profile`, then log out and in again, or start the app from a terminal
@@ -83,3 +99,22 @@ remembers which sessions you used from Cogpit and when their last reported turn 
 their tokens and turns are counted once. That list never leaves your computer, and entries
 older than 45 days are dropped. Deleting the file gives the
 install a new ID.
+
+## Direct messages to the developer
+
+“Talk to the developer” is separate from usage data. Only pressing Send sends
+your message, an optional reply email, and, if checked, the displayed Cogpit
+version, system name, kernel version and processor architecture of the
+computer running Cogpit. Leave out secrets. Cogpit attaches no logs, paths,
+conversation content, install ID or account details. This works with usage
+data off.
+
+Each Cogpit server forwards one message at a time and allows three attempts
+per rolling minute. It remembers only timing and whether a send is in progress.
+If the Worker asks it to slow down, it pauses submissions for a minute.
+
+Your Cogpit server forwards it to `https://telemetry.cogpit.dev/v1/feedback`.
+The Worker adds the time and country, stores it in private Cloudflare R2
+under `feedback/` for 90 days, where the developer reads it. An optional
+alert to the developer carries only the storage key. Direct messages never go to PostHog. If you include an email, the developer can
+reply by email.

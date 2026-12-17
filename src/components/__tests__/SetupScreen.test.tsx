@@ -31,6 +31,8 @@ function respond(body: unknown, status = 200) {
 function serve(checks: AgentCheck[][], detect: { status: number; body: unknown } = { status: 200, body: { success: true } }) {
   let call = 0
   mocks.authFetch.mockImplementation((url: string) => {
+    if (url === "/api/telemetry/feature") return respond({ recorded: true })
+    if (url === "/api/feedback") return respond({ usageData: false })
     if (url === "/api/agent-check") {
       const agents = checks[Math.min(call++, checks.length - 1)]
       return respond({ agents, checkedAt: "2026-11-04T00:00:00.000Z" })
@@ -61,6 +63,10 @@ describe("SetupScreen", () => {
     expect(screen.getAllByRole("link", { name: /Install guide/ })[1]).toHaveAttribute("href", MISSING_CODEX.install.page)
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
     expect(screen.getByText("Install one of these, then select Check again.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled())
+    const reports = mocks.authFetch.mock.calls.filter(([url]) => url === "/api/telemetry/feature")
+    expect(reports.map(([, init]) => JSON.parse(init.body))).toEqual([{ feature: "setup.blocked" }])
   })
 
   it("lets a person with only the bundled copy continue, and tells them how to sign in", async () => {

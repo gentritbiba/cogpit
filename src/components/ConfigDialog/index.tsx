@@ -1,3 +1,4 @@
+import { openFeedback, useFeedbackFlag } from "@/components/feedback/preferences"
 import { lazy, Suspense, useState, useCallback, useEffect } from "react"
 import {
   Puzzle,
@@ -103,6 +104,7 @@ interface ConfigDialogProps {
 
 export function ConfigDialog({ open, theme, currentPath, onClose, onSaved }: ConfigDialogProps) {
   const can = useCan()
+  const [hidden, setHidden] = useFeedbackFlag("hidden")
   const [tab, setTab] = useState<SettingsTab>("General")
   useReportFeature("keyboard_shortcuts.open", open && tab === "Shortcuts")
   useReportFeature("settings.open", open)
@@ -323,6 +325,14 @@ export function ConfigDialog({ open, theme, currentPath, onClose, onSaved }: Con
             disabled={!canWriteConfig}
           />
         </Field>
+        <Field orientation="horizontal" className="border-t pt-6">
+          <FieldContent>
+            <FieldLabel htmlFor="hide-feedback">Hide feedback links</FieldLabel>
+            <FieldDescription>Hide suggestions on Home and during setup.</FieldDescription>
+          </FieldContent>
+          <Switch id="hide-feedback" checked={hidden} onCheckedChange={setHidden} />
+        </Field>
+        <Button type="button" variant="outline" className="w-fit" onClick={openFeedback}>Talk to the developer</Button>
       </FieldGroup>
     ),
     Appearance: tab === "Appearance" && (

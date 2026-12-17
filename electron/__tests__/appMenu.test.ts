@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 import { appMenuTemplate } from "../appMenu"
 import { DOCUMENTATION_URL, REPORT_ISSUE_URL } from "../../shared/helpLinks"
 
-function helpMenu(platform: NodeJS.Platform, actions = { openExternal: vi.fn(), openKeyboardShortcuts: vi.fn() }) {
+function helpMenu(platform: NodeJS.Platform, actions = { openExternal: vi.fn(), openKeyboardShortcuts: vi.fn(), openFeedback: vi.fn() }) {
   const help = appMenuTemplate(platform, actions).find((menu) => menu.role === "help")
   const items = (help?.submenu ?? []) as MenuItemConstructorOptions[]
   const click = (label: string) => (items.find((item) => item.label === label)?.click as () => void)()
@@ -16,8 +16,10 @@ describe("appMenuTemplate", () => {
     const { items, click, actions } = helpMenu("darwin")
 
     expect(items.filter((item) => item.label).map((item) => item.label))
-      .toEqual(["Documentation", "Keyboard Shortcuts", "Report an Issue"])
+      .toEqual(["Documentation", "Keyboard Shortcuts", "Talk to the developer", "Report an Issue"])
 
+    click("Talk to the developer")
+    expect(actions.openFeedback).toHaveBeenCalledOnce()
     click("Documentation")
     click("Report an Issue")
     click("Keyboard Shortcuts")
@@ -29,7 +31,7 @@ describe("appMenuTemplate", () => {
   })
 
   it("keeps Windows on a File menu without the macOS-only zoom role", () => {
-    const template = appMenuTemplate("win32", { openExternal: vi.fn(), openKeyboardShortcuts: vi.fn() })
+    const template = appMenuTemplate("win32", { openExternal: vi.fn(), openKeyboardShortcuts: vi.fn(), openFeedback: vi.fn() })
 
     expect(template[0]).toMatchObject({ label: "File" })
     const windowMenu = template.find((menu) => menu.label === "Window")

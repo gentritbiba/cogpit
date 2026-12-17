@@ -449,6 +449,12 @@ describe("MissionHome", () => {
       state.sessions = []
     })
 
+    it("waits for the inventory before counting a first visit", () => {
+      state.loading = true
+      render(<MissionHome onOpenSession={vi.fn()} start={start()} freshInstall />)
+      expect(screen.queryByRole("region", { name: "Get started" })).toBeNull()
+    })
+
     it("leads with getting started, ticking each step from real state", async () => {
       state.agents = [agent("Claude Code", true)]
       render(<MissionHome onOpenSession={vi.fn()} start={start()} freshInstall />)
