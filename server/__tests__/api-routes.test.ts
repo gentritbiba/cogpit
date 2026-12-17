@@ -21,6 +21,7 @@ const CANONICAL_ROUTE_IDS = [
   "config",
   "appearance",
   "telemetry",
+  "feedback",
   "edition",
   "projects",
   "session-send",

@@ -8,7 +8,7 @@ describe("answersUnconfigured", () => {
   afterEach(() => __resetEditionForTest())
 
   it("lets discovery, identity, sign-in and the agent check through before configuration", () => {
-    for (const path of ["/api/config", "/api/config/detect", "/api/hello", "/api/me", "/api/auth/verify", "/api/me?probe=1", "/api/agent-check"]) {
+    for (const path of ["/api/config", "/api/config/detect", "/api/hello", "/api/me", "/api/auth/verify", "/api/me?probe=1", "/api/agent-check", "/api/feedback", "/api/telemetry/feature"]) {
       expect(answersUnconfigured(path), path).toBe(true)
     }
   })
