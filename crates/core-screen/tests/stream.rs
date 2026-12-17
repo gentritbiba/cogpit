@@ -514,14 +514,23 @@ async fn a_stopped_capture_cancels_queued_input_before_waiting_for_the_viewers_c
         .send(json!({ "type": "input", "events": vec![drag; 30] }))
         .await;
     until(|| fake.events().len() >= 3).await;
-    // The viewer reads nothing from here on, so it never answers the Close.
+    // The viewer reads nothing from here on, so it never answers the Close,
+    // and the server waits a full second for it.
+    let stopped = Instant::now();
     assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let events = fake.events();
-    assert_eq!(
-        serde_json::to_value(&events.last().unwrap().event).unwrap(),
-        json!({ "type": "button", "button": "left", "action": "up" })
+    let released = json!({ "type": "button", "button": "left", "action": "up" });
+    until(|| {
+        fake.events()
+            .last()
+            .is_some_and(|last| serde_json::to_value(&last.event).unwrap() == released)
+    })
+    .await;
+    assert!(
+        stopped.elapsed() < Duration::from_millis(900),
+        "input was released only after {:?}, behind the close handshake",
+        stopped.elapsed()
     );
+    let events = fake.events();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         fake.events().len(),
