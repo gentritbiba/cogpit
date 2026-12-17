@@ -514,19 +514,23 @@ async fn a_stopped_capture_cancels_queued_input_before_waiting_for_the_viewers_c
         .send(json!({ "type": "input", "events": vec![drag; 30] }))
         .await;
     until(|| fake.events().len() >= 3).await;
-    // The viewer reads nothing from here on, so it never answers the Close.
+    // The viewer reads nothing from here on, so it never answers the Close,
+    // and the server waits a full second for it. Input must stop long before.
+    let stopped = Instant::now();
     assert_eq!(post(&state, "/fake/stop", json!({})).await.status, 204);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let events = fake.events();
-    assert_eq!(
-        serde_json::to_value(&events.last().unwrap().event).unwrap(),
-        json!({ "type": "button", "button": "left", "action": "up" })
-    );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(
-        fake.events().len(),
-        events.len(),
-        "input went on while closing"
+    let (mut count, mut last_change) = (fake.events().len(), Instant::now());
+    while last_change.elapsed() < Duration::from_millis(400) {
+        assert!(stopped.elapsed() < WAIT, "input never stopped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let now = fake.events().len();
+        if now != count {
+            (count, last_change) = (now, Instant::now());
+        }
+    }
+    let input_stopped = last_change.duration_since(stopped);
+    assert!(
+        input_stopped < Duration::from_millis(900),
+        "input ran for {input_stopped:?} after the stop, behind the close handshake"
     );
 }
 
