@@ -37,6 +37,7 @@ export class FakeScreenCore {
   readonly streams = new Set<WebSocket>()
   streamQueries: URLSearchParams[] = []
   clipboard = "remote text"
+  skydive = "ready"
   missing = false
   /** The person stopped the capture from the system: captures and input answer 409 SCREEN_STOPPED. */
   stopped = false
@@ -128,6 +129,7 @@ export class FakeScreenCore {
     this.streamMessages.length = 0
     this.streamQueries = []
     this.streamOther = 0
+    this.skydive = "ready"
     this.missing = false
     this.stopped = false
     this.locked = false
@@ -179,6 +181,11 @@ export class FakeScreenCore {
           "x-screen-source-height": String(display.height),
         })
         return void res.end(Buffer.from("fake-image"))
+      }
+      case "POST /v1/screen/skydive": {
+        const { action } = body as { action: string }
+        if (action === "send" && this.skydive === "ready") this.skydive = "working"
+        return json(200, { status: this.skydive })
       }
       case "POST /v1/screen/input": {
         const events = (body as { events?: { code?: string; keys?: string[] }[] }).events ?? []

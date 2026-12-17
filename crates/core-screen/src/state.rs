@@ -620,6 +620,22 @@ impl ScreenState {
         }
     }
 
+    pub(crate) fn skydive(
+        &self,
+        action: &backend::SkydiveAction,
+        admitted: u64,
+    ) -> Result<backend::SkydiveStatus, ScreenError> {
+        let backend = self.backend()?;
+        self.opening(Ticket::Input(admitted), || {
+            let _input = self
+                .inner
+                .input
+                .try_lock()
+                .map_err(|_| ScreenError::Other("Screen input is busy".into()))?;
+            backend.skydive(action, &|| self.admit_input() == admitted)
+        })
+    }
+
     /// One `POST /input` request's steps, admitted under `admitted`. Keys
     /// it leaves down stay down for the next request, until a release. Cut
     /// short by a release, which also lets go of what it pressed, it says

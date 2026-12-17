@@ -8,7 +8,7 @@ the hub. Nothing else needs installing: no VNC or remote-desktop server.
 ## Turning it on
 
 Screen sharing is off until the computer's administrator turns it on, in
-**Settings → Screen sharing**:
+**Settings → Sharing → Screen sharing**:
 
 | Choice | What it allows |
 |---|---|
@@ -178,16 +178,45 @@ Needs macOS 12.3 or later, and two permissions:
   Privacy & Security; **Open System Settings** in the panel goes there when
   your browser runs on that Mac. After allowing Screen Recording, restart
   Cogpit. Accessibility works at once.
-- Cogpit releases are not signed with a Developer ID, so macOS ties the grant to
-  one build. **After every Cogpit update both permissions stop working while
-  their switches still show on**: remove Cogpit from each list and add it
-  again. The panel reminds you.
+- Local updates keep privacy grants when signed with the same identity. See
+  [local signing](development.md). Ad-hoc releases have a different identity
+  per build. When switching identities, a switch can stay on for the old app.
+  Remove that entry, add the installed Cogpit again and restart it.
 - macOS 15 and later ask again for Screen Recording from time to time.
 - Started through the npm launcher, the permissions belong to the terminal app
   that launched it, not to Cogpit; the panel names it.
 - While the Mac is locked, the screen cannot be used.
 - Recent macOS versions may ask whether Cogpit may paste when you copy the
   screen's clipboard.
+
+#### Handing a desktop task to Skydive
+
+An admin with **View and control** can send instructions to the local
+Skydive launcher in ChatGPT for Mac. Set up Skydive in ChatGPT first and
+grant Cogpit Accessibility. Skydive has its own screen and input permissions.
+The bridge reads the English launcher through Accessibility and directs
+Return to Skydive's process. It leaves the clipboard alone. It only talks to a
+Skydive that macOS confirms is signed by OpenAI, and reports `unknown` when it
+can't read the launcher.
+
+```sh
+cogpit-session skydive status
+cogpit-session skydive "Open Calculator and multiply 123 by 45"
+cogpit-session skydive wait --timeout 60
+```
+
+If the launcher is closed or hidden, you can supply your configured shortcut
+with the message, for example `--shortcut ctrl+option+space`. The shortcut
+is global. Only use one you know opens Skydive: its modifiers, then one key.
+Cogpit presses it only when the launcher is confirmed closed or hidden. Existing drafts and active
+tasks block a new submission. A `working` reply means Skydive started.
+When it returns to `ready`, check what actually happened in the target app.
+If confirmation fails, inspect Skydive before sending anything again.
+If the empty launcher cannot focus Instructions, quit Skydive and reopen it.
+
+Skydive runs independently after submission. Its tasks carry no id, so Cogpit
+can't tell an agent's task from one a person started and doesn't stop them:
+use Skydive's own Stop. Ending screen sharing prevents further commands.
 
 ### Windows
 

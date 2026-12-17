@@ -160,7 +160,7 @@ impl Permissions {
 
     fn reset_hint(&self) -> String {
         if self.app == "Cogpit" {
-            "If Cogpit is already on there, remove it from the list and add it again: every Cogpit update resets this permission.".into()
+            "If Cogpit is already on there, remove it from the list and add it again. This can happen when the app’s signing identity changes.".into()
         } else {
             format!(
                 "Cogpit was started from {app}, so macOS gives this permission to {app}. If it is already on there, remove {app} from the list and add it again.",

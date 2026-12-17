@@ -24,8 +24,8 @@ export class ScreenRefusal extends Error {
   }
 }
 
-export const SCREEN_DISABLED_MESSAGE = "Screen sharing is off on this computer. A person at it can turn it on in Settings → Screen sharing."
-export const SCREEN_VIEW_ONLY_MESSAGE = "Screen sharing on this computer is view only. A person at it can allow control in Settings → Screen sharing."
+export const SCREEN_DISABLED_MESSAGE = "Screen sharing is off on this computer. A person at it can turn it on in Settings → Sharing → Screen sharing."
+export const SCREEN_VIEW_ONLY_MESSAGE = "Screen sharing on this computer is view only. A person at it can allow control in Settings → Sharing → Screen sharing."
 
 /**
  * Refuse unless `mode` (this computer's, or what a device reported) allows
@@ -277,6 +277,20 @@ export async function sendScreenInput(input: ScreenInputRequest, caller: ScreenC
   const admitted = screenAdmission()
   await core("POST", "/input", input, { admitted, needed: "control", sent: () => noteAgent(caller, admitted, true) })
   noteAgent(caller, admitted, true, summarizeInput(input))
+}
+
+type SkydiveRequest = { action: "status" } | { action: "send"; text: string }
+type SkydiveResult = { status: "closed" | "hidden" | "ready" | "draft" | "working" | "unknown" }
+
+export async function skydiveRequest(request: SkydiveRequest, caller: ScreenCaller, admitted: ScreenAdmission): Promise<SkydiveResult> {
+  const control = request.action !== "status"
+  const answer = await core("POST", "/skydive", request, {
+    admitted, needed: "control", sent: () => noteAgent(caller, admitted, control),
+  })
+  requireStillAdmitted(admitted, "control", "Skydive status")
+  const result = JSON.parse(answer.body.toString("utf8")) as SkydiveResult
+  if (control) noteAgent(caller, admitted, true, { summary: "Asked Skydive" })
+  return result
 }
 
 export interface ScreenShot {

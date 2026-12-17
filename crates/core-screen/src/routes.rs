@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::backend::SkydiveAction;
 use crate::backend::fake::FakeBackend;
 use crate::error::{ApiError, ScreenError};
 use crate::input::{self, RequestEvent};
@@ -35,6 +36,7 @@ pub fn router(state: ScreenState) -> Router {
         .route("/permissions", post(permissions))
         .route("/screenshot", get(screenshot))
         .route("/input", post(input))
+        .route("/skydive", post(skydive))
         .route("/clipboard", get(clipboard_get).put(clipboard_set))
         .route("/release", post(release))
         .route("/stream", get(stream::upgrade));
@@ -229,6 +231,23 @@ async fn input(
     })
     .await??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn skydive(
+    State(state): State<ScreenState>,
+    body: Result<Json<SkydiveAction>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let action = json_body(body)?;
+    if let SkydiveAction::Send { text } = &action
+        && (text.trim().is_empty() || text.chars().count() > 10000 || text.contains('\0'))
+    {
+        return Err(ApiError::Invalid(
+            "Skydive needs 1–10000 characters of instructions".into(),
+        ));
+    }
+    let admitted = state.admit_input();
+    let status = blocking(move || state.skydive(&action, admitted)).await??;
+    Ok(Json(json!({ "status": status })))
 }
 
 #[derive(Deserialize)]

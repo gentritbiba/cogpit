@@ -49,6 +49,24 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SkydiveAction {
+    Status,
+    Send { text: String },
+}
+
+#[derive(serde::Serialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum SkydiveStatus {
+    Closed,
+    Hidden,
+    Ready,
+    Draft,
+    Working,
+    Unknown,
+}
+
 pub trait Backend: Send + Sync + 'static {
     /// `x11`, `wlr`, `portal`, `macos`, `windows` or `fake`.
     fn name(&self) -> &'static str;
@@ -69,6 +87,15 @@ pub trait Backend: Send + Sync + 'static {
     /// returns the status after it answered.
     fn request_permission(&self, _kind: PermissionKind) -> Result<BackendStatus, ScreenError> {
         Ok(self.status())
+    }
+    fn skydive(
+        &self,
+        _action: &SkydiveAction,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<SkydiveStatus, ScreenError> {
+        Err(ScreenError::Other(
+            "Skydive requires the macOS screen backend".into(),
+        ))
     }
     fn clipboard_get(&self) -> Result<Option<String>, ScreenError> {
         Err(ScreenError::Unsupported)

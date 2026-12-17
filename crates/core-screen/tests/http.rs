@@ -387,3 +387,31 @@ async fn asking_for_a_permission_answers_the_status() {
         "INVALID_REQUEST",
     );
 }
+
+#[tokio::test]
+async fn skydive_validates_messages_and_never_uses_the_real_mac_under_a_fake_backend() {
+    let (state, _data) = state("fake");
+    for body in [
+        json!({"action":"launch"}),
+        json!({"action":"stop"}),
+        json!({"action":"send","text":" "}),
+        json!({"action":"send","text":"X".repeat(10001)}),
+        json!({"action":"send","text":"x\u{0}y"}),
+    ] {
+        assert_error(
+            &post(&state, "/skydive", body).await,
+            400,
+            "INVALID_REQUEST",
+        );
+    }
+    for body in [
+        json!({"action":"status"}),
+        json!({"action":"send","text":"Hello"}),
+    ] {
+        assert_error(
+            &post(&state, "/skydive", body).await,
+            503,
+            "SCREEN_UNAVAILABLE",
+        );
+    }
+}

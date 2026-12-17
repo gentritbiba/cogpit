@@ -3,8 +3,7 @@
 //! macOS asks the person for two permissions, Screen Recording (capture) and
 //! Accessibility (input). TCC grants them to the app responsible for the
 //! core: Cogpit.app when the desktop app runs it, the terminal app when
-//! `npx cogpit` does. Cogpit releases are ad-hoc signed, so every update
-//! drops both grants while System Settings still shows them on.
+//! `npx cogpit` does. Grants follow the app’s signing requirement.
 
 #![allow(unsafe_code)]
 
@@ -12,6 +11,7 @@ mod capture;
 mod display;
 mod input;
 mod permission;
+mod skydive;
 
 use std::ffi::CStr;
 use std::path::PathBuf;
@@ -52,7 +52,30 @@ struct MacBackend {
     clipboard: Mutex<()>,
 }
 
+impl MacBackend {
+    fn check_input(&self) -> Result<(), ScreenError> {
+        if !self.permissions.input_granted() {
+            return Err(ScreenError::Permission(self.permissions.input_reason()));
+        }
+        if display::screen_locked() {
+            return Err(ScreenError::Locked(
+                "This Mac is locked; unlock it at the computer to control it".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Backend for MacBackend {
+    fn skydive(
+        &self,
+        action: &super::SkydiveAction,
+        active: &dyn Fn() -> bool,
+    ) -> Result<super::SkydiveStatus, ScreenError> {
+        self.check_input()?;
+        autoreleasepool(|_| skydive::run(action, active))
+    }
+
     fn name(&self) -> &'static str {
         "macos"
     }
@@ -84,14 +107,7 @@ impl Backend for MacBackend {
     }
 
     fn inject(&self, display: &str, event: &InputEvent) -> Result<(), ScreenError> {
-        if !self.permissions.input_granted() {
-            return Err(ScreenError::Permission(self.permissions.input_reason()));
-        }
-        if display::screen_locked() {
-            return Err(ScreenError::Locked(
-                "This Mac is locked; unlock it at the computer to control it".into(),
-            ));
-        }
+        self.check_input()?;
         let target = display::find(display)?;
         let mut injector = self
             .injector

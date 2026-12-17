@@ -7,7 +7,7 @@ desktop apps a browser cannot reach. For web pages, use the
 
 ## Rules
 
-- A person turns sharing on, at that computer, in Settings → Screen sharing:
+- A person turns sharing on, at that computer, in Settings → Sharing → Screen sharing:
   `off`, `view` (screenshots only) or `control`. Never change it, and never ask
   a tool to; when a command says sharing is off or view only, ask the user.
 - Never act on a screen a person is using unless they asked you to. People at
@@ -19,6 +19,33 @@ desktop apps a browser cannot reach. For web pages, use the
   "stopped screen sharing from the system". Stop using the screen and tell the
   user; never try to turn it back on.
 - Only an admin of that computer may use its screen.
+
+## Skydive on this Mac
+
+When the user authorizes Skydive for a desktop task, hand it a single
+self-contained instruction. Use a direct tool when available. Skydive can see
+the screen and act in other apps. Keep secrets out of the instruction and
+respect the same limits and approvals as if you were doing the work yourself.
+
+```bash
+cogpit-session skydive status
+cogpit-session skydive "Open Calculator and multiply 123 by 45"
+cogpit-session skydive wait --timeout 60
+```
+
+Requires admin, local Control mode and macOS Accessibility for Cogpit.
+Set up Skydive in ChatGPT for Mac. If closed or hidden, ask the user to open
+it or pass their configured `--shortcut CHORD` with the message. Never guess
+a shortcut. Use `skydive send MESSAGE` for text matching a command name.
+
+If focus fails on an empty launcher, quit and reopen idle Skydive before
+trying again. Leave existing drafts alone. Working means the launcher
+is busy. Wait returns 3 on timeout and 2 if the launcher is unavailable or has
+a draft. Ready means idle, so verify the result independently. Never retry an
+uncertain submission automatically. To stop a task, ask the user to press Stop
+in Skydive; Cogpit can't tell your task from theirs.
+To stop a task directly, use Stop in Skydive. Turning off Cogpit sharing
+prevents new commands but cannot recall instructions already submitted.
 
 ## Look, then act
 

@@ -326,3 +326,70 @@ describe("cogpit-session screen --device", () => {
     await expect(run(["shot", "--device", "desk"])).rejects.toThrow('Only an admin of device "desk" can use its screen')
   })
 })
+
+describe("cogpit-session skydive", () => {
+  const ask = (args: string[], overrides: Partial<CliInvocation> = {}) => runSessionCli({
+    argv: ["skydive", ...args], cwd: dir, invocationId: "sky", scope: "local", admin: true,
+    visible: PERSONAL_EDITION.access.visibilityFor({} as never), callerSessionId: "agent", ...overrides,
+  })
+  const actions = () => core.requests.filter(req => req.path.endsWith("/skydive")).map(req => req.body)
+
+  it("requires admin and control even to inspect the launcher", async () => {
+    expect((await ask(["status"], { admin: false })).stderr).toContain("Only an admin")
+    await setScreenMode("view")
+    expect((await ask(["status"])).stderr).toContain("view only")
+    await setScreenMode("off")
+    expect((await ask(["task"])).stderr).toContain("off")
+    expect(actions()).toEqual([])
+  })
+
+  it("sends a single Unicode message, reports busy and leaves stopping to the user", async () => {
+    const result = await ask(["Open", "Calculator ✨"])
+    expect(JSON.parse(result.stdout)).toEqual({ status: "working" })
+    expect(actions()).toEqual([{ action: "status" }, { action: "send", text: "Open Calculator ✨" }])
+    expect(lastInput()).toBeUndefined()
+    expect((await ask(["wait", "--timeout", "0"])).exitCode).toBe(3)
+    expect((await ask(["more"])).stderr).toContain("working")
+    expect((await ask(["stop"])).stderr).toContain("press Stop in Skydive")
+    expect(actions()).toHaveLength(4)
+  })
+
+  it("does not overwrite drafts or send unverified global keystrokes", async () => {
+    core.skydive = "draft"
+    expect((await ask(["task", "--shortcut", "ctrl+alt+space"])).stderr).toContain("draft")
+    core.skydive = "hidden"
+    expect((await ask(["task"])).stderr).toContain("Open Skydive")
+    expect((await ask(["wait"])).exitCode).toBe(2)
+    expect(lastInput()).toBeUndefined()
+    expect(actions().every(item => (item as { action: string }).action === "status")).toBe(true)
+  })
+
+  it("opens only with a supplied shortcut, refusing a second concurrent submission", async () => {
+    core.skydive = "closed"
+    const task = ask(["send", "status", "--shortcut", "ctrl+option+space"])
+    await vi.waitFor(() => expect(lastInput()).toEqual({ events: [{ type: "press", keys: ["ControlLeft", "AltLeft", "Space"] }] }))
+    expect((await ask(["second"])).stderr).toContain("in progress")
+    core.skydive = "ready"
+    expect((await task).exitCode).toBe(0)
+    expect(actions().at(-1)).toEqual({ action: "send", text: "status" })
+  })
+
+  it("stops when control was withdrawn and restored during launch", async () => {
+    core.skydive = "closed"
+    const task = ask(["task", "--shortcut", "ctrl+space"])
+    await vi.waitFor(() => expect(lastInput()).toBeDefined())
+    await setScreenMode("off")
+    await setScreenMode("control")
+    core.skydive = "ready"
+    expect((await task).exitCode).toBe(1)
+    expect(actions()).toEqual([{ action: "status" }])
+  })
+
+  it("rejects invalid arguments before touching the screen", async () => {
+    const shortcuts = ["x", "enter+cmd", "cmd+a+b", "shift+space", "ctrl+alt"].map(chord => ["task", "--shortcut", chord])
+    for (const args of [[], ["send", " "], ["wait", "--timeout", "-1"], ...shortcuts, ["task", "--device", "studio"], ["stop", "more"]]) {
+      expect((await ask(args)).exitCode).toBe(1)
+    }
+    expect(actions()).toEqual([])
+  })
+})
