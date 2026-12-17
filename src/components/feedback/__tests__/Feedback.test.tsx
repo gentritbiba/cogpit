@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { __resetDeviceRevisionsForTest, pinActiveDevice, recordDeviceConnectionRevision } from "@/lib/device"
 import { CheckAgainButton } from "../../AgentCheck/AgentCheckView"
 import { agentCheck } from "../../AgentCheck/__tests__/fixtures"
 import { GetStarted } from "../../home/GetStarted"
@@ -24,7 +25,8 @@ beforeEach(() => {
 
 it("sends only on request, preserves failures and can retry without attachments or usage data", async () => {
   info(false)
-  render(<FeedbackDialog close={vi.fn()} />)
+  const pin = pinActiveDevice()
+  render(<FeedbackDialog pin={pin} close={vi.fn()} />)
   const input = screen.getByRole("textbox", { name: "Message" })
   const send = screen.getByText("Send message")
   expect(send).toBeDisabled()
@@ -39,11 +41,68 @@ it("sends only on request, preserves failures and can retry without attachments 
   expect(input).toHaveValue("hello")
   expect(mocks.jsonFetch).toHaveBeenCalledExactlyOnceWith("/api/feedback", {
     message: "hello", email: "a@example.org", system: "Cogpit 1 · windows 11.0 x64",
-  })
+  }, { pin, signal: expect.any(AbortSignal) })
   fireEvent.click(box)
   fireEvent.click(send)
   await screen.findByText("Message sent.")
-  expect(mocks.jsonFetch).toHaveBeenLastCalledWith("/api/feedback", { message: "hello", email: "a@example.org" })
+  expect(mocks.jsonFetch).toHaveBeenLastCalledWith("/api/feedback", { message: "hello", email: "a@example.org" }, { pin, signal: expect.any(AbortSignal) })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  __resetDeviceRevisionsForTest()
+  window.history.replaceState(null, "", "/")
+})
+
+it("refuses to send a private draft to a replacement host with the same device ID", async () => {
+  window.history.replaceState(null, "", "/d/desk")
+  recordDeviceConnectionRevision("desk", 2)
+  render(<><FeedbackHost /><button onClick={openFeedback}>Contact</button></>)
+  fireEvent.click(screen.getByText("Contact"))
+  await screen.findByRole("checkbox")
+  expect(mocks.authFetch).toHaveBeenCalledWith("/api/feedback", expect.objectContaining({
+    pin: expect.objectContaining({ deviceId: "desk", revision: 2 }),
+  }))
+  const input = screen.getByLabelText("Message")
+  fireEvent.change(input, { target: { value: "private" } })
+  fireEvent.change(screen.getByLabelText(/Email for/), { target: { value: "a@example.org" } })
+  recordDeviceConnectionRevision("desk", 3)
+  fireEvent.click(screen.getByText("Send message"))
+  expect(screen.getByRole("alert")).toHaveTextContent("device or account changed")
+  expect(input).toHaveValue("private")
+  expect(mocks.jsonFetch).not.toHaveBeenCalled()
+})
+
+it("pins both requests and stops further sends if only the hub knows about a switch", async () => {
+  mocks.jsonFetch.mockResolvedValue({ status: 409 })
+  const pin = pinActiveDevice()
+  render(<FeedbackDialog pin={pin} close={vi.fn()} />)
+  await screen.findByRole("checkbox")
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "private" } })
+  fireEvent.click(screen.getByText("Send message"))
+  expect(await screen.findByRole("alert")).toHaveTextContent("device or account changed")
+  expect(mocks.authFetch.mock.calls[0][1].pin).toBe(pin)
+  expect(mocks.jsonFetch.mock.calls[0][2].pin).toBe(pin)
+  expect(screen.getByText("Send message")).toBeDisabled()
+})
+
+it("unlocks a stalled send, keeps the draft and never retries on its own", async () => {
+  mocks.jsonFetch.mockReturnValue(new Promise(() => {}))
+  const close = vi.fn()
+  render(<FeedbackDialog pin={pinActiveDevice()} close={close} />)
+  await screen.findByRole("checkbox")
+  vi.useFakeTimers()
+  const input = screen.getByLabelText("Message")
+  fireEvent.change(input, { target: { value: "private" } })
+  fireEvent.click(screen.getByText("Send message"))
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(screen.getByRole("alert")).toHaveTextContent("may have arrived")
+  expect(mocks.jsonFetch.mock.calls[0][2].signal.aborted).toBe(true)
+  expect(mocks.jsonFetch).toHaveBeenCalledOnce()
+  expect(input).toHaveValue("private")
+  expect(screen.getByText("Send message")).toBeEnabled()
+  fireEvent.click(screen.getByText("Cancel"))
+  expect(close).toHaveBeenCalledOnce()
 })
 
 it("opens from the app and desktop hooks without sending", async () => {

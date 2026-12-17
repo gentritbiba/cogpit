@@ -20,7 +20,7 @@ export function QuickFeedback({ topic }: { topic: Topic }) {
 }
 
 function Question({ topic, dismiss }: { topic: Topic; dismiss: () => void }) {
-  const info = useFeedbackInfo()
+  const { info } = useFeedbackInfo()
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<"idle" | "sending" | "failed">("idle")
   if (!info?.usageData || (topic === "windows" && !info.windows)) return null

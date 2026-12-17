@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react"
+import { pinActiveDevice, type DevicePin } from "@/lib/device"
 import { openFeedback } from "./preferences"
 
 const FeedbackDialog = lazy(() => import("./FeedbackDialog"))
@@ -10,9 +11,12 @@ declare global {
 }
 
 export function FeedbackHost() {
-  const [open, setOpen] = useState(false)
+  const [pin, setPin] = useState<DevicePin | null>(null)
   useEffect(() => {
-    const show = () => setOpen(true)
+    const show = () => {
+      const device = pinActiveDevice()
+      setPin(current => current ?? device)
+    }
     window.__cogpitOpenFeedback = openFeedback
     window.addEventListener("cogpit-feedback", show)
     return () => {
@@ -20,5 +24,5 @@ export function FeedbackHost() {
       window.removeEventListener("cogpit-feedback", show)
     }
   }, [])
-  return open ? <Suspense fallback={null}><FeedbackDialog close={() => setOpen(false)} /></Suspense> : null
+  return pin ? <Suspense fallback={null}><FeedbackDialog pin={pin} close={() => setPin(null)} /></Suspense> : null
 }

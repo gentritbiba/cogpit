@@ -5,11 +5,16 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import type { DevicePin } from "@/lib/device"
 import { jsonFetch } from "@/lib/auth"
 import { useFeedbackInfo } from "./useFeedbackInfo"
 
-export default function FeedbackDialog({ close }: { close: () => void }) {
-  const info = useFeedbackInfo()
+const uncertain = "Couldn't confirm delivery. Your message may have arrived. It won't be resent automatically."
+
+export default function FeedbackDialog({ close, pin }: { close: () => void; pin: DevicePin }) {
+  const { info, changed } = useFeedbackInfo(pin)
+  const [stale, setStale] = useState(false)
+  const blocked = changed || stale
   const [message, setMessage] = useState("")
   const [email, setEmail] = useState("")
   const [include, setInclude] = useState(true)
@@ -19,20 +24,32 @@ export default function FeedbackDialog({ close }: { close: () => void }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (sending || !message.trim()) return
+    if (sending || blocked || !message.trim()) return
+    if (!pin.current()) return setStale(true)
     setSending(true)
     setError("")
+    const controller = new AbortController()
+    let timer: number | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => {
+        controller.abort()
+        reject(new Error("Delivery timeout"))
+      }, 15_000)
+    })
     try {
-      const response = await jsonFetch("/api/feedback", {
+      const request = jsonFetch("/api/feedback", {
         message: message.trim(), email: email.trim() || undefined, system: include ? info?.system : undefined,
-      })
+      }, { pin, signal: controller.signal })
+      const response = await Promise.race([request, deadline])
       if (response.status === 201) setSent(true)
+      else if (response.status === 409) setStale(true)
       else if (response.status === 429) setError("Too many messages. Try again in a minute.")
       else if (response.status === 400) setError("Check your message and email address.")
-      else setError("Couldn't confirm delivery. Please try again later.")
+      else setError(uncertain)
     } catch {
-      setError("Couldn't reach Cogpit. Check your connection and try again.")
+      setError(uncertain)
     } finally {
+      window.clearTimeout(timer)
       setSending(false)
     }
   }
@@ -70,10 +87,12 @@ export default function FeedbackDialog({ close }: { close: () => void }) {
               Sent privately to Cogpit’s developer. Stored with time and country for 90 days.
               No logs or chats attached. Leave out secrets.
             </p>
-            {error && <p role="alert" className="text-destructive">{error}</p>}
+            {(blocked || error) && <p role="alert" className="text-destructive">
+              {blocked ? "The device or account changed. Copy your draft and reopen this form." : error}
+            </p>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={sending} onClick={close}>Cancel</Button>
-              <Button type="submit" disabled={!message.trim() || sending}><Send />{sending ? "Sending…" : "Send message"}</Button>
+              <Button type="submit" disabled={!message.trim() || sending || blocked}><Send />{sending ? "Sending…" : "Send message"}</Button>
             </DialogFooter>
           </form>
         )}
