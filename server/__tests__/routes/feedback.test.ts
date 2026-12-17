@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { EXPECTED_ACCOUNT_HEADER } from "../../../shared/contracts/identity"
+import { setRequestPrincipal } from "../../requestPrincipal"
 import { collectRoutes, createMockReqRes, getRouteHandler } from "../http-fixtures"
 import { registerFeedbackRoutes } from "../../routes/feedback"
 
@@ -8,10 +10,14 @@ beforeEach(() => { routes = collectRoutes(registerFeedbackRoutes) })
 const usage = vi.hoisted(() => ({ usageDataEnabled: vi.fn(() => false), recordTelemetry: vi.fn() }))
 vi.mock("../../telemetry", () => usage)
 
-async function call(body?: unknown, suffix = "") {
+async function call(body?: unknown, suffix = "", account?: { expected: string; signedIn?: string }) {
   const { req, res, next, sendBody } = createMockReqRes(body ? "POST" : "GET", "/", {
     headers: { "content-type": "application/json", authorization: "private" }, body: JSON.stringify(body),
   })
+  if (account) req.headers[EXPECTED_ACCOUNT_HEADER] = account.expected
+  if (account?.signedIn) {
+    setRequestPrincipal(req, { userId: account.signedIn, username: "user", role: "member" })
+  }
   getRouteHandler(routes, "/api/feedback" + suffix)(req, res, next)
   sendBody()
   await vi.waitFor(() => expect(res.writableEnded).toBe(true))
@@ -36,6 +42,28 @@ it("sends only reviewed fields with usage off", async () => {
       body: JSON.stringify(data), headers: { "content-type": "application/json" }, redirect: "error",
     }))
   }
+  expect(usage.recordTelemetry).not.toHaveBeenCalled()
+})
+
+it("refuses a pinned form after another tab switches accounts, before forwarding", async () => {
+  const send = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
+  vi.stubGlobal("fetch", send)
+  const original = { expected: "alice", signedIn: "alice" }
+  const switched = { ...original, signedIn: "bob" }
+  const draft = { message: "Private", email: "alice@example.org" }
+  expect((await call(undefined, "", original)).status).toBe(200)
+  expect((await call(draft, "", switched)).status).toBe(409)
+  expect((await call(draft, "", { expected: "alice" })).status).toBe(409)
+  expect((await call(undefined, "", switched)).status).toBe(409)
+  expect(send).not.toHaveBeenCalled()
+  expect((await call(draft, "", original)).status).toBe(201)
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it("refuses a choice pinned to another account before checking usage consent", async () => {
+  const switched = { expected: "alice", signedIn: "bob" }
+  expect((await call({ choice: "trial_demo" }, "/choice", switched)).status).toBe(409)
+  expect(usage.usageDataEnabled).not.toHaveBeenCalled()
   expect(usage.recordTelemetry).not.toHaveBeenCalled()
 })
 

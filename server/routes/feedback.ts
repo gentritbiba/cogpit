@@ -1,12 +1,20 @@
+import type { IncomingMessage } from "node:http"
 import { arch, release, type } from "node:os"
 import { MAX_FEEDBACK_BYTES, parseFeedback } from "../../packages/telemetry-ingest/src/feedbackContract"
+import { EXPECTED_ACCOUNT_HEADER } from "../../shared/contracts/identity"
 import { isFeedbackChoice } from "../../shared/contracts/telemetry"
 import { isRecord } from "../../shared/objects"
+import { getRequestPrincipal } from "../edition"
 import { sendJson, withJsonBody, type UseFn } from "../http"
 import { recordTelemetry, usageDataEnabled } from "../telemetry"
 import { getAppVersion } from "./hello"
 
 const endpoint = "https://telemetry.cogpit.dev/v1/feedback"
+
+function accountChanged(req: IncomingMessage) {
+  const expected = req.headers[EXPECTED_ACCOUNT_HEADER]
+  return expected !== undefined && expected !== getRequestPrincipal(req)?.userId
+}
 
 function systemLabel() {
   const version = release().match(/^\d+(?:\.\d+)?/)?.[0]
@@ -20,6 +28,7 @@ export function registerFeedbackRoutes(use: UseFn) {
 
   use("/api/feedback/choice", (req, res, next) => {
     if (req.method !== "POST" || !/^\/?$/.test(req.url ?? "")) return next()
+    if (accountChanged(req)) return sendJson(res, 409, { error: "Account changed" })
     withJsonBody(req, res, body => {
       if (!isRecord(body) || Object.keys(body).length !== 1 || !isFeedbackChoice(body.choice)) {
         return sendJson(res, 400, { error: "Invalid choice" })
@@ -32,6 +41,7 @@ export function registerFeedbackRoutes(use: UseFn) {
 
   use("/api/feedback", (req, res, next) => {
     if (!/^\/?$/.test(req.url ?? "")) return next()
+    if (accountChanged(req)) return sendJson(res, 409, { error: "Account changed" })
     if (req.method === "GET") {
       res.setHeader("Cache-Control", "no-store")
       return sendJson(res, 200, { system: systemLabel(), windows: process.platform === "win32", usageData: usageDataEnabled() })
