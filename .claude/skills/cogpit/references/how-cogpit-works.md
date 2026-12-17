@@ -14,6 +14,12 @@
   immediately. Agents has setup, accounts and executables. Integrations has
   plugins, search by meaning and Slack links. Sharing has network access,
   shared sessions and screen sharing on the local machine.
+- **Feedback.** People can choose Talk to the developer from Help, the
+  command palette, Settings → General or the Get started checklist. Only
+  the person should send the message. Email and the displayed system details
+  are optional. It works with usage data off. General can hide the onboarding
+  links. Optional one-tap answers on first visit and after a failed Windows
+  setup recheck appear only with usage data on.
 - **Agents.** Claude Code, Codex and GitHub Copilot CLI, each with the user's
   own login. Transcripts stay where each CLI writes them (`~/.claude/projects`,
   `~/.codex/sessions`, `~/.copilot/session-state`); Cogpit reads them in place.

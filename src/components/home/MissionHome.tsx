@@ -115,7 +115,7 @@ export function MissionHome({ searchResults, scopedComposer, onOpenSession, onBr
   const startFolder = useStartFolder(Boolean(start) && !inventory.loading && recent.length === 0)
   const [guideDismissed, setGuideDismissed] = useState(getStartedDismissed)
   // Setting an agent up is for whoever runs the server.
-  const guideShown = Boolean(start) && (user === null || can("configWrite"))
+  const guideShown = Boolean(start) && !inventory.loading && (user === null || can("configWrite"))
     && showsGetStarted({ freshInstall, sessionCount: inventory.sessions.length, dismissed: guideDismissed })
   const newToCogpit = guideShown || (user !== null && !inventory.loading && rows.length === 0)
   let examples: readonly string[] | undefined
