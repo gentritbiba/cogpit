@@ -115,7 +115,7 @@ function fakeDeps(options: FakeOptions = {}): FakeDeps {
       return true
     },
     isPidAlive: (pid) => alive.has(pid),
-    listDaemons: () => options.daemons ?? [],
+    listDaemons: async () => options.daemons ?? [],
   }
   return deps
 }
@@ -441,58 +441,58 @@ describe("reapRunDir", () => {
 })
 
 describe("sweep", () => {
-  it("is safe before the run tree exists", () => {
-    expect(() => sweep(() => true, fakeDeps())).not.toThrow()
+  it("is safe before the run tree exists", async () => {
+    await expect(sweep(() => true, fakeDeps())).resolves.toBeUndefined()
   })
 
-  it("drops dead shared pid files and keeps live ones", () => {
+  it("drops dead shared pid files and keeps live ones", async () => {
     writePid(sharedRunDir(), "dead", "100")
     writePid(sharedRunDir(), "live", "200")
     const deps = fakeDeps({ alive: [200] })
-    sweep(() => true, deps)
+    await sweep(() => true, deps)
     expect(runFiles(sharedRunDir(), "dead")).toEqual([false, false])
     expect(runFiles(sharedRunDir(), "live")).toEqual([true, true])
     expect(deps.kills).toEqual([])
   })
 
-  it("keeps a fresh unparsable pid file, since a starting daemon may still be writing it", () => {
+  it("keeps a fresh unparsable pid file, since a starting daemon may still be writing it", async () => {
     writePid(sharedRunDir(), "junk", "???")
-    sweep(() => true, fakeDeps())
+    await sweep(() => true, fakeDeps())
     expect(runFiles(sharedRunDir(), "junk")).toEqual([true, true])
   })
 
-  it("drops an unparsable pid file once it is older than a minute", () => {
+  it("drops an unparsable pid file once it is older than a minute", async () => {
     writePid(sharedRunDir(), "junk", "???")
     const twoMinutesAgo = new Date(Date.now() - 120_000)
     utimesSync(join(sharedRunDir(), "junk.pid"), twoMinutesAgo, twoMinutesAgo)
-    sweep(() => true, fakeDeps())
+    await sweep(() => true, fakeDeps())
     expect(runFiles(sharedRunDir(), "junk")).toEqual([false, false])
   })
 
-  it("reaps session dirs whose session is gone and keeps live ones", () => {
+  it("reaps session dirs whose session is gone and keeps live ones", async () => {
     writePid(sessionRunDir("gone"), "tmp-a", "10")
     writePid(sessionRunDir("here"), "tmp-b", "20")
     const deps = fakeDeps({ alive: [10, 20] })
-    sweep((id) => id === "here", deps)
+    await sweep((id) => id === "here", deps)
     expect(existsSync(sessionRunDir("gone"))).toBe(false)
     expect(existsSync(sessionRunDir("here"))).toBe(true)
     expect(deps.kills).toEqual([{ pid: 10, signal: "SIGTERM" }])
   })
 
-  it("never reaps the shared dir, even when nothing is live", () => {
+  it("never reaps the shared dir, even when nothing is live", async () => {
     writePid(sharedRunDir(), "live", "200")
     const deps = fakeDeps({ alive: [200] })
-    sweep(() => false, deps)
+    await sweep(() => false, deps)
     expect(existsSync(sharedRunDir())).toBe(true)
     expect(runFiles(sharedRunDir(), "live")).toEqual([true, true])
   })
 
-  it("reaps dirs whose name is not a session id without asking", () => {
+  it("reaps dirs whose name is not a session id without asking", async () => {
     const weird = join(runRoot(), "not a session id")
     writePid(weird, "tmp-a", "10")
     const isLive = vi.fn(() => true)
     const deps = fakeDeps({ alive: [10] })
-    sweep(isLive, deps)
+    await sweep(isLive, deps)
     expect(existsSync(weird)).toBe(false)
     expect(isLive).not.toHaveBeenCalled()
     expect(deps.kills).toEqual([{ pid: 10, signal: "SIGTERM" }])
@@ -545,12 +545,12 @@ describe("reapIdleThrowaways", () => {
     expect(runFiles(sharedRunDir(), "work")).toEqual([true, true])
   })
 
-  it("runs as part of every sweep, a restart's first included", () => {
+  it("runs as part of every sweep, a restart's first included", async () => {
     writePid(sharedRunDir(), "tmp-old", "10")
     backdate(sharedRunDir(), "tmp-old.pid")
     const deps = fakeDeps({ alive: [10] })
 
-    sweep(() => true, deps)
+    await sweep(() => true, deps)
 
     expect(deps.kills).toEqual([{ pid: 10, signal: "SIGTERM" }])
   })
@@ -563,24 +563,24 @@ describe("reapStrayDaemons", () => {
     return { pid, name, socketDir, ageMs }
   }
 
-  it("keeps the daemon a browser's pid file names and kills the others racing starts left", () => {
+  it("keeps the daemon a browser's pid file names and kills the others racing starts left", async () => {
     writePid(sharedRunDir(), "work", "100")
     const deps = fakeDeps({
       daemons: [daemon(100, "work", sharedRunDir()), daemon(101, "work", sharedRunDir()), daemon(102, "work", sharedRunDir())],
     })
-    reapStrayDaemons(deps)
+    await reapStrayDaemons(deps)
     // Never SIGTERM: a stray shutting down cleanly deletes the files it shares with the owner.
     expect(deps.kills).toEqual([{ pid: 101, signal: "SIGKILL" }, { pid: 102, signal: "SIGKILL" }])
     expect(runFiles(sharedRunDir(), "work")).toEqual([true, true])
   })
 
-  it("kills a throwaway's daemon whose directory was reaped under it", () => {
+  it("kills a throwaway's daemon whose directory was reaped under it", async () => {
     const deps = fakeDeps({ daemons: [daemon(200, "tmp-a", sessionRunDir("gone"))] })
-    reapStrayDaemons(deps)
+    await reapStrayDaemons(deps)
     expect(deps.kills).toEqual([{ pid: 200, signal: "SIGKILL" }])
   })
 
-  it("leaves a daemon that may still be starting, and every daemon outside this tree", () => {
+  it("leaves a daemon that may still be starting, and every daemon outside this tree", async () => {
     const deps = fakeDeps({
       daemons: [
         daemon(300, "work", sharedRunDir(), STRAY_GRACE_MS - 1),
@@ -588,13 +588,13 @@ describe("reapStrayDaemons", () => {
         daemon(302, "work", join(runRoot(), "..", "..", "outside")),
       ],
     })
-    reapStrayDaemons(deps)
+    await reapStrayDaemons(deps)
     expect(deps.kills).toEqual([])
   })
 
-  it("runs as part of every sweep", () => {
+  it("runs as part of every sweep", async () => {
     const deps = fakeDeps({ daemons: [daemon(400, "tmp-a", sessionRunDir("gone"))] })
-    sweep(() => false, deps)
+    await sweep(() => false, deps)
     expect(deps.kills).toEqual([{ pid: 400, signal: "SIGKILL" }])
   })
 })

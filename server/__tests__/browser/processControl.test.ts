@@ -27,31 +27,31 @@ describe("listDaemonProcesses", () => {
   ].join("\n")
 
   function runner(environments: Record<string, string>) {
-    return vi.fn((_file: string, args: string[]) => {
+    return vi.fn(async (_file: string, args: string[]) => {
       if (args[0] === "-A") return TABLE
       return environments[args.at(-1) ?? ""] ?? ""
     })
   }
 
-  it("names each daemon's browser and socket dir from the environment ps prints after its command", () => {
+  it("names each daemon's browser and socket dir from the environment ps prints after its command", async () => {
     const run = runner({
       101: `${DAEMON} HOME=/Users/me AGENT_BROWSER_SESSION=work AGENT_BROWSER_SOCKET_DIR=/Users/me/My Files/.cogpit/browser/run/shared PATH=/usr/bin\n`,
       102: `${DAEMON} AGENT_BROWSER_SOCKET_DIR=/t/run/s1 AGENT_BROWSER_SESSION=tmp-a\n`,
     })
-    expect(listDaemonProcesses("darwin", run)).toEqual([
+    expect(await listDaemonProcesses("darwin", run)).toEqual([
       { pid: 101, name: "work", socketDir: "/Users/me/My Files/.cogpit/browser/run/shared", ageMs: ((11 * 24 + 2) * 3600 + 3 * 60 + 4) * 1_000 },
       { pid: 102, name: "tmp-a", socketDir: "/t/run/s1", ageMs: 10_000 },
     ])
     expect(run).toHaveBeenCalledWith("ps", ["eww", "-o", "command=", "-p", "101"])
   })
 
-  it("skips a daemon whose environment names no browser", () => {
-    expect(listDaemonProcesses("darwin", runner({ 101: `${DAEMON} HOME=/Users/me\n` }))).toEqual([])
+  it("skips a daemon whose environment names no browser", async () => {
+    expect(await listDaemonProcesses("darwin", runner({ 101: `${DAEMON} HOME=/Users/me\n` }))).toEqual([])
   })
 
-  it("lists nothing on Windows, or when ps fails", () => {
-    expect(listDaemonProcesses("win32", runner({}))).toEqual([])
-    expect(listDaemonProcesses("darwin", vi.fn(() => { throw new Error("no ps") }))).toEqual([])
+  it("lists nothing on Windows, or when ps fails", async () => {
+    expect(await listDaemonProcesses("win32", runner({}))).toEqual([])
+    expect(await listDaemonProcesses("darwin", vi.fn(async () => { throw new Error("no ps") }))).toEqual([])
   })
 })
 

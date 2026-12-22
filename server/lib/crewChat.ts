@@ -260,6 +260,7 @@ async function flushCrewChat(rootId: string, scope: string, req?: IncomingMessag
     const due = store.dueChatDeliveries(rootId, scope, Date.now()).filter((delivery) => !attempted.has(JSON.stringify([delivery.sequence, delivery.sessionId])))
     if (!due.length) return
     const deferrals: ReturnType<typeof deferral>[] = []
+    const skipped: CrewChatDelivery[] = []
     try {
       for (const delivery of due) {
         const key = JSON.stringify([delivery.sequence, delivery.sessionId])
@@ -269,15 +270,16 @@ async function flushCrewChat(rootId: string, scope: string, req?: IncomingMessag
         if (!message) { store.settleChatDelivery(delivery, "skipped", "The message no longer exists"); continue }
         let failure = blocked.get(delivery.sessionId)
         if (!failure) {
-          let sent = false
+          let outcome: DeliveryOutcome = "closed"
           try {
-            sent = await sendCrewChatDelivery(store, rootId, delivery, message, req, () => generation !== activeGeneration)
+            outcome = await sendCrewChatDelivery(store, rootId, delivery, message, req, () => generation !== activeGeneration)
           } catch (error) {
             failure = deliveryFailure(error)
             blocked.set(delivery.sessionId, failure)
           }
           if (generation !== activeGeneration) return
-          if (sent) {
+          if (outcome === "skipped") skipped.push(delivery)
+          if (outcome === "sent") {
             sentUnsettled.add(key)
             store.settleChatDelivery(delivery, "accepted")
             sentUnsettled.delete(key)
@@ -289,37 +291,44 @@ async function flushCrewChat(rootId: string, scope: string, req?: IncomingMessag
         else deferrals.push(next)
       }
     } finally {
-      if (generation === activeGeneration) store.deferChatDeliveries(deferrals)
+      if (generation === activeGeneration) {
+        store.skipChatDeliveries(skipped)
+        store.deferChatDeliveries(deferrals)
+      }
     }
   }
 }
 
-async function crewMemberState(sessionId: string) {
+type DeliveryOutcome = "sent" | "skipped" | "closed"
+
+/** Null for a member on this computer that is not in a turn, when only a running one matters: its full state costs a transcript read. */
+async function crewMemberState(sessionId: string, onlyWhileRunning: boolean) {
   try {
     const host = await hostForSession(sessionId)
+    if (onlyWhileRunning && host.running && !host.running(sessionId)) return null
     return { host, state: await host.state(sessionId) }
   } catch (error) {
     throw new CrewMemberUnreachable(deliveryFailure(error).reason)
   }
 }
 
-/** Sends one message, answering whether the member took it, or throws why it could not. */
-async function sendCrewChatDelivery(store: ReturnType<typeof orchestrationStore>, rootId: string, delivery: CrewChatDelivery, message: CrewChatMessage, req: IncomingMessage | undefined, closed: () => boolean): Promise<boolean> {
+/** Sends one message, answering what came of it, or throws why the member could not take it. */
+async function sendCrewChatDelivery(store: ReturnType<typeof orchestrationStore>, rootId: string, delivery: CrewChatDelivery, message: CrewChatMessage, req: IncomingMessage | undefined, closed: () => boolean): Promise<DeliveryOutcome> {
   const allowed = async () => await may(req, rootId, "interact") && await may(req, delivery.sessionId, "interact")
   if (!await allowed()) throw new Error("Not allowed to message this crew member")
-  const { host, state } = await crewMemberState(delivery.sessionId)
-  if (closed()) return false
-  if (["unreachable", "not_found"].includes(state.outcome)) throw new CrewMemberUnreachable(state.error || "Crew member is unavailable")
   const mentioned = delivery.kind === "mention"
-  if (!mentioned && (!store.chatListener(rootId, delivery.sessionId).listening || !state.running || state.activeNotifications === false)) {
-    store.settleChatDelivery(delivery, "skipped")
-    return false
-  }
+  if (!mentioned && !store.chatListener(rootId, delivery.sessionId).listening) return "skipped"
+  const member = await crewMemberState(delivery.sessionId, !mentioned)
+  if (closed()) return "closed"
+  if (!member) return "skipped"
+  const { host, state } = member
+  if (["unreachable", "not_found"].includes(state.outcome)) throw new CrewMemberUnreachable(state.error || "Crew member is unavailable")
+  if (!mentioned && (!state.running || state.activeNotifications === false)) return "skipped"
   const deviceFlag = host.remote ? ` --device ${shellQuoted(getDeviceName())}` : ""
   const fetchCommand = `cogpit-session chat fetch ${shellQuoted(rootId)}${deviceFlag} --after ${Math.max(0, message.sequence - 1)}`
   const replyCommand = `cogpit-session chat post "YOUR_MESSAGE" --crew ${shellQuoted(rootId)}${deviceFlag}`
   if (!await allowed()) throw new Error("Not allowed to message this crew member")
-  if (closed()) return false
+  if (closed()) return "closed"
   // A device's durable queue would hold it out of reach of this host's lead check, so a device
   // delivers it now or answers busy, and this host keeps it pending until then.
   await host.send(delivery.sessionId, formatCrewChatDelivery(message, mentioned, fetchCommand, replyCommand), {
@@ -330,5 +339,5 @@ async function sendCrewChatDelivery(store: ReturnType<typeof orchestrationStore>
     ...(host.remote ? {} : { leadSessionId: rootId }),
     req,
   })
-  return !closed()
+  return closed() ? "closed" : "sent"
 }

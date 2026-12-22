@@ -8,7 +8,7 @@ import {
 } from "@/contexts/SessionInventoryContext"
 import { __resetEditionUiForTest } from "@/edition/registry"
 import { __resetSessionAccessForTest } from "@/lib/sessionAccess"
-import { activeSessionsCacheKey, clearSessionListCache, readCachedList } from "@/lib/sessionListCache"
+import { activeSessionsCacheKey, clearSessionListCache, flushSessionListCache, readCachedList } from "@/lib/sessionListCache"
 import { REFUSED_RETRY_MS, __resetSessionListEventsForTest } from "@/lib/sessionListEvents"
 
 const mocks = vi.hoisted(() => ({ authFetch: vi.fn() }))
@@ -404,12 +404,14 @@ describe("SessionInventoryProvider push and revalidation", () => {
     const setItem = vi.spyOn(localStorage, "setItem")
     const inventory = renderInventory()
     await settle()
+    flushSessionListCache()
     const writes = setItem.mock.calls.filter(([key]) => key.includes("session-list-cache")).length
     expect(writes).toBe(1)
 
     served.etag = null
     await act(async () => inventory.current().refresh())
     await settle()
+    flushSessionListCache()
     expect(setItem.mock.calls.filter(([key]) => key.includes("session-list-cache"))).toHaveLength(writes)
     setItem.mockRestore()
   })

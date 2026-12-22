@@ -177,7 +177,7 @@ describe("useSessionActions", () => {
 
       expect(mockAuthFetch).toHaveBeenCalledWith(
         "/api/sessions/my-dir/session.jsonl?tail=10&unit=turns&projection=results-v1",
-        { background: false, signal: expect.any(AbortSignal) },
+        { background: false, priority: "high", signal: expect.any(AbortSignal) },
       )
       expect(opts.workerParse).toHaveBeenCalled()
       expect(opts.dispatch).toHaveBeenCalledWith(
@@ -225,7 +225,7 @@ describe("useSessionActions", () => {
 
       expect(mockAuthFetch).toHaveBeenCalledWith(
         `/api/sessions/${encodeURIComponent("dir with spaces")}/${encodeURIComponent("file&name.jsonl")}?tail=10&unit=turns&projection=results-v1`,
-        { background: false, signal: expect.any(AbortSignal) },
+        { background: false, priority: "high", signal: expect.any(AbortSignal) },
       )
     })
 
@@ -359,12 +359,12 @@ describe("useSessionActions", () => {
       })
       expect(mockAuthFetch).toHaveBeenCalledWith(
         `/api/team-member-session/${encodeURIComponent("my-team")}/${encodeURIComponent("Bob")}`,
-        { signal: expect.any(AbortSignal) },
+        { priority: "high", signal: expect.any(AbortSignal) },
       )
       // Second call goes to the tail endpoint — not the full-file endpoint.
       expect(mockAuthFetch).toHaveBeenCalledWith(
         "/api/sessions/member-dir/session.jsonl?tail=10&unit=turns&projection=results-v1",
-        { background: false, signal: expect.any(AbortSignal) },
+        { background: false, priority: "high", signal: expect.any(AbortSignal) },
       )
       expect(opts.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -467,7 +467,7 @@ describe("useSessionActions", () => {
       expect(mockAuthFetch).toHaveBeenCalledTimes(1)
       expect(mockAuthFetch).toHaveBeenCalledWith(
         `/api/team-member-session/${encodeURIComponent("team")}/${encodeURIComponent("Alice")}`,
-        { signal: expect.any(AbortSignal) },
+        { priority: "high", signal: expect.any(AbortSignal) },
       )
     })
 

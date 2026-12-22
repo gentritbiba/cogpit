@@ -68,7 +68,7 @@ async function fetchMe(
   signal: AbortSignal,
 ): Promise<MeResponse | null> {
   try {
-    const res = await fetcher("/api/me", { signal })
+    const res = await fetcher("/api/me", { signal, priority: "high" })
     if (!res.ok) return null
     return withBrowserCapability(await res.json() as MeResponse)
   } catch {
@@ -78,7 +78,7 @@ async function fetchMe(
 
 async function fetchTargetEdition(signal: AbortSignal): Promise<CogpitEdition | null> {
   try {
-    const res = await authFetch("/api/hello", { signal })
+    const res = await authFetch("/api/hello", { signal, priority: "high" })
     if (!res.ok) return null
     const data = await res.json() as { edition?: unknown }
     return isCogpitEdition(data.edition) ? data.edition : "personal"

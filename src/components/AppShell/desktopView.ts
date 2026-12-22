@@ -8,12 +8,15 @@ export type DesktopMainView =
   | "extension"
   | "session"
   | "pending"
+  | "opening"
   | "dashboard"
 
 interface ResolveDesktopMainViewOptions {
   mainView: MainView
   hasSession: boolean
   pendingDirName: string | null
+  /** The session the address names is on its way. */
+  openingFromUrl: boolean
   /** An edition main view the caller may no longer open (a sign-out, a demotion) falls through. */
   extensionViewAvailable: boolean
 }
@@ -23,6 +26,7 @@ export function resolveDesktopMainView({
   mainView,
   hasSession,
   pendingDirName,
+  openingFromUrl,
   extensionViewAvailable,
 }: ResolveDesktopMainViewOptions): DesktopMainView {
   if (mainView === "config") return "config"
@@ -32,6 +36,7 @@ export function resolveDesktopMainView({
   if (mainView === "extension" && extensionViewAvailable) return "extension"
   if (hasSession) return "session"
   if (pendingDirName) return "pending"
+  if (openingFromUrl) return "opening"
   return "dashboard"
 }
 

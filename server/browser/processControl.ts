@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs"
  * running with nothing left to close it, so the whole tree goes at once.
  */
 export type ProcessRunner = (file: string, args: string[]) => string
+/** For the periodic listing, whose `ps` over a busy computer takes long enough to stall the server. */
+export type AsyncProcessRunner = (file: string, args: string[]) => Promise<string>
 
 /** An agent-browser daemon in the process table, with the browser and socket dir its environment names. */
 export interface DaemonProcess {
@@ -31,7 +33,7 @@ export function elapsedMs(etime: string): number | null {
  * browser. Linux reads them from /proc; elsewhere `ps` prints them after the
  * command, space separated, so a value runs to the next NAME= word.
  */
-function daemonEnvironment(pid: number, platform: NodeJS.Platform, run: ProcessRunner): Map<string, string> {
+async function daemonEnvironment(pid: number, platform: NodeJS.Platform, run: AsyncProcessRunner): Promise<Map<string, string>> {
   const env = new Map<string, string>()
   if (platform === "linux") {
     try {
@@ -47,7 +49,7 @@ function daemonEnvironment(pid: number, platform: NodeJS.Platform, run: ProcessR
   }
   let line = ""
   try {
-    line = run("ps", ["eww", "-o", "command=", "-p", String(pid)]).trimEnd()
+    line = (await run("ps", ["eww", "-o", "command=", "-p", String(pid)])).trimEnd()
   } catch {
     return env
   }
@@ -63,24 +65,20 @@ function daemonEnvironment(pid: number, platform: NodeJS.Platform, run: ProcessR
  * daemon listens on a port hashed from its browser's name and a second one
  * for the same browser cannot start.
  */
-export function listDaemonProcesses(platform: NodeJS.Platform, run: ProcessRunner): DaemonProcess[] {
+export async function listDaemonProcesses(platform: NodeJS.Platform, run: AsyncProcessRunner): Promise<DaemonProcess[]> {
   if (platform === "win32") return []
-  let table: string
-  try {
-    table = run("ps", ["-A", "-o", "pid=,etime=,command="])
-  } catch {
-    return []
-  }
-  return table.split("\n").flatMap((line): DaemonProcess[] => {
+  const table = await run("ps", ["-A", "-o", "pid=,etime=,command="]).catch(() => "")
+  const daemons = await Promise.all(table.split("\n").map(async (line): Promise<DaemonProcess[]> => {
     const row = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line)
     if (!row || !DAEMON_SCRIPT.test(row[3])) return []
     const pid = Number(row[1])
     const ageMs = elapsedMs(row[2])
-    const env = daemonEnvironment(pid, platform, run)
+    const env = await daemonEnvironment(pid, platform, run)
     const name = env.get("AGENT_BROWSER_SESSION")
     const socketDir = env.get("AGENT_BROWSER_SOCKET_DIR")
     return name && socketDir && ageMs !== null ? [{ pid, name, socketDir, ageMs }] : []
-  })
+  }))
+  return daemons.flat()
 }
 
 export function processCommandLine(pid: number, platform: NodeJS.Platform, run: ProcessRunner): string {

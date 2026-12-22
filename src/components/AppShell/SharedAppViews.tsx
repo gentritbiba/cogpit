@@ -1,7 +1,8 @@
-import { lazy, Suspense, useState, type MutableRefObject, type ReactNode } from "react"
+import { Suspense, useState, type MutableRefObject, type ReactNode } from "react"
 import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ProjectPicker } from "@/components/home/HomeComposer"
+import { MissionHome } from "@/components/home/MissionHome"
 import { dirNameToPath, projectName } from "@/lib/format"
 import { SessionBrowser } from "@/components/session-browser"
 import { Spinner } from "@/components/ui/Spinner"
@@ -12,8 +13,6 @@ import type { EditionMainView } from "@/edition/contract"
 import type { PendingSessionInfo, StartInStartFolder } from "@/components/session-browser/types"
 import type { useAppHandlers } from "@/hooks/useAppHandlers"
 import type { useSessionActions } from "@/hooks/useSessionActions"
-
-const MissionHome = lazy(() => import("@/components/home/MissionHome").then((module) => ({ default: module.MissionHome })))
 
 export function LazyViewFallback({ label }: { label: string }) {
   return (
@@ -110,31 +109,29 @@ export function MissionControlView({ navigation, pendingComposer }: { navigation
     </section>
   ) : null
   return (
-    <Suspense fallback={<LazyViewFallback label="Loading Home…" />}>
-      <div className="motion-session-enter flex min-h-0 flex-1 flex-col">
-        {browsing || state.dashboardProject ? (
-          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 pt-3">
-            <div className="mb-2">
-              <Button variant="ghost" size="sm" onClick={() => { navigation.onSelectProject(null); setBrowsing(false) }}>
-                <ArrowLeft data-icon="inline-start" /> Back to Home
-              </Button>
-            </div>
-            <div className="min-h-0 flex-1">
-              <PrimarySessionBrowser navigation={navigation} historyProject={state.dashboardProject ?? null} />
-            </div>
+    <div className="motion-session-enter flex min-h-0 flex-1 flex-col">
+      {browsing || state.dashboardProject ? (
+        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 pt-3">
+          <div className="mb-2">
+            <Button variant="ghost" size="sm" onClick={() => { navigation.onSelectProject(null); setBrowsing(false) }}>
+              <ArrowLeft data-icon="inline-start" /> Back to Home
+            </Button>
           </div>
-        ) : (
-          <MissionHome
-            onOpenSession={navigation.actions.handleDashboardSelect}
-            searchResults={(query) => <PrimarySessionBrowser navigation={navigation} historyProject={null} externalSearch={query} />}
-            onBrowseProjects={() => setBrowsing(true)}
-            scopedComposer={scoped}
-            start={{ defaultAgentKind: config.defaultAgentKind, model: navigation.newSessionModel, onStart: navigation.onStartNewSessionWith }}
-            freshInstall={config.freshInstall}
-          />
-        )}
-      </div>
-    </Suspense>
+          <div className="min-h-0 flex-1">
+            <PrimarySessionBrowser navigation={navigation} historyProject={state.dashboardProject ?? null} />
+          </div>
+        </div>
+      ) : (
+        <MissionHome
+          onOpenSession={navigation.actions.handleDashboardSelect}
+          searchResults={(query) => <PrimarySessionBrowser navigation={navigation} historyProject={null} externalSearch={query} />}
+          onBrowseProjects={() => setBrowsing(true)}
+          scopedComposer={scoped}
+          start={{ defaultAgentKind: config.defaultAgentKind, model: navigation.newSessionModel, onStart: navigation.onStartNewSessionWith }}
+          freshInstall={config.freshInstall}
+        />
+      )}
+    </div>
   )
 }
 

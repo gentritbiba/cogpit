@@ -63,7 +63,7 @@ export async function fetchBodyChunk(stub: ElidedResult, start: number, signal?:
     cache.set(key, cached)
     return cached
   }
-  const response = await authFetch(bodyUrl(stub, start), { signal })
+  const response = await authFetch(bodyUrl(stub, start), { signal, priority: "auto" })
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { state?: unknown }
     throw unavailable(response.status, body.state)

@@ -6,6 +6,11 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const inventory = vi.hoisted(() => ({ paths: [] as string[], reads: 0 }))
+const gitRuns = vi.hoisted(() => ({ count: 0 }))
+vi.mock("../../lib/gitProject", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/gitProject")>()
+  return { ...actual, runGit: (...args: Parameters<typeof actual.runGit>) => { gitRuns.count++; return actual.runGit(...args) } }
+})
 vi.mock("../../agents", () => ({ allStores: () => [{ listProjects: async () => { inventory.reads++; return inventory.paths.map((path, index) => ({ dirName: `inventory-${index}`, path, sessionCount: 1, lastModified: null })) } }] }))
 import { PluginProjects } from "../../plugins/projects"
 
@@ -81,6 +86,28 @@ describe("host-owned plugin project identities", { timeout: process.platform ===
     expect(await projects.resolve(id)).toMatchObject({ id })
     now += 30_000
     await expect(projects.resolve(id)).rejects.toThrow(/no longer available/)
+  })
+
+  it("rediscovers without running git until a repository's worktrees or configuration move", async () => {
+    const repo = await repository()
+    const plain = join(root, "plain"), linked = join(root, "linked"), moved = join(root, "moved")
+    await mkdir(plain)
+    inventory.paths = [repo, plain]
+    const projects = new PluginProjects({ now: () => now })
+    const first = await projects.list()
+    const discover = async () => { gitRuns.count = 0; now += 30_000; return { paths: (await projects.list()).map((project) => project.paths), runs: gitRuns.count } }
+    expect(await discover()).toEqual({ paths: first.map((project) => project.paths), runs: 0 })
+    await git(repo, "commit", "--allow-empty", "-m", "Unrelated")
+    expect((await discover()).runs).toBe(0)
+
+    await git(repo, "worktree", "add", "-b", "side", linked)
+    expect((await discover()).paths).toEqual([[plain], [linked, repo].sort()])
+    await git(repo, "worktree", "move", linked, moved)
+    expect((await discover()).paths).toEqual([[plain], [moved, repo].sort()])
+    await git(plain, "init", "--initial-branch=main")
+    expect((await discover()).runs).toBeGreaterThan(0)
+    now += 10 * 60_000
+    expect((await discover()).runs).toBeGreaterThan(0)
   })
 
   it("reuses one host inventory read across project and workspace checks", async () => {

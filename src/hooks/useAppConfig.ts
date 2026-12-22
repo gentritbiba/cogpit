@@ -39,7 +39,7 @@ interface ConfigSnapshot {
 
 /** Fetch the config endpoint and return its provider-aware snapshot or throw. */
 async function fetchConfig(signal?: AbortSignal): Promise<ConfigSnapshot> {
-  const res = await authFetch("/api/config", { signal })
+  const res = await authFetch("/api/config", { signal, priority: "high" })
   if (!res.ok) throw new Error(`Config request failed (${res.status})`)
   const data = (await res.json()) as {
     claudeDir?: string

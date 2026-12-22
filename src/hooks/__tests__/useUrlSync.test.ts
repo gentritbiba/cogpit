@@ -83,6 +83,18 @@ describe("useUrlSync", () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
+  it("reports the session in the address as opening until its load settles", async () => {
+    expect(renderUrlSync().result.current.openingFromUrl).toBe(false)
+
+    window.history.replaceState(null, "", "/my-project/session-123")
+    let land!: (loaded: LoadedSession) => void
+    mockedLoadTail.mockReturnValueOnce(new Promise((resolve) => { land = resolve }))
+    const { result } = renderUrlSync()
+    expect(result.current.openingFromUrl).toBe(true)
+    land(loadedSession("my-project", "session-123.jsonl") as LoadedSession)
+    await vi.waitFor(() => expect(result.current.openingFromUrl).toBe(false))
+  })
+
   it("loads session from URL on mount when path has session", async () => {
     window.history.replaceState(null, "", "/my-project/session-123")
 
@@ -115,7 +127,7 @@ describe("useUrlSync", () => {
     renderUrlSync()
 
     await vi.waitFor(() => {
-      expect(mockedAuthFetch).toHaveBeenCalledWith("/api/find-session/session-123", { signal: expect.any(AbortSignal) })
+      expect(mockedAuthFetch).toHaveBeenCalledWith("/api/find-session/session-123", { signal: expect.any(AbortSignal), priority: "high" })
       expect(mockedLoadTail).toHaveBeenCalledWith({ dirName: "my-project", fileName: "session-123.jsonl" })
       expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "LOAD_SESSION" }))
     })

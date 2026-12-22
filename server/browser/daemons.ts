@@ -5,10 +5,11 @@
  * `<profile>/DevToolsActivePort`, which goes stale after `close`, so a browser
  * only counts as running when the pid is alive *and* CDP answers.
  */
-import { execFileSync, spawn as spawnProcess } from "node:child_process"
+import { execFile, execFileSync, spawn as spawnProcess } from "node:child_process"
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { basename, isAbsolute, join, relative, resolve } from "node:path"
+import { promisify } from "node:util"
 
 import { resolveNavigationUrl } from "../../shared/browser/url"
 import { resolveAgentCommand } from "../lib/binaryResolver"
@@ -38,7 +39,7 @@ export interface DaemonDeps {
   kill: (pid: number, signal: NodeJS.Signals) => boolean
   isPidAlive: (pid: number) => boolean
   /** Every agent-browser daemon running, whichever tree it serves. */
-  listDaemons: () => DaemonProcess[]
+  listDaemons: () => Promise<DaemonProcess[]>
 }
 
 export interface DevToolsEndpoint {
@@ -141,6 +142,10 @@ function runQuietly(file: string, args: string[]): string {
   return execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
 }
 
+async function runInBackground(file: string, args: string[]): Promise<string> {
+  return (await promisify(execFile)(file, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout
+}
+
 /** Guards against a recycled pid: only ever signal a process that is an agent-browser daemon. */
 function isDaemonProcess(pid: number): boolean {
   return processCommandLine(pid, process.platform, runQuietly).includes(DAEMON_COMMAND_MARKER)
@@ -170,7 +175,7 @@ export const defaultDaemonDeps: DaemonDeps = {
   probe: probeDevTools,
   kill: killPid,
   isPidAlive,
-  listDaemons: () => listDaemonProcesses(process.platform, runQuietly),
+  listDaemons: () => listDaemonProcesses(process.platform, runInBackground),
 }
 
 function parsePositiveInt(raw: string): number | null {
@@ -417,15 +422,15 @@ function insideTree(dir: string): boolean {
  * under it. SIGKILL, because a stray that shut down cleanly would delete the
  * socket and pid file it shares with the daemon that owns them.
  */
-export function reapStrayDaemons(deps = defaultDaemonDeps): void {
-  for (const daemon of deps.listDaemons()) {
+export async function reapStrayDaemons(deps = defaultDaemonDeps): Promise<void> {
+  for (const daemon of await deps.listDaemons()) {
     if (daemon.ageMs < STRAY_GRACE_MS || !insideTree(daemon.socketDir)) continue
     if (readPidFile(join(daemon.socketDir, `${daemon.name}${PID_SUFFIX}`)) === daemon.pid) continue
     deps.kill(daemon.pid, "SIGKILL")
   }
 }
 
-export function sweep(isCogpitSessionLive: (id: string) => boolean, deps = defaultDaemonDeps): void {
+export async function sweep(isCogpitSessionLive: (id: string) => boolean, deps = defaultDaemonDeps): Promise<void> {
   for (const { name, path, pid } of listPidFiles(sharedRunDir())) {
     const dead = pid === null ? isStaleFile(path) : !deps.isPidAlive(pid)
     if (dead) removeRunFiles(sharedRunDir(), name)
@@ -434,8 +439,8 @@ export function sweep(isCogpitSessionLive: (id: string) => boolean, deps = defau
     if (!isValidCogpitSessionId(dir) || !isCogpitSessionLive(dir)) reapRunDir(join(runRoot(), dir), deps)
   }
   reapIdleThrowaways(deps)
-  reapStrayDaemons(deps)
   reapBrowserProfileNotes(isCogpitSessionLive)
+  await reapStrayDaemons(deps)
 }
 
 function runServerPort(dir: string): string | null {
@@ -481,15 +486,15 @@ export function startSweeper(
   intervalMs = 60_000,
   deps = defaultDaemonDeps,
 ): () => void {
-  const run = () => {
+  const run = async () => {
     try {
-      if (acquireSweepOwnership(deps)) sweep(isCogpitSessionLive, deps)
+      if (acquireSweepOwnership(deps)) await sweep(isCogpitSessionLive, deps)
     } catch {
       // a failed sweep is retried on the next tick
     }
   }
-  run()
-  const timer = setInterval(run, intervalMs)
+  void run()
+  const timer = setInterval(() => void run(), intervalMs)
   timer.unref()
   return () => clearInterval(timer)
 }

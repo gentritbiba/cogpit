@@ -90,6 +90,8 @@ export interface DesktopSessionView {
   activeComposer: ReactNode
   pendingComposer: ReactNode
   pendingTurns: ReactNode[]
+  /** The session the address names is on its way. */
+  openingFromUrl: boolean
   todoProgress: TodoProgress | null
   todosExpanded: boolean
   onTodosExpandedChange: (expanded: boolean) => void

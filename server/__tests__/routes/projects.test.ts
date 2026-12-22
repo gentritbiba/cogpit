@@ -682,6 +682,21 @@ describe("project routes", () => {
       expect(JSON.parse(changed.res._getData())[0].size).toBe(600)
     })
 
+    it("lists only the start of a long prompt, and still finds a session by the rest of it", async () => {
+      const handler = getRouteHandler(handlers, "/api/active-sessions")
+      mocks.listTopLevelSessions.claude.mockResolvedValue([claudeFile("proj-a", "s1.jsonl", Date.now(), 500)])
+      mockedGetSessionMeta.mockResolvedValue(makeSessionMeta({ sessionId: "s1", firstUserMessage: `\n# Brief\n${"x".repeat(400)} needle`, lastUserMessage: "short" }))
+      mockedProjectDirToReadableName.mockReturnValue({ path: "/proj/a", shortName: "a" })
+      for (const url of ["/", "/?search=needle"]) {
+        const { req, res, next } = createMockReqRes("GET", url)
+        await handler(req, res, next)
+        const [row] = JSON.parse(res._getData())
+        expect(row.firstUserMessage).toHaveLength(300)
+        expect(row.firstUserMessage).toMatch(/^# Brief\nx+…$/)
+        expect(row.lastUserMessage).toBe("short")
+      }
+    })
+
     it("stops reading transcripts for a search once its caller has gone", async () => {
       const handler = getRouteHandler(handlers, "/api/active-sessions")
       const NOW = Date.now()

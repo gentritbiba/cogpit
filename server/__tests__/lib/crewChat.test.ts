@@ -285,6 +285,15 @@ describe("crew chat", () => {
     expect(mocks.host).not.toHaveBeenCalled()
   })
 
+  it("skips the idle members of a crew in one write, without reading their state", async () => {
+    mocks.host.mockImplementation(async () => ({ has: async () => true, state: mocks.state, send: mocks.send, remote: false, running: (id: string) => id === "lead" }))
+    mocks.state.mockResolvedValue({ outcome: "running", running: true, activeNotifications: true })
+    const skip = vi.spyOn(mocks.store, "skipChatDeliveries")
+    expect((await post("Finding")).pending).toEqual([])
+    expect(mocks.state.mock.calls.map(([id]) => id)).toEqual(["lead"])
+    expect(skip.mock.calls.map(([deliveries]) => deliveries.map(({ sessionId }) => sessionId)).filter((ids) => ids.length)).toEqual([["reviewer", "idle"]])
+  })
+
   describe("deliveries to a member that stays out of reach", () => {
     const offline = () => {
       mocks.host.mockResolvedValue({ has: async () => true, state: mocks.state, send: mocks.send, remote: true })

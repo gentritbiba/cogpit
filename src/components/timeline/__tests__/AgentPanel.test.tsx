@@ -89,6 +89,7 @@ describe("AgentPanel on a shared session", () => {
     expect(screen.queryByText(UNAVAILABLE)).toBeNull()
     expect(authFetch).toHaveBeenCalledWith(
       "/api/sessions/-Users-me-proj/sess-1/subagents/agent-ag1.jsonl?tail=1&projection=results-v1",
+      { priority: "auto" },
     )
   })
 

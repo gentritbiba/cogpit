@@ -18,6 +18,7 @@ export default defineConfig({
           main: "electron/main.ts",
           "server-worker": "electron/server-worker.ts",
           "instance-worker": "server/agents/instanceWorker.ts",
+          "memory-indexer": "server/memory/indexerWorker.ts",
         },
       },
     },
