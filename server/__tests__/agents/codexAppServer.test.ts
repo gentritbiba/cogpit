@@ -696,6 +696,20 @@ describe("CodexAppServer approvals", () => {
     })
   })
 
+  it("answers a command's approval and its unsandboxed retry separately", async () => {
+    const harness = createHarness()
+    const child = await initialize(harness)
+    const params = { threadId: "thread-1", turnId: "turn-1", itemId: "item-1", startedAtMs: 1, command: "bun install" }
+    child.send({ method: "item/commandExecution/requestApproval", id: "first", params })
+    child.send({ method: "item/commandExecution/requestApproval", id: "retry", params: { ...params, approvalId: "retry-1" } })
+    expect(harness.server.listPendingApprovals("thread-1").map(({ requestId }) => requestId)).toEqual(["first", "retry"])
+
+    await harness.server.respondApproval("first", "allow")
+    expect(harness.server.listPendingApprovals("thread-1").map(({ requestId }) => requestId)).toEqual(["retry"])
+    await harness.server.respondApproval("retry", "deny")
+    expect(child.messages.at(-1)).toEqual({ id: "retry", result: { decision: "decline" } })
+  })
+
   it("maps cancel-only requests to the shared deny action", async () => {
     const harness = createHarness()
     const child = await initialize(harness)

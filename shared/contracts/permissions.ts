@@ -11,6 +11,8 @@ export interface PermissionRequest {
   decisionReason?: string
   blockedPath?: string
   defaultToNo?: boolean
+  /** Auto mode's safety check did not run for this call. */
+  autoModeUnchecked?: boolean
   suggestions?: Array<Record<string, unknown>>
   timestamp: number
   availableDecisions?: PermissionDecision[]

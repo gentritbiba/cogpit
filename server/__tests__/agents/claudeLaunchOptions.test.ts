@@ -23,14 +23,15 @@ function launchWith(path: string, version: string | null) {
 }
 
 describe("claudeLaunchOptions", () => {
-  it("sends MCP servers in the initialize request from CLI 2.1.326 onward", () => {
-    expect(launchWith("/opt/current/claude", "2.1.326")).toEqual({ pathToClaudeCodeExecutable: "/opt/current/claude", mcpServersDelivery: "initialize" })
-    expect(launchWith("/opt/newer/claude", "2.2.0")).toEqual({ pathToClaudeCodeExecutable: "/opt/newer/claude", mcpServersDelivery: "initialize" })
-  })
-
-  it("keeps them on the command line for an older CLI, or one that will not say its version", () => {
-    expect(launchWith("/opt/older/claude", "2.1.325").mcpServersDelivery).toBe("argv")
-    expect(launchWith("/opt/silent/claude", null).mcpServersDelivery).toBe("argv")
+  it.each([
+    [null, "argv", "argv"],
+    ["2.1.325", "argv", "argv"],
+    ["2.1.326", "initialize", "argv"],
+    ["2.1.327", "initialize", "initialize"],
+    ["2.2.0", "initialize", "initialize"],
+  ])("chooses MCP and settings delivery independently for %s", (version, mcpServersDelivery, settingsDelivery) => {
+    const path = `/opt/${version}/claude`
+    expect(launchWith(path, version)).toEqual({ pathToClaudeCodeExecutable: path, mcpServersDelivery, settingsDelivery })
   })
 
   it("asks a binary its version once per choice", async () => {
@@ -41,9 +42,9 @@ describe("claudeLaunchOptions", () => {
     expect(execFileSync).toHaveBeenCalledOnce()
   })
 
-  it("sends MCP servers in the initialize request to the installed SDK's CLI version", () => {
+  it("sends settings and MCP servers in the initialize request to the installed SDK's CLI version", () => {
     const sdkEntry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk")
     const { claudeCodeVersion } = JSON.parse(readFileSync(join(dirname(sdkEntry), "package.json"), "utf-8")) as { claudeCodeVersion: string }
-    expect(launchWith("/opt/bundled-version/claude", claudeCodeVersion).mcpServersDelivery).toBe("initialize")
+    expect(launchWith("/opt/bundled-version/claude", claudeCodeVersion)).toMatchObject({ mcpServersDelivery: "initialize", settingsDelivery: "initialize" })
   })
 })

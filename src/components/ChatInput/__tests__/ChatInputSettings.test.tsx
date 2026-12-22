@@ -186,9 +186,9 @@ describe("ChatInputSettings", () => {
     )
 
     const panel = openModelPicker(/^Codex · Default · High$/)
-    fireEvent.click(within(panel).getByRole("radio", { name: /GPT-5\.6 Terra/i }))
+    fireEvent.click(within(panel).getByRole("radio", { name: /GPT-6\.1 Terra/i }))
 
-    expect(onModelChange).toHaveBeenCalledWith("gpt-5.6-terra")
+    expect(onModelChange).toHaveBeenCalledWith("gpt-6.1-terra")
     expect(screen.getByRole("dialog", { name: "Model settings" })).toBeInTheDocument()
   })
 

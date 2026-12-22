@@ -47,6 +47,10 @@ const OPERATION_NOUNS: Readonly<Record<string, [string, string]>> = {
   "Update plan": ["plan update", "plan updates"],
   "Run tools": ["tool batch", "tool batches"],
   "Run tool script": ["tool script", "tool scripts"],
+  Sleep: ["wait", "waits"],
+  "Wait for tools": ["wait", "waits"],
+  "Wait for agents": ["wait", "waits"],
+  Watch: ["watch", "watches"],
   Crew: ["crew call", "crew calls"],
 }
 
@@ -59,7 +63,7 @@ function operationLabel(toolCall: ToolCall): string {
 }
 
 export function toolCallFailed(toolCall: ToolCall): boolean {
-  if (toolCall.isError) return true
+  if (toolCall.isError || toolCall.outcome?.failed) return true
   const command = getCommandText(toolCall.input)
   if (!command || toolCall.result === null || getToolPresentation(toolCall).styleName !== "Bash") return false
   return parseSectionedCommand(command, toolCall.result)?.some((section) => analyzeSection(section).failed) ?? false
@@ -158,6 +162,16 @@ const PAST_VERBS: Readonly<Record<string, string>> = {
   "Find tools": "Loaded tools",
   "Wait for agents": "Waited for agents",
   "Wait for tools": "Waited",
+  Sleep: "Slept",
+  Watch: "Watched",
+  "Send notification": "Sent notification",
+  "List agent models": "Listed agent models",
+  "List MCP resources": "Listed MCP resources",
+  "Exit worktree": "Left worktree",
+  "Create task": "Created task",
+  "Update task": "Updated task",
+  "Schedule wakeup": "Scheduled wakeup",
+  "Schedule task": "Scheduled task",
   "Run workflow": "Ran workflow",
 }
 
@@ -184,6 +198,9 @@ const PRESENT_VERBS: Readonly<Record<string, string>> = {
   "Find tools": "Loading tools",
   "Wait for agents": "Waiting for agents",
   "Wait for tools": "Waiting",
+  Sleep: "Sleeping",
+  Watch: "Watching",
+  "Read MCP resource": "Reading MCP resource",
   "Run workflow": "Running workflow",
 }
 
@@ -204,13 +221,19 @@ const GROUP_PHRASES: Readonly<Record<string, (count: number) => string>> = {
   message: (count) => `sent ${count} ${count === 1 ? "message" : "messages"}`,
   question: (count) => `asked ${count} ${count === 1 ? "question" : "questions"}`,
   skill: (count) => `used ${count} ${count === 1 ? "skill" : "skills"}`,
+  wait: (count) => `waited ${count === 1 ? "once" : `${count} times`}`,
+  watch: (count) => `started ${count} ${count === 1 ? "watch" : "watches"}`,
   "plan update": () => "updated the plan",
   "crew call": (count) => `made ${count} crew ${count === 1 ? "call" : "calls"}`,
 }
 
 /** A group's activity as one sentence: "Ran 3 commands, read 2 files, made 1 edit". */
 export function activitySentence(summary: ToolActivitySummary, thoughtForMs = 0, thinkingCount = 0): string {
-  const phrases = summary.groups.map(({ label, count }) => GROUP_PHRASES[label]?.(count) ?? `used ${label}${count > 1 ? ` ×${count}` : ""}`)
+  const phrases = summary.groups.map(({ label, count }) => {
+    const past = PAST_VERBS[label]
+    return GROUP_PHRASES[label]?.(count)
+      ?? `${past ? past[0]!.toLowerCase() + past.slice(1) : `used ${label}`}${count > 1 ? ` ×${count}` : ""}`
+  })
   if (thoughtForMs >= 1000) phrases.push(`thought for ${Math.round(thoughtForMs / 1000)}s`)
   else if (thinkingCount > 0 && phrases.length === 0) phrases.push("thought")
   const sentence = phrases.join(", ")

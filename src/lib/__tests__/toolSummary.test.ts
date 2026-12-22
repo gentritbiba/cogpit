@@ -54,6 +54,27 @@ describe("consistent tool presentation", () => {
   })
 })
 
+describe("waits, watches and notices", () => {
+  it.each([
+    ["Monitor", { description: "Build logs", command: "tail -f build.log", timeout_ms: 1000 }, "Watch", "Build logs"],
+    ["Monitor", { ws: { url: "wss://example.test/feed" } }, "Watch", "wss://example.test/feed"],
+    ["sleep", { duration_ms: 240_000 }, "Sleep", "4m"],
+    ["clock.sleep", { duration_ms: 45_000 }, "Sleep", "45s"],
+    ["wait", { cell_id: "g5:217", yield_time_ms: 10_000 }, "Wait for tools", ""],
+    ["collaboration.wait_agent", { timeout_ms: 300_000 }, "Wait for agents", "up to 5m"],
+    ["collaboration.wait_agent", { ids: ["a", "b"], timeout_ms: 300_000 }, "Wait for agents", "a · +1 more"],
+    ["list_agent_models", {}, "List agent models", ""],
+    ["ScheduleWakeup", { delaySeconds: 1200, reason: "watching CI" }, "Schedule wakeup", "in 20m · watching CI"],
+    ["ScheduleWakeup", { stop: true }, "Schedule wakeup", "cancelled"],
+    ["PushNotification", { message: "Build is green" }, "Send notification", "Build is green"],
+    ["ExitWorktree", { action: "remove", discard_changes: true }, "Exit worktree", "and removed it"],
+    ["ReadMcpResourceTool", { server: "docs", uri: "notes://release" }, "Read MCP resource", "docs · notes://release"],
+    ["Artifact", { action: "list", search: "release notes" }, "Artifact", "list · release notes"],
+  ])("presents %s %j", (name, input, label, summary) => {
+    expect(getToolPresentation({ name, input })).toMatchObject({ label, summary })
+  })
+})
+
 describe("command display", () => {
   it("preserves string commands and argv boundaries", () => {
     expect(getCommandText({ cmd: "bun run test && bun run lint" })).toBe("bun run test && bun run lint")

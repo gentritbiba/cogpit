@@ -24,7 +24,7 @@ describe("ChatInputSettings mobile", () => {
         mobile
         agentKind="codex"
         onAgentKindChange={onAgentKindChange}
-        selectedModel="gpt-5.6-sol"
+        selectedModel="gpt-6-sol"
         onModelChange={onModelChange}
         selectedEffort="medium"
         onEffortChange={onEffortChange}
@@ -51,7 +51,7 @@ describe("ChatInputSettings mobile", () => {
     const effortSelect = within(sheet).getByRole("combobox", { name: "Reasoning effort" })
     const accessSelect = within(sheet).getByRole("combobox", { name: "Access policy" })
     expect(agentSelect).toHaveTextContent("Codex")
-    expect(modelSelect).toHaveTextContent("GPT-5.6 Sol")
+    expect(modelSelect).toHaveTextContent("GPT-6 Sol")
     expect(effortSelect).toHaveTextContent("Medium")
     const selectOption = async (trigger: HTMLElement, name: string) => {
       await user.click(trigger)
@@ -61,13 +61,13 @@ describe("ChatInputSettings mobile", () => {
     }
 
     await selectOption(agentSelect, "Claude")
-    await selectOption(modelSelect, "GPT-5.6 Terra")
+    await selectOption(modelSelect, "GPT-6.1 Terra")
     await selectOption(effortSelect, "High")
     await selectOption(accessSelect, "Read only")
     await user.click(within(sheet).getByRole("button", { name: "Standard" }))
 
     expect(onAgentKindChange).toHaveBeenCalledWith("claude")
-    expect(onModelChange).toHaveBeenCalledWith("gpt-5.6-terra")
+    expect(onModelChange).toHaveBeenCalledWith("gpt-6.1-terra")
     expect(onEffortChange).toHaveBeenCalledWith("high")
     expect(onPermissionModeChange).toHaveBeenCalledWith("plan")
     expect(onFastModeEnabledChange).toHaveBeenCalledWith(true)
@@ -132,7 +132,7 @@ describe("ChatInputSettings mobile", () => {
       <ChatInputSettings
         mobile
         agentKind="codex"
-        selectedModel="gpt-5.6-sol"
+        selectedModel="gpt-6-sol"
         onModelChange={vi.fn()}
         selectedEffort="medium"
         onEffortChange={vi.fn()}

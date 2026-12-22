@@ -70,6 +70,8 @@ export const streamingEnabledForTest = streamingEnabled
 export interface PermissionRequestData extends Omit<PermissionRequest, "suggestions" | "availableDecisions"> {
   suggestions?: PermissionUpdate[]
   suppressAlwaysAllowRule?: boolean
+  /** Auto mode's safety check did not run for this call, so an answer covers it alone. */
+  autoModeUnchecked?: boolean
 }
 
 interface PendingPermission extends PermissionRequestData {
@@ -286,6 +288,7 @@ function makeCanUseTool(state: SDKSessionState): CanUseTool {
         suggestions: options.suggestions,
         defaultToNo: options.defaultToNo,
         suppressAlwaysAllowRule: options.suppressAlwaysAllowRule,
+        autoModeUnchecked: options.autoModeUnchecked,
         matchedAskRule: options.matchedAskRule,
         timestamp: Date.now(),
         resolve,
@@ -442,6 +445,7 @@ function buildQueryOptions(state: SDKSessionState, opts: {
     // tool instantly ("Answer questions?") and the dashboard shows a dead
     // question bar that swallows input.
     canUseTool: makeCanUseTool(state),
+    askWhenAutoModeCannotCheck: true,
     // Without this the SDK declines every MCP elicitation automatically, so a
     // server asking for a token or a browser login fails with no trace.
     onElicitation: makeOnElicitation(state),
@@ -1280,7 +1284,7 @@ export interface AutoApprovedRequest {
  * asks). Never one the CLI or the user's own ask rule wants a person for.
  */
 function modeApproves(mode: string, pending: PendingPermission): boolean {
-  if (pending.defaultToNo || pending.suppressAlwaysAllowRule || pending.matchedAskRule) return false
+  if (pending.defaultToNo || pending.suppressAlwaysAllowRule || pending.autoModeUnchecked || pending.matchedAskRule) return false
   if (mode === "bypassPermissions") return true
   return mode === "acceptEdits" && EDIT_TOOL_NAMES.has(pending.toolName) && !pending.blockedPath
 }
@@ -1438,8 +1442,8 @@ export function resumeSDKSession(opts: SDKSessionInitOpts): SDKSessionState {
  * for this ask, and an ask without one, or one the CLI will save nothing for,
  * is answered once.
  */
-export function offersAlwaysAllow(request: Pick<PermissionRequestData, "suggestions" | "suppressAlwaysAllowRule">): boolean {
-  return !request.suppressAlwaysAllowRule && (request.suggestions?.length ?? 0) > 0
+export function offersAlwaysAllow(request: Pick<PermissionRequestData, "suggestions" | "suppressAlwaysAllowRule" | "autoModeUnchecked">): boolean {
+  return !request.suppressAlwaysAllowRule && !request.autoModeUnchecked && (request.suggestions?.length ?? 0) > 0
 }
 
 function applyDecision(pending: PendingPermission, behavior: PermissionDecision): void {
@@ -1547,6 +1551,8 @@ export function resolveUserQuestion(
     behavior: "allow",
     updatedInput: { ...pending.input, answers: normalized, ...(annotations ? { annotations } : {}) },
   })
+  // The CLI has the agent go by the user's next message, not by the text on the card.
+  if (annotations && unanswered === "replied_in_chat") sendSDKMessage(sessionId, Object.values(normalized)[0])
   return { found: true }
 }
 

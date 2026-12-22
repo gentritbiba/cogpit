@@ -34,7 +34,7 @@ export async function withControlQuery<T>(
   const q = query({
     // eslint-disable-next-line require-yield
     prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await new Promise(() => {}) })(),
-    // Resuming a session started in Code Mode needs the same settings it runs with.
+    // Keep control queries from switching a Code Mode session to ordinary tools.
     options: { ...options, abortController: abort, ...claudeLaunchOptions(), ...(codeMode.env ? { settings: codeMode } : {}) },
   })
   try {

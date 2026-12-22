@@ -416,6 +416,19 @@ describe("structured Codex tool results", () => {
     source: { type: "base64", media_type: "image/png", data: "synthetic-pixels" },
   }
 
+  it("shows a message the agent sent the user mid-turn once, as its own text", () => {
+    const message = "Two tests failed. Checking the logs."
+    const session = parseCodexSession([
+      sessionMeta(),
+      userMessage("run the checks"),
+      functionCall("call-1", "send_message_to_user_async", JSON.stringify({ message })),
+      JSON.stringify({ type: "event_msg", timestamp: "2024-01-01T00:00:03.100Z", payload: { type: "item_completed", item: { type: "AgentMessage", id: "m1", content: [{ type: "Text", text: message }] } } }),
+      JSON.stringify({ type: "response_item", timestamp: "2024-01-01T00:00:03.200Z", payload: { type: "function_call_output", call_id: "call-1", output: '{"accepted":true}' } }),
+    ].join("\n"))
+    expect(session.turns[0].assistantText).toEqual([message])
+    expect(session.turns[0].toolCalls).toEqual([])
+  })
+
   it.each(["function_call", "custom_tool_call"])("retains text and images from %s output", (type) => {
     const session = parseCodexSession([
       sessionMeta(),

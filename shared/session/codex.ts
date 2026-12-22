@@ -11,6 +11,7 @@ import {
   parseCodexToolPatches,
 } from "./codex-patches"
 import {
+  codexMessageToUser,
   isCodexQuestionTool,
   normalizeFunctionName,
   normalizePlanToTodos,
@@ -1306,6 +1307,12 @@ function walkCodexRecords(
       const functionName = normalizeFunctionName(rawName)
       const parsedInput = parseToolInput(payload.arguments)
 
+      const message = codexMessageToUser(functionName, parsedInput)
+      if (message !== null) {
+        appendAssistantText(current, message, timestamp)
+        continue
+      }
+
       // Normalize Codex tool names + inputs to Claude Code equivalents
       let name = functionName
       let input = parsedInput
@@ -1726,6 +1733,7 @@ export function deriveCodexSessionStatus(rawMessages: readonly RawRecord[]): Ses
       if (!payload) continue
 
       if (payload.type === "function_call") {
+        if (payload.name === "send_message_to_user_async") return { status: "thinking" }
         return { status: "tool_use", toolName: payload.name ? normalizeFunctionName(payload.name) : payload.name }
       }
       if (payload.type === "message") {

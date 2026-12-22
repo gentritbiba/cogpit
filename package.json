@@ -74,7 +74,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.7.0",
-    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@anthropic-ai/claude-agent-sdk": "0.3.354",
     "@cogpit/plugin-contracts": "workspace:*",
     "@cogpit/plugin-integrations": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.1",

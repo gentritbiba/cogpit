@@ -52,6 +52,12 @@ describe("PermissionRequestBar", () => {
     expect(onRespond).toHaveBeenCalledWith("approval-1", "allow")
   })
 
+  it("says when auto mode could not check a call, and leaves it out of Allow all", () => {
+    render(<PermissionRequestBar requests={[request({ autoModeUnchecked: true }), request({ requestId: "second" })]} onRespond={vi.fn()} onRespondAll={vi.fn()} />)
+    expect(screen.getByText("Auto mode couldn't check this one.")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Allow all/ })).not.toBeInTheDocument()
+  })
+
   it("only renders and shortcuts decisions offered by the request", () => {
     const onRespond = vi.fn()
     render(

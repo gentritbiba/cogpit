@@ -96,8 +96,7 @@ function makeToolCall(name: string, input: Record<string, unknown>): ToolCall {
 
 describe("getToolSummary", () => {
   it.each<[string, Record<string, unknown>, string]>([
-    ["Monitor", { bash_id: "abc", filter: "ERROR" }, "abc · filter=ERROR"],
-    ["Monitor", { bash_id: "abc" }, "abc"],
+    ["Monitor", { description: "Errors in the log", command: "tail -f log" }, "Errors in the log"],
     ["CronCreate", { schedule: "0 */6 * * *", prompt: "/babysit-prs" }, "0 */6 * * * → /babysit-prs"],
     ["CronList", {}, ""],
     ["CronDelete", { id: "cron_123" }, "cron_123"],

@@ -3,6 +3,7 @@ import { formatForRecords } from "../../shared/session/agents"
 import type { AgentKind } from "../../shared/session/agent-descriptors"
 import { createCodexPromptReader } from "../../shared/session/codex"
 import {
+  codexMessageToUser,
   hasFailedExit,
   normalizeFunctionName,
   parseCustomToolOutput,
@@ -92,9 +93,11 @@ function foldClaudeUser(acc: SessionAccumulator, entry: Record<string, unknown>)
     if (block.type !== "tool_result") continue
     sawToolResult = true
     const id = str(block.tool_use_id)
+    let failed = block.is_error === true
     if (id) {
       const pending = acc.pendingToolUses.get(id)
       const metadata = toolResultMetadata(pending?.name ?? "", entry.toolUseResult)
+      failed ||= metadata.outcome?.failed === true
       acc.pendingToolUses.delete(id)
       settleFileEdit(acc, id, metadata.awaitingReview === true)
       if (block.is_error !== true && metadata.fileDiffs) {
@@ -103,7 +106,7 @@ function foldClaudeUser(acc: SessionAccumulator, entry: Record<string, unknown>)
         }
       }
     }
-    acc.lastToolErrored = block.is_error === true
+    acc.lastToolErrored = failed
   }
   // A user line carrying only tool results is the agent's own loop, not a turn.
   if (!sawToolResult) acc.turnCount += 1
@@ -460,6 +463,11 @@ function foldCodexResponseItem(acc: SessionAccumulator, payload: Record<string, 
       input = asRecordOrEmpty(JSON.parse(str(payload.arguments)))
     } catch {
       input = { raw: str(payload.arguments) }
+    }
+    const message = codexMessageToUser(str(payload.name), input)
+    if (message !== null) {
+      notePreview(acc, message)
+      return
     }
     foldCodexToolCall(acc, str(payload.call_id), str(payload.name), input)
     return
