@@ -11,6 +11,12 @@ Acceptance returns a receipt immediately. A composer message sent during a runni
 turn joins it where the agent supports steering, and otherwise waits for the turn
 to end. Queued messages can be edited, reordered,
 cancelled, promoted to steering where supported, or used to restart a turn.
+When the turn ends, the messages waiting then go to the agent as one prompt and
+take one turn (`server/orchestration/commandBatch.ts`); each keeps its own receipt
+and its own card in the chat. A slash command, an answer, a scheduled run or a
+message with different settings goes on its own, and one with images starts a new
+batch. **Send all now** adds the whole queue to the running turn, or restarts the
+turn with it where the agent cannot be steered.
 After a handoff, old session addresses can read the queue and its current address;
 queue mutations require opening the current session.
 Editing or changing an intent creates a new immutable command ID. Retrying the

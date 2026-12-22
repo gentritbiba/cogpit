@@ -23,6 +23,7 @@ import type { PermissionRequest } from "../shared/contracts/permissions"
 import type { QuestionUnanswered } from "../shared/contracts/pendingInput"
 import { watchSubagents, type SubagentTask, type SubagentWatcher } from "./subagentWatcher"
 import { claudeLaunchOptions } from "./agents/claudeExecutable"
+import { answerWithFullAccess } from "./agents/fullAccessAnswers"
 import { appendToSystemPrompt, withControlQuery } from "./agents/sdk"
 import { pluginSkillContext } from "./plugins/skillContext"
 import { readSdkRateLimit } from "./agents/rateLimit"
@@ -115,6 +116,8 @@ export interface SDKSessionState {
   cwd: string
   /** Permission requests awaiting user decision — canUseTool is blocked on the `resolve` promise */
   pendingPermissions: Map<string, PendingPermission>
+  /** Commands Cogpit sent back to the agent to rewrite, see `answerWithFullAccess`. */
+  returnedCommands: Set<string>
   /** AskUserQuestion requests awaiting an answers object from the dashboard. */
   pendingUserQuestions: Map<string, PendingUserQuestion>
   /** MCP elicitations awaiting an answer, keyed by control-request id. */
@@ -269,9 +272,10 @@ function makeCanUseTool(state: SDKSessionState): CanUseTool {
       })
     }
 
-    // The CLI asks only when it wants a person, whatever the mode: even under
-    // bypassPermissions some calls ask, and the MCP sign-in confirmation always
-    // does. Every ask reaches the approval bar.
+    // Even under bypassPermissions some calls ask, and the MCP sign-in
+    // confirmation always does. Those Cogpit cannot answer reach the approval bar.
+    const answer = state.permissionMode === "bypassPermissions" ? answerWithFullAccess(toolName, input, options, state.returnedCommands) : null
+    if (answer) return Promise.resolve(answer)
     const requestId = options.toolUseID
 
     return new Promise<PermissionResult>((resolve) => {
@@ -1035,6 +1039,7 @@ function initSDKSessionState(opts: SDKSessionInitOpts): SDKSessionState {
     sessionId: opts.sessionId,
     cwd: opts.cwd,
     pendingPermissions: new Map(),
+    returnedCommands: new Set(),
     pendingUserQuestions: new Map(),
     pendingElicitations: new Map(),
     pendingUserDialogs: new Map(),

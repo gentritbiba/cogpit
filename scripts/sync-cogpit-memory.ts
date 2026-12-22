@@ -43,6 +43,7 @@ const SESSION: SyncSet = {
     "turnBuilder.ts",
     "agentEnvelope.ts",
     "automatedPrompts.ts",
+    "messageBatch.ts",
     "asyncAnswers.ts",
     "types.ts",
     "instances.ts",

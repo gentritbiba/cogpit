@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import type { CommandReceipt } from "../../../shared/contracts/orchestration"
 import type { ConversationState } from "@/lib/conversationState"
 import { makeTurn } from "@/__tests__/fixtures"
+import { formatMessageBatch } from "../../../shared/session/messageBatch"
 
 const owner = vi.hoisted(() => ({ state: {} as ConversationState, action: vi.fn(async () => {}), subscribed: 0 }))
 vi.mock("@/lib/conversationState", () => ({
@@ -48,6 +49,11 @@ describe("waitingCommands", () => {
     expect(waitingCommands(commands, [makeTurn({ userMessage: "test" })]).map((c) => c.id)).toEqual(["b"])
   })
 
+  it("drops every command of a turn that several started together", () => {
+    const commands = ["first", "second", "third"].map((message, i) => command({ id: message, message, position: i, createdAt: turnStartedAt, state: "delivered" }))
+    expect(waitingCommands(commands, [makeTurn({ userMessage: formatMessageBatch(["first", "second"]) })]).map((c) => c.id)).toEqual(["third"])
+  })
+
   it("keeps a held command whose words match a later turn, so the queue can always be resumed", () => {
     const held = command({ state: "held", createdAt: turnStartedAt - 500 })
     expect(waitingCommands([held], [makeTurn({ userMessage: "test" })])).toEqual([held])
@@ -80,6 +86,17 @@ describe("QueuedTurns", () => {
     render(<QueuedTurns sessionId="s1" turns={[]} pendingMessages={[]} canManage isMobile={false} />)
     await userEvent.click(screen.getByRole("button", { name: "Send now" }))
     expect(owner.action).toHaveBeenLastCalledWith(expect.objectContaining({ action, commandId: "first" }))
+  })
+
+  it("sends the whole queue now when more than one message waits", async () => {
+    withCommands([command({ id: "first" })])
+    const { rerender } = render(<QueuedTurns sessionId="s1" turns={[]} pendingMessages={[]} canManage isMobile={false} />)
+    expect(screen.queryByRole("button", { name: "Send all now" })).not.toBeInTheDocument()
+
+    withCommands([command({ id: "first" }), command({ id: "second", position: 2 })])
+    rerender(<QueuedTurns sessionId="s1" turns={[]} pendingMessages={[]} canManage isMobile={false} />)
+    await userEvent.click(screen.getByRole("button", { name: "Send all now" }))
+    expect(owner.action).toHaveBeenLastCalledWith({ action: "send-all", sessionId: "s1" })
   })
 
   it("edits a queued message in place and saves on Enter", async () => {

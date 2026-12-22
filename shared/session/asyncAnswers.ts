@@ -1,4 +1,5 @@
 import { isReaderPrompt } from "./automatedPrompts"
+import { splitMessageBatch } from "./messageBatch"
 import type { ToolCall, Turn } from "./types"
 
 function promptText(content: Turn["userMessage"]): string {
@@ -19,8 +20,10 @@ export function linkAsyncAnswers(turns: readonly Turn[]): Turn[] {
   const answers = new Map<string, string>()
   let open: string[] = []
   const answer = (text: string) => {
-    if (open.length === 0 || !isReaderPrompt(text)) return
-    for (const id of open) answers.set(id, text.trim())
+    if (open.length === 0) return
+    const reply = splitMessageBatch(text).find(isReaderPrompt)
+    if (reply === undefined) return
+    for (const id of open) answers.set(id, reply.trim())
     open = []
   }
 

@@ -474,9 +474,22 @@ export class OrchestrationStore {
       const blocking = this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND (scope<>? OR id<>?) AND (state='dispatching' OR (position<? AND state IN ('queued','held','delivered'))) LIMIT 1").get(conversation.id, scope, id, command.receipt.position)
       if (blocking && command.receipt.intent === "queue") return null
       if (this.db.prepare("SELECT 1 FROM commands WHERE conversation_id=? AND state='dispatching' LIMIT 1").get(conversation.id)) return null
-      this.db.prepare("UPDATE commands SET attempt=attempt+1,epoch=? WHERE scope=? AND id=?").run(lease.epoch, scope, id)
-      this.update(command, "dispatching")
-      return this.command(scope, id)
+      return this.startAttempt(command, lease)
+    })
+  }
+  private startAttempt(command: StoredCommand, lease: DispatcherLease): StoredCommand {
+    this.db.prepare("UPDATE commands SET attempt=attempt+1,epoch=? WHERE scope=? AND id=?").run(lease.epoch, command.scope, command.receipt.id)
+    this.update(command, "dispatching")
+    return this.command(command.scope, command.receipt.id)!
+  }
+  /** `claim`, together with those of the messages waiting behind it that `followers` picks to share its turn. */
+  claimBatch(scope: string, id: string, lease: DispatcherLease, followers: (first: StoredCommand, waiting: readonly StoredCommand[]) => StoredCommand[]): StoredCommand[] {
+    return this.transaction(() => {
+      const first = this.claim(scope, id, lease)
+      if (!first) return []
+      const rows = this.db.prepare("SELECT scope,id FROM commands WHERE conversation_id=? AND position>? AND state IN ('queued','held') ORDER BY position").all(first.receipt.conversationId, first.receipt.position) as Row[]
+      const waiting = rows.map((row) => this.command(String(row.scope), String(row.id))!)
+      return [first, ...followers(first, waiting).map((command) => this.startAttempt(command, lease))]
     })
   }
   finish(command: StoredCommand, lease: DispatcherLease, state: CommandState, details: Partial<CommandReceipt> = {}): boolean {
@@ -564,6 +577,14 @@ export class OrchestrationStore {
       const receipt = this.admit(scope, newId, command.receipt.conversationId, command.payload, intent, id)
       this.linkAnswer(scope, command.payload, newId)
       return receipt
+    })
+  }
+  /** Promotes every queued message of a conversation, in queue order. One a trigger sent keeps its id, which its run is tracked by. */
+  promoteAll(scope: string, conversationId: string, intent: CommandIntent): void {
+    this.transaction(() => {
+      for (const { id, state, intent: current } of this.commands(conversationId, scope)) {
+        if (state === "queued" && current === "queue" && !this.command(scope, id)!.payload.trigger) this.promote(scope, id, randomUUID(), intent)
+      }
     })
   }
   reorder(scope: string, conversationId: string, ids: string[]): void {

@@ -2,6 +2,7 @@ import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import { ArrowUp, Pencil, X } from "lucide-react"
 import type { CommandReceipt } from "../../shared/contracts/orchestration"
 import type { Turn } from "../../shared/session/types"
+import { splitMessageBatch } from "../../shared/session/messageBatch"
 import { getUserMessageText } from "../../shared/session/parser"
 import { descriptorFor } from "../../shared/session/agent-descriptors"
 import { conversationStateFor, EMPTY_CONVERSATION } from "@/lib/conversationState"
@@ -16,9 +17,8 @@ const NO_TURNS: Turn[] = []
 const NOT_STARTED = new Set<CommandReceipt["state"]>(["queued", "held", "dispatching", "delivered"])
 const CLOCK_SKEW_MS = 2000
 
-function isStartedAs(turn: Turn, command: CommandReceipt): boolean {
-  return getUserMessageText(turn.userMessage).trim() === (command.message ?? "").trim()
-}
+/** The messages that started a turn: several when the queue sent them together. */
+const startedBy = (turn: Turn) => splitMessageBatch(getUserMessageText(turn.userMessage)).map((message) => message.trim())
 
 /**
  * Commands that have not yet appeared as turns. A delivered command stays
@@ -27,15 +27,20 @@ function isStartedAs(turn: Turn, command: CommandReceipt): boolean {
  * A held command always stays: it blocks the queue until someone resumes it.
  */
 export function waitingCommands(commands: CommandReceipt[], turns: Turn[]): CommandReceipt[] {
-  const shown = new Set<number>()
+  const unmatched = new Map<Turn, string[]>()
   return commands
     .filter((command) => NOT_STARTED.has(command.state) && (command.intent !== "steer" || command.state === "queued" || command.state === "held"))
     .sort((a, b) => a.position - b.position)
     .filter((command) => {
       if (command.state === "held") return true
+      const message = (command.message ?? "").trim()
       for (let i = turns.length - 1; i >= 0; i--) {
-        if (Date.parse(turns[i]!.timestamp) < command.createdAt - CLOCK_SKEW_MS) break
-        if (!shown.has(i) && isStartedAs(turns[i]!, command)) { shown.add(i); return false }
+        const turn = turns[i]!
+        if (Date.parse(turn.timestamp) < command.createdAt - CLOCK_SKEW_MS) break
+        const messages = unmatched.get(turn) ?? startedBy(turn)
+        unmatched.set(turn, messages)
+        const match = messages.indexOf(message)
+        if (match >= 0) { messages.splice(match, 1); return false }
       }
       return true
     })
@@ -95,6 +100,7 @@ export function QueuedTurns({ sessionId, turns = NO_TURNS, pendingMessages, canM
   const canSteer = state.conversation ? descriptorFor(state.conversation.binding.agent).capabilities.midTurnSteering : false
   const movable = waiting.filter((command) => command.state === "queued" || command.state === "held").map((command) => command.id)
   const paused = waiting.find((command) => command.state === "held")
+  const sendable = waiting.filter((command) => command.state === "queued" && command.intent === "queue")
   const keys = occurrenceKeys([...waiting.map((command) => command.message ?? ""), ...pendingMessages])
 
   async function act(commandId: string | null, body: Record<string, unknown>) {
@@ -124,6 +130,18 @@ export function QueuedTurns({ sessionId, turns = NO_TURNS, pendingMessages, canM
         <span className="shrink-0">{paused ? "Queue paused" : "Queued"}</span>
         {paused?.error && <span className="min-w-0 truncate" title={paused.error}>{paused.error}</span>}
         {paused && canManage && <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={() => void act(null, { action: "resume" })}>Resume</Button>}
+        {!paused && canManage && sendable.length > 1 && (
+          <Button
+            size="xs"
+            variant="outline"
+            className="ml-auto"
+            title={canSteer ? "Add these to the current turn" : "Stop the current turn and send these together now"}
+            disabled={busy}
+            onClick={() => void act(null, { action: "send-all" })}
+          >
+            Send all now
+          </Button>
+        )}
       </div>
       {failure?.id === null && <p className="text-xs text-destructive">{failure.message}</p>}
       {waiting.map((command, i) => {

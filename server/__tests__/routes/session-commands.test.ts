@@ -114,4 +114,17 @@ describe("POST /api/session-commands", () => {
     expect(raw._getStatus()).toBe(200)
     expect(JSON.parse(raw._getData()).commands.map((command: { id: string; state: string }) => [command.id, command.state])).toEqual([["first-message", "cancelled"], ["second-message", "queued"]])
   })
+
+  it("sends every waiting message now, except one a scheduled run tracks", async () => {
+    const { store } = commandDispatcher()
+    store.admit("local", "first-message", conversationId, { message: "one" })
+    store.admit("local", "scheduled-message", conversationId, { message: "nightly", trigger: { occurrenceId: "o1" } })
+    store.admit("local", "second-message", conversationId, { message: "two" })
+    const fixture = createMockReqRes("POST", "/", { body: JSON.stringify({ sessionId: SESSION, action: "send-all" }) })
+    void handler(fixture.req, fixture.res, fixture.next)
+    fixture.sendBody()
+    const raw = fixture.res as unknown as { _getData(): string }
+    await vi.waitFor(() => expect(raw._getData()).not.toBe(""))
+    expect(JSON.parse(raw._getData()).commands.map(({ message, intent, replaces }: Record<string, string>) => [message, intent, replaces])).toEqual([["nightly", "queue", undefined], ["one", "steer", "first-message"], ["two", "steer", "second-message"]])
+  })
 })

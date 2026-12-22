@@ -6,6 +6,7 @@ import type { Turn } from "../../../shared/session/types"
 import { truncate } from "@/lib/format"
 import { getUserMessageText } from "../../../shared/session/parser"
 import { generatedPromptSummary } from "@/lib/userMessageContent"
+import { splitMessageBatch } from "../../../shared/session/messageBatch"
 import { useSessionNamer } from "@/hooks/useSessionNamer"
 import { getTurnKey } from "@/components/stats/turnKey"
 import { turnKeysOf } from "@/lib/timelineScroll/turnKeys"
@@ -31,7 +32,9 @@ export function TurnNavigator({ turns, onJumpToTurn }: TurnNavigatorProps): Reac
         <div className="flex flex-col gap-0.5 pr-2">
           {turns.map((turn, i) => {
             const text = getUserMessageText(turn.userMessage)
-            const preview = generatedPromptSummary(text, nameOf) ?? text
+            const messages = splitMessageBatch(text)
+            const first = generatedPromptSummary(messages[0]!, nameOf) ?? messages[0]!
+            const preview = messages.length > 1 ? `${messages.length} messages: ${first}` : first
             const isActive = activeKey === keys[i]
             return (
               <Button

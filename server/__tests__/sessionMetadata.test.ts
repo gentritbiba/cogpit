@@ -13,6 +13,7 @@ import {
   searchSessionMessages,
 } from "../sessionMetadata"
 import { formatTaskWakeup } from "../../shared/contracts/taskWakeup"
+import { formatMessageBatch } from "../../shared/session/messageBatch"
 
 const cleanups: string[] = []
 
@@ -449,6 +450,13 @@ describe("getSessionMeta turn count", () => {
     const meta = await getSessionMeta(filePath)
 
     expect(meta.lastUserMessage).toBe("build the importer")
+  })
+
+  it("reads the typed message out of several the queue sent together", async () => {
+    const wakeup = formatTaskWakeup({ id: "task-1", parentSessionId: "s1", childSessionId: "child", state: "completed", result: { turn: { reply: "done" } } })
+    const filePath = await writeSession([userLine(formatMessageBatch([wakeup, "now ship the importer"]))])
+
+    expect((await getSessionMeta(filePath)).lastUserMessage).toBe("now ship the importer")
   })
 
   it("never titles a session with a delegated session's wakeup", async () => {
