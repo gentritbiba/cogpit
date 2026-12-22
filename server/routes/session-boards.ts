@@ -1,5 +1,6 @@
 import { filterVisible } from "../edition"
-import { sendJson, type UseFn } from "../http"
+import type { UseFn } from "../http"
+import { sendJsonWithEtag } from "../lib/jsonEtag"
 import { crewRootOf } from "../lib/crew"
 import { allSessionBoards } from "../lib/sessionBoards"
 import { sessionParents } from "../lib/sessionOrigins"
@@ -14,7 +15,7 @@ export function registerSessionBoardRoutes(use: UseFn): void {
     if (req.method !== "GET" || (path !== "" && path !== "/")) return next()
     const [boards, parents] = await Promise.all([allSessionBoards(), sessionParents()])
     const visible = await filterVisible(req, boards, ({ sessionId }) => ({ sessionId }), requestScope(req))
-    sendJson(res, 200, {
+    sendJsonWithEtag(req, res, {
       boards: visible.map((board): ListedBoard => {
         const link = parents.get(board.sessionId)
         return {

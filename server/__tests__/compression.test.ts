@@ -56,11 +56,10 @@ function runMiddleware(
   res: MockRes,
   reqHeaders: Record<string, string> = { "accept-encoding": "gzip, deflate, br" },
   method = "GET",
-  remoteAddress = "192.168.1.20",
 ): boolean {
   let nextCalled = false
   compressionMiddleware(
-    { method, headers: reqHeaders, url: "/api/test", socket: { remoteAddress } } as unknown as IncomingMessage,
+    { method, headers: reqHeaders, url: "/api/test" } as unknown as IncomingMessage,
     res,
     () => {
       nextCalled = true
@@ -87,23 +86,6 @@ describe("compressionMiddleware", () => {
     expect(body!.byteLength).toBeLessThan(Buffer.byteLength(LARGE_JSON))
     expect(Number(res._headers.get("content-length"))).toBe(body!.byteLength)
     expect(gunzipSync(body!).toString()).toBe(LARGE_JSON)
-  })
-
-  it("sends large bodies as they are to a client on this computer, but not to one behind a local tunnel", async () => {
-    const local = { "accept-encoding": "gzip", host: "localhost:19384" }
-    const direct = createRes()
-    runMiddleware(direct, local, "GET", "127.0.0.1")
-    direct.setHeader("Content-Type", "application/json")
-    direct.end(LARGE_JSON)
-    expect((await direct._ended).body!.toString()).toBe(LARGE_JSON)
-    expect(direct._headers.has("content-encoding")).toBe(false)
-
-    const tunneled = createRes()
-    runMiddleware(tunneled, { ...local, "x-forwarded-for": "203.0.113.7" }, "GET", "127.0.0.1")
-    tunneled.setHeader("Content-Type", "application/json")
-    tunneled.end(LARGE_JSON)
-    await tunneled._ended
-    expect(tunneled._headers.get("content-encoding")).toBe("gzip")
   })
 
   it("gzips large Buffer bodies", async () => {

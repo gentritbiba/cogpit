@@ -1,7 +1,6 @@
 import { gzip } from "node:zlib"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { NextFn } from "./http"
-import { isTrustedDirectLocalRequest } from "./security"
 
 /** Bodies smaller than this aren't worth the gzip overhead. */
 const MIN_COMPRESS_BYTES = 1024
@@ -31,8 +30,7 @@ function shouldCompress(res: ServerResponse, body: Buffer): boolean {
  * Gzip single-shot JSON/text API responses when the client advertises gzip
  * support. Remote access (Cloudflare tunnel, LAN) pays for every response
  * byte on the origin uplink, so megabyte-class session payloads must not
- * leave the server uncompressed. A client on this computer pays for the gzip
- * and saves nothing, so its responses go out as they are.
+ * leave the server uncompressed.
  *
  * Streaming responses (SSE watchers, pipes) call res.write before res.end;
  * the first write marks the response as streaming and everything passes
@@ -43,7 +41,7 @@ export function compressionMiddleware(
   res: ServerResponse,
   next: NextFn,
 ): void {
-  if (req.method === "HEAD" || !acceptsGzip(req) || isTrustedDirectLocalRequest(req)) {
+  if (req.method === "HEAD" || !acceptsGzip(req)) {
     next()
     return
   }
