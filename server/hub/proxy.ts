@@ -18,6 +18,7 @@ import {
 } from "./device-client"
 import { onDeviceConnectionsInvalidated } from "./connection-invalidation"
 import { deviceReadAgent } from "./deviceConnections"
+import { DIRECT_CONNECT_MS, directLink, dropDirectLink, type DirectLink } from "./directLink"
 import { rejectWebsocketUpgrade } from "../security"
 import type { NextFn } from "../http"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER, type MintFailureCode } from "../../shared/contracts/hub"
@@ -145,7 +146,7 @@ function stripHubToken(rawQuery: string): string {
     .join("&")
 }
 
-function buildOutboundHeaders(req: IncomingMessage, path: string, body: Buffer, token: string | null, device: HubDevice): OutgoingHttpHeaders {
+function buildOutboundHeaders(req: IncomingMessage, path: string, body: Buffer, token: string | null, device: HubDevice, compress: boolean): OutgoingHttpHeaders {
   const incoming = req.headers
   const headers: OutgoingHttpHeaders = {}
   for (const [key, value] of Object.entries(incoming)) {
@@ -154,6 +155,8 @@ function buildOutboundHeaders(req: IncomingMessage, path: string, body: Buffer, 
     if (isPluginRelayHeader(key)) continue
     headers[key] = value
   }
+  // Compressed for a tunnel or proxy only: on one network it costs more time than it saves.
+  if (compress && /\bgzip\b/.test(String(incoming["accept-encoding"]))) headers["accept-encoding"] = "gzip"
   headers["content-length"] = String(body.length)
   headers[HUB_FORWARDED_HEADER] = "1"
   // The device shows every screen request it is sent, as coming from this hub.
@@ -378,27 +381,37 @@ function dispatch(
 
   const isRead = method === "GET" || method === "HEAD"
 
-  function attempt(device: HubDevice, lease: DeviceTokenLease, allowRetry: boolean, reuse = isRead): void {
+  function attempt(device: HubDevice, lease: DeviceTokenLease, allowRetry: boolean, reuse = isRead, link = directLink(device)): void {
     if (invalidated) return
     const expected = req.headers[EXPECTED_DEVICE_REVISION_HEADER]
     if (typeof expected === "string" && expected !== String(device.connectionRevision ?? 0)) return failChangedDevice()
     const requestFn = device.tls ? httpsRequest : httpRequest
     const proxyReq = requestFn({
-      hostname: device.host,
-      port: device.port,
+      hostname: link?.host ?? device.host,
+      port: link?.port ?? device.port,
       method,
       path: outboundPath,
-      headers: buildOutboundHeaders(req, rest, body, lease.token, device),
-      ...(isRead ? { agent: reuse ? deviceReadAgent(device.tls) : false } : {}),
+      headers: buildOutboundHeaders(req, rest, body, lease.token, device, !link && device.tls === true),
+      ...(link ? { ...link.tls, agent: reuse ? link.agent : false } : isRead ? { agent: reuse ? deviceReadAgent(device.tls) : false } : {}),
     })
     currentProxyReq = proxyReq
-    // A connection reused after a pause may have died with nobody told; the read goes out again on a new one.
     let abandoned = false
+    let connected = false
+    // A direct route that fails gives way to the registered one, unless the device may already be acting on the request.
+    const leaveDirectLink = (): boolean => {
+      if (!link || (connected && !isRead) || currentProxyRes || responded || abandoned || invalidated || res.destroyed) return false
+      abandoned = true
+      dropDirectLink(device.id, link)
+      proxyReq.destroy()
+      attempt(device, lease, allowRetry, reuse, null)
+      return true
+    }
+    // A connection reused after a pause may have died with nobody told; the read goes out again on a new one.
     const abandonDeadConnection = (): boolean => {
       if (!reuse || !proxyReq.reusedSocket || currentProxyRes || responded || abandoned || invalidated || res.destroyed) return false
       abandoned = true
       proxyReq.destroy()
-      attempt(device, lease, allowRetry, false)
+      attempt(device, lease, allowRetry, false, link)
       return true
     }
     // No idle timeout: send-message holds the response open for minutes.
@@ -408,10 +421,12 @@ function dispatch(
     const watchdog = setTimeout(() => {
       if (connectSettled) return
       connectSettled = true
+      if (leaveDirectLink()) return
       proxyReq.destroy()
       failGateway("DEVICE_UNREACHABLE", `Device "${device.name}" did not respond in time`)
-    }, CONNECT_WATCHDOG_MS)
+    }, link ? DIRECT_CONNECT_MS : CONNECT_WATCHDOG_MS)
     const clearWatchdog = (): void => {
+      connected = true
       if (!connectSettled) {
         connectSettled = true
         clearTimeout(watchdog)
@@ -421,7 +436,7 @@ function dispatch(
     let reusedWatchdog: ReturnType<typeof setTimeout> | undefined
     proxyReq.on("close", () => clearTimeout(reusedWatchdog))
     proxyReq.on("socket", (socket) => {
-      if (socket.connecting) socket.once("connect", clearWatchdog)
+      if (socket.connecting) socket.once(link ? "secureConnect" : "connect", clearWatchdog)
       else {
         clearWatchdog()
         if (reuse) reusedWatchdog = setTimeout(abandonDeadConnection, REUSED_CONNECTION_ANSWER_MS)
@@ -483,10 +498,9 @@ function dispatch(
       })
     })
 
-    proxyReq.on("error", (err: NodeJS.ErrnoException) => {
+    proxyReq.on("error", () => {
+      if (abandoned || abandonDeadConnection() || leaveDirectLink()) return clearTimeout(watchdog)
       clearWatchdog()
-      void err
-      if (abandoned || abandonDeadConnection()) return
       failGateway("DEVICE_UNREACHABLE", DEVICE_FAILURE_MESSAGES.DEVICE_UNREACHABLE(device.name))
     })
 
@@ -596,7 +610,7 @@ async function openDeviceUpgrade(
     currentProxySocket?.destroy()
   })
 
-  const buildUpgradeHeaders = (device: HubDevice): OutgoingHttpHeaders => {
+  const buildUpgradeHeaders = (device: HubDevice, link: DirectLink | null): OutgoingHttpHeaders => {
     const headers: OutgoingHttpHeaders = {}
     for (const [key, value] of Object.entries(req.headers)) {
       if (value === undefined) continue
@@ -617,14 +631,14 @@ async function openDeviceUpgrade(
     }
     // Omit the default https port: TLS-terminating proxies (e.g. Cloudflare)
     // route on an exact Host match.
-    headers["host"] = device.tls && device.port === 443 ? device.host : `${device.host}:${device.port}`
+    headers["host"] = link ? `${link.host}:${link.port}` : device.tls && device.port === 443 ? device.host : `${device.host}:${device.port}`
     headers[HUB_FORWARDED_HEADER] = "1"
     // A browser cannot name itself on an upgrade; the device labels its viewer with this hub.
     if (transport === "/__screen") headers[SCREEN_ACTOR_HEADER] = screenActorHeader({ device: getDeviceName() })
     return headers
   }
 
-  const attemptUpgrade = (device: HubDevice, lease: DeviceTokenLease, allowRetry: boolean): void => {
+  const attemptUpgrade = (device: HubDevice, lease: DeviceTokenLease, allowRetry: boolean, link = directLink(device)): void => {
     if (invalidated || socket.destroyed) return
     // The client's query travels on — the browser transport names its session
     // there. Its `token` is the hub's own credential and never reaches a device;
@@ -636,13 +650,19 @@ async function openDeviceUpgrade(
     const devicePath = deviceQuery ? `${transport}?${deviceQuery}` : transport
     const requestFn = device.tls ? httpsRequest : httpRequest
     const proxyReq = requestFn({
-      hostname: device.host,
-      port: device.port,
+      hostname: link?.host ?? device.host,
+      port: link?.port ?? device.port,
       method: "GET",
       path: devicePath,
-      headers: buildUpgradeHeaders(device),
+      headers: buildUpgradeHeaders(device, link),
+      ...(link && { ...link.tls, agent: false }),
     })
     currentProxyReq = proxyReq
+    if (link) {
+      const watchdog = setTimeout(() => proxyReq.destroy(new Error("Direct connection timed out")), DIRECT_CONNECT_MS)
+      proxyReq.once("socket", (direct) => direct.once("secureConnect", () => clearTimeout(watchdog)))
+      proxyReq.once("close", () => clearTimeout(watchdog))
+    }
 
     proxyReq.on("upgrade", (proxyRes, proxySocket, proxyHead) => {
       currentProxyReq = null
@@ -697,6 +717,10 @@ async function openDeviceUpgrade(
 
     proxyReq.on("error", () => {
       currentProxyReq = null
+      if (link && !invalidated && !socket.destroyed) {
+        dropDirectLink(device.id, link)
+        return attemptUpgrade(device, lease, allowRetry, null)
+      }
       writeSocketError(socket, "502 Bad Gateway")
     })
     proxyReq.end()

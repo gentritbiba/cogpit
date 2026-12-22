@@ -43,6 +43,7 @@ import { resumeLocalCrewChat } from "./lib/crewChat"
 import { startTriggerScheduler, triggerExecutionsSettled } from "./lib/triggers/runner"
 import { attachSocketTransports, type UpgradeHandler } from "./socketTransports"
 import { startCore } from "./core"
+import { attachDirectAccess } from "./directAccess"
 import { startConnections } from "./connections/lifecycle"
 import { hideConnectionsStorage } from "./connections/storageGuard"
 import type { HubMode } from "./routes/hello"
@@ -146,6 +147,7 @@ export async function createServerComposition(
   const httpServer = createServer(app)
   // Longer than a hub keeps an idle connection, so the hub is the one to close it.
   httpServer.keepAliveTimeout = 65_000
+  const dropSilentConnections = attachDirectAccess(httpServer)
   const responses = openResponses()
 
   app.use(responses.track)
@@ -298,6 +300,7 @@ export async function createServerComposition(
     // by itself. Node alone also drops keep-alive sockets this way.
     const endOpenResponses = setTimeout(() => {
       responses.endAll()
+      dropSilentConnections()
       httpServer.closeAllConnections()
     }, OPEN_RESPONSE_GRACE_MS)
     void serverClosed.finally(() => clearTimeout(endOpenResponses)).catch(() => {})

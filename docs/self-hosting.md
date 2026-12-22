@@ -285,6 +285,13 @@ remote device is selected. The exception is open-in-editor with **Configuration 
 in Cogpit** enabled: files then open in Cogpit's own file workspace, which reads them through
 the hub proxy.
 
+A device registered under a tunnel or proxy address is reached directly whenever both computers
+are on the same network. The hub asks the device, over the registered HTTPS address, where it
+listens and for the certificate it made at this start, then uses TLS on Cogpit's usual port and
+accepts only that certificate. There is nothing to set up: the device needs network access
+turned on and its port reachable on that network. When the direct route stops working, or the
+hub moves to another network, requests go through the registered address again.
+
 ---
 
 ## Ports and discovery

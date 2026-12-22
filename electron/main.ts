@@ -23,6 +23,10 @@ import { isScreenStateMessage, type ScreenStopMessage } from "../shared/screen/t
 // appId or notifications are silently dropped.
 if (process.platform === "win32") app.setAppUserModelId("com.cogpit.app")
 
+// A page may hold six connections to a server, and event streams and videos keep theirs, so everything
+// else a session loads would queue behind them. The server here is our own and on this machine.
+app.commandLine.appendSwitch("ignore-connections-limit", "127.0.0.1")
+
 /** The production renderer build, served by the local server. */
 const STATIC_DIR = join(__dirname, "../renderer")
 

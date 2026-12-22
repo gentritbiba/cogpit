@@ -31,3 +31,16 @@ export const EXPECTED_DEVICE_REVISION_HEADER = "x-cogpit-device-revision"
  * (screen sharing) from being changed through a hub.
  */
 export const HUB_FORWARDED_HEADER = "x-cogpit-hub-forwarded"
+
+/**
+ * Where a hub on the device's own network reaches it without the tunnel or
+ * proxy it is registered under: TLS on its usual port, with a certificate only
+ * that server holds the key of. Part of `/api/network-info`.
+ */
+export interface DirectAccess {
+  port: number
+  /** The device's IPv4 addresses, most of which a given hub cannot reach. */
+  addresses: string[]
+  /** PEM. Trusted because it was read over the device's registered connection. */
+  cert: string
+}
