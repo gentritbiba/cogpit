@@ -58,7 +58,8 @@ let active: { server: Server; cert: string } | null = null
 export function attachDirectAccess(server: Server): () => void {
   const [serve] = server.listeners("connection") as ((socket: Socket) => void)[]
   const { key, cert } = selfSignedCertificate()
-  const secureContext = createSecureContext({ key, cert })
+  // Only hubs come this way, and TLS 1.3 has no renegotiation to limit.
+  const secureContext = createSecureContext({ key, cert, minVersion: "TLSv1.3" })
   const opening = new Set<Socket>()
 
   server.removeListener("connection", serve)

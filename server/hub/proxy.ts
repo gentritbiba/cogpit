@@ -416,6 +416,8 @@ function dispatch(
     }
     // No idle timeout: send-message holds the response open for minutes.
     proxyReq.setTimeout(0)
+    // A write has its own connection, which nothing else would find dead once the hub left the network.
+    if (link) proxyReq.setSocketKeepAlive(true, 30_000)
 
     let connectSettled = false
     const watchdog = setTimeout(() => {
@@ -460,6 +462,7 @@ function dispatch(
         // Device token expired/rotated: drain, re-mint once (single-flight in
         // device-client), and replay the buffered request exactly once.
         proxyRes.resume()
+        currentProxyRes = null
         const retryDevice = getDevice(deviceId)
         if (!retryDevice) return failUnknownDevice()
         if (retryDevice.auth === "password") {
@@ -698,7 +701,9 @@ async function openDeviceUpgrade(
       proxySocket.on("close", teardown)
     })
 
+    let answered = false
     proxyReq.on("response", (proxyRes) => {
+      answered = true
       currentProxyReq = null
       // Device answered without upgrading (non-101).
       if (proxyRes.statusCode === 401 && allowRetry) {
@@ -716,6 +721,8 @@ async function openDeviceUpgrade(
     })
 
     proxyReq.on("error", () => {
+      // The answer already decided what happens to the socket.
+      if (answered) return
       currentProxyReq = null
       if (link && !invalidated && !socket.destroyed) {
         dropDirectLink(device.id, link)

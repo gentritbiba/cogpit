@@ -29,22 +29,25 @@ export interface DirectLink {
   port: number
   /** Keeps connections between reads; anything else opens its own with `tls`. */
   agent: Agent
-  tls: { ca: string; checkServerIdentity: () => undefined }
+  /** The device's certificate and nothing else, whatever NODE_TLS_REJECT_UNAUTHORIZED says. */
+  tls: { ca: string; rejectUnauthorized: true; checkServerIdentity: () => undefined }
+  /** The hub's own address the device was reached from. */
+  from: string
 }
 
 interface LinkState {
-  /** The registry record and hub network this was found out for. */
+  /** The registry record this was found out for. */
   scope: string
+  /** The hub's addresses when it last looked. */
+  network: string
   link: DirectLink | null
   checkedAt: number
 }
 
 const states = new Map<string, LinkState>()
 
-function hubNetwork(): string {
-  return Object.values(networkInterfaces()).flatMap((entries) => entries ?? [])
-    .filter((entry) => entry.family === "IPv4" && !entry.internal)
-    .map((entry) => entry.address).join()
+function hubAddresses(): string[] {
+  return Object.values(networkInterfaces()).flatMap((entries) => entries ?? []).map((entry) => entry.address)
 }
 
 /** Ends what the link carries too: on another network it would hang until it timed out. */
@@ -58,11 +61,17 @@ onDeviceConnectionsInvalidated(forget)
 /** The direct route to `device`, if one is known to work. Without one, looks for it in the background. */
 export function directLink(device: HubDevice): DirectLink | null {
   if (!device.tls || device.auth !== "password") return null
-  const scope = `${device.host}:${device.port}:${device.connectionRevision ?? 0}|${hubNetwork()}`
+  const scope = `${device.host}:${device.port}:${device.connectionRevision ?? 0}`
+  const addresses = hubAddresses()
+  const network = addresses.join()
   const known = states.get(device.id)
-  if (known?.scope === scope && (known.link || Date.now() - known.checkedAt < RECHECK_MS)) return known.link
+  if (known?.scope === scope) {
+    // Other interfaces come and go with containers and VPNs.
+    if (known.link && addresses.includes(known.link.from)) return known.link
+    if (!known.link && known.network === network && Date.now() - known.checkedAt < RECHECK_MS) return null
+  }
   forget(device.id)
-  const state: LinkState = { scope, link: null, checkedAt: Date.now() }
+  const state: LinkState = { scope, network, link: null, checkedAt: Date.now() }
   states.set(device.id, state)
   void findLink(device).then((link) => {
     if (states.get(device.id) === state) state.link = link
@@ -81,34 +90,34 @@ export function dropDirectLink(deviceId: string, link: DirectLink): void {
 
 async function findLink(device: HubDevice): Promise<DirectLink | null> {
   const { token } = await getDeviceTokenLease(device)
-  const info = await getJson({
+  const { body } = await getJson({
     hostname: device.host,
     port: device.port,
     path: "/api/network-info",
     agent: deviceReadAgent(true),
     headers: { Authorization: `Bearer ${token}` },
-  }) as { direct?: DirectAccess }
-  const direct = info.direct
+  })
+  const direct = (body as { direct?: DirectAccess } | null)?.direct
   if (!direct || !Number.isInteger(direct.port) || typeof direct.cert !== "string" || !Array.isArray(direct.addresses)) return null
-  const tls = { ca: direct.cert, checkServerIdentity: () => undefined }
+  const tls = { ca: direct.cert, rejectUnauthorized: true, checkServerIdentity: () => undefined } as const
   const agent = new Agent({ ...DEVICE_KEEP_ALIVE, ...tls })
   const candidates = direct.addresses.filter((address) => isIPv4(address) && PRIVATE_ADDRESS.test(address)).slice(0, MAX_ADDRESSES)
   try {
     // Only the holder of the certificate's key can answer, so the first to do so is the device.
-    const host = await Promise.any(candidates.map(async (address) => {
-      await getJson({ hostname: address, port: direct.port, path: "/api/hello", agent }, DIRECT_CONNECT_MS)
-      return address
+    return await Promise.any(candidates.map(async (host) => {
+      const { from } = await getJson({ hostname: host, port: direct.port, path: "/api/hello", agent }, DIRECT_CONNECT_MS)
+      return { host, port: direct.port, agent, tls, from }
     }))
-    return { host, port: direct.port, agent, tls }
   } catch {
     agent.destroy()
     return null
   }
 }
 
-function getJson(options: RequestOptions, timeoutMs = ANSWER_MS): Promise<unknown> {
+function getJson(options: RequestOptions, timeoutMs = ANSWER_MS): Promise<{ body: unknown; from: string }> {
   return new Promise((resolve, reject) => {
     const req = request({ ...options, signal: AbortSignal.timeout(timeoutMs) }, (res) => {
+      const from = res.socket.localAddress ?? ""
       const chunks: Buffer[] = []
       let length = 0
       res.on("data", (chunk: Buffer) => {
@@ -120,7 +129,7 @@ function getJson(options: RequestOptions, timeoutMs = ANSWER_MS): Promise<unknow
       res.once("end", () => {
         try {
           if (res.statusCode !== 200) throw new Error(`HTTP ${res.statusCode}`)
-          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+          resolve({ body: JSON.parse(Buffer.concat(chunks).toString("utf8")), from })
         } catch (error) {
           reject(error)
         }

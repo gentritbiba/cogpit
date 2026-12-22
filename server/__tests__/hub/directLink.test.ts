@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import http, { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http"
 import type * as Https from "node:https"
-import { connect, type AddressInfo } from "node:net"
+import { connect, type AddressInfo, type Socket } from "node:net"
+import { connect as connectTls, type TLSSocket } from "node:tls"
 import { mkdtemp, rm } from "node:fs/promises"
 import { networkInterfaces, tmpdir, type NetworkInterfaceInfo } from "node:os"
 import { join } from "node:path"
@@ -32,8 +33,12 @@ vi.mock("node:https", async (importOriginal) => {
 vi.mock("node:os", async (importOriginal) => ({ ...await importOriginal<object>(), networkInterfaces: vi.fn() }))
 vi.mock("../../config", () => ({ getConfig: vi.fn() }))
 
-function onNetwork(address: string): void {
-  vi.mocked(networkInterfaces).mockReturnValue({ en0: [{ family: "IPv4", internal: false, address } as NetworkInterfaceInfo] })
+/** The test's real sockets run over loopback, so its address stands for the hub's own on the shared network. */
+function onNetwork(addresses: string[], shared = true): void {
+  vi.mocked(networkInterfaces).mockReturnValue({
+    ...(shared && { lo: [{ family: "IPv4", internal: true, address: "127.0.0.1" } as NetworkInterfaceInfo] }),
+    en0: addresses.map((address) => ({ family: "IPv4", internal: false, address }) as NetworkInterfaceInfo),
+  })
 }
 
 interface Seen { method: string; url: string; direct: boolean; headers: http.IncomingHttpHeaders }
@@ -74,7 +79,7 @@ const cameDirect = async () => {
 const untilDirect = () => vi.waitFor(async () => expect(await cameDirect()).toBe(true), { timeout: 5_000, interval: 20 })
 
 beforeEach(async () => {
-  onNetwork(LAN)
+  onNetwork([LAN])
   seen = []
   announced = directAccess
   respond = (_req, res) => res.end("ok")
@@ -179,12 +184,75 @@ describe("a tunnelled device on the hub's own network", () => {
     await new Promise((resolve) => impostor.close(resolve))
   })
 
+  it("trusts only the device's certificate, even with verification turned off for the process", async () => {
+    await untilDirect()
+    vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0")
+    const impostorSaw: string[] = []
+    const impostor = http.createServer((req, res) => { impostorSaw.push(req.url!); res.end("mine") })
+    const drop = attachDirectAccess(impostor)
+    route.lanPort = await listen(impostor)
+    expect((await call("/api/thing", { method: "POST" }, "secret")).body.toString()).toBe("ok")
+    expect(seen.at(-1)).toMatchObject({ method: "POST", direct: false })
+    expect(await cameDirect()).toBe(false)
+    expect(impostorSaw).toEqual([])
+    vi.unstubAllEnvs()
+    drop()
+    impostor.closeAllConnections()
+    await new Promise((resolve) => impostor.close(resolve))
+  })
+
+  it("still falls back when the direct route dies after an expired token", async () => {
+    await untilDirect()
+    respond = (req, res) => {
+      if (!isDirect(req)) return void res.end("ok")
+      route.lanPort = 1
+      res.writeHead(401).end()
+    }
+    expect((await call("/api/thing", { method: "POST" }, "{}")).status).toBe(200)
+    expect(seen.at(-1)).toMatchObject({ method: "POST", direct: false })
+  })
+
+  it("answers a socket once when its connection resets after an expired token", async () => {
+    await untilDirect()
+    let upgrades = 0
+    const sockets: Socket[] = []
+    server.on("upgrade", (_req: IncomingMessage, socket: Socket) => {
+      sockets.push(socket)
+      upgrades += 1
+      if (upgrades > 1) return void socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n")
+      socket.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 5\r\n\r\n", () => setTimeout(() => ((socket as TLSSocket & { _parent: Socket })._parent ?? socket).resetAndDestroy(), 5))
+    })
+    const client = connect((hub.address() as AddressInfo).port, "127.0.0.1")
+    let received = ""
+    client.on("data", (chunk) => { received += String(chunk) })
+    client.write(`GET /hub/${device.id}/__pty HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n`)
+    await vi.waitFor(() => expect(received).toContain("101"))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(received.match(/HTTP\/1.1 101/g)).toHaveLength(1)
+    expect(upgrades).toBe(2)
+    for (const socket of [client, ...sockets]) socket.destroy()
+  })
+
+  it("keeps its streams when another interface appears", async () => {
+    await untilDirect()
+    respond = (req, res) => { if (req.url === "/api/stream") res.write("data: 1\n\n"); else res.end("ok") }
+    let ended = false
+    const stream = call("/api/stream").catch(() => { ended = true })
+    await vi.waitFor(() => expect(seen.at(-1)).toMatchObject({ url: "/api/stream", direct: true }))
+    onNetwork([LAN, "172.18.0.1"])
+    expect(await cameDirect()).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(ended).toBe(false)
+    invalidateDeviceConnections(device.id)
+    await stream
+  })
+
   it("leaves the direct route, and ends its streams, when the hub changes network", async () => {
     await untilDirect()
     respond = (req, res) => { if (req.url === "/api/stream") res.write("data: 1\n\n"); else res.end("ok") }
     const ended = call("/api/stream").catch(() => "ended")
     await vi.waitFor(() => expect(seen.at(-1)).toMatchObject({ url: "/api/stream", direct: true }))
-    onNetwork("10.9.0.4")
+    onNetwork(["10.9.0.4"], false)
     expect(await cameDirect()).toBe(false)
     expect(await ended).toBe("ended")
   })
@@ -227,6 +295,18 @@ describe("the device's port", () => {
     expect(directAccess()).toBeNull()
     drop()
     await new Promise((resolve) => local.close(resolve))
+  })
+
+  it("speaks TLS 1.3 only", async () => {
+    const negotiate = (maxVersion: "TLSv1.2" | "TLSv1.3") => new Promise((resolve) => {
+      const socket = connectTls({ port: route.port, host: "127.0.0.1", ca: directAccess()!.cert, checkServerIdentity: () => undefined, maxVersion }, () => {
+        resolve(socket.getProtocol())
+        socket.destroy()
+      })
+      socket.once("error", () => resolve("refused"))
+    })
+    expect(await negotiate("TLSv1.3")).toBe("TLSv1.3")
+    expect(await negotiate("TLSv1.2")).toBe("refused")
   })
 
   it("lets go of a connection that leaves before TLS is agreed", async () => {
