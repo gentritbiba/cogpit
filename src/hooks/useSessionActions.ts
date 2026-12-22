@@ -71,7 +71,7 @@ export function useSessionActions({
           async (signal) => {
             const lookupRes = await authFetch(
               `/api/team-member-session/${encodeURIComponent(teamContext.teamName)}/${encodeURIComponent(member.name)}`,
-              { signal },
+              { signal, priority: "high" },
             )
             if (!lookupRes.ok) throw new Error(`Failed to find session for ${member.name}`)
             const { dirName, fileName } = await lookupRes.json()

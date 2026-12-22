@@ -48,6 +48,8 @@ export interface MemoryIndexerOptions {
   startDelayMs?: number
   /** Runs after each pass has synced transcripts, before embedding, while the store is sure to stay open; for indexes kept from its text. */
   afterSync?(store: MemoryStore): Promise<void>
+  /** Called whenever `store`, `counts` or `embeddingError` may answer differently. */
+  onState?(): void
 }
 
 export interface MemoryIndexer {
@@ -151,6 +153,7 @@ export function createMemoryIndexer(options: MemoryIndexerOptions): MemoryIndexe
       .finally(() => {
         running = null
         afterPass()
+        options.onState?.()
       })
   }
 
@@ -175,6 +178,7 @@ export function createMemoryIndexer(options: MemoryIndexerOptions): MemoryIndexe
     if (store || unavailable) return store
     try {
       store = options.openStore()
+      options.onState?.()
     } catch (error) {
       unavailable = true
       if (!(error instanceof MemoryStoreUnavailableError)) warn(`[memory] session search is off: ${String(error)}`)
@@ -237,6 +241,7 @@ export function createMemoryIndexer(options: MemoryIndexerOptions): MemoryIndexe
     }, { signal: controller.signal })
     if (stopped) return
     pendingFiles = memory.planSync(files).length
+    options.onState?.()
     lastPassMs = Date.now() - passStarted
     lastPassEnd = Date.now()
     await options.afterSync?.(memory).catch((error: unknown) => warn(`[memory] an index kept from the store failed: ${String(error)}`))
@@ -260,6 +265,7 @@ export function createMemoryIndexer(options: MemoryIndexerOptions): MemoryIndexe
       warn(`[memory] the embedding configuration is not usable: ${configError}`)
     }
     embedRun?.abort()
+    options.onState?.()
   }
 
   async function embed(memory: MemoryStore): Promise<void> {

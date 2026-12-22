@@ -8,7 +8,7 @@
 import { withTx } from "./database"
 import { cosine, EmbeddingError, type EmbeddingClient, type QuantizedVector } from "./embeddings"
 import { filterSql, type ChunkFilters } from "./keywordSearch"
-import { embeddingCounts, MISSING_VECTOR, type MemoryStore } from "./store"
+import { embeddingCounts, MISSING_VECTOR, type EmbeddingCounts, type MemoryStore } from "./store"
 
 export interface EmbedPendingOptions {
   /** Texts per request. Default 32. */
@@ -55,17 +55,22 @@ export async function embedPending(store: MemoryStore, client: EmbeddingClient, 
   const batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE)
   const result: EmbedPendingResult = { fingerprint, embedded: 0, reused: 0, failed: 0, remaining: 0, durationMs: 0 }
   withTx(store.db, () => store.db.exec("DELETE FROM vectors WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_hash = vectors.text_hash)"))
-  const before = embeddingCounts(store, fingerprint)
+  let before: EmbeddingCounts | undefined
   const next = store.db.prepare(`SELECT c.text_hash AS hash, MIN(c.text) AS text FROM chunks c
     WHERE c.text_hash > ? AND ${MISSING_VECTOR} GROUP BY c.text_hash ORDER BY c.text_hash LIMIT ?`)
   let cursor = ""
+  let exhausted = false
 
   // Only a refusal of particular texts is worth stepping past; anything else (the endpoint is down, the run was cancelled) ends the run.
   const refused = (error: unknown) => error instanceof EmbeddingError && !error.retryable && !options.signal?.aborted
   run: for (;;) {
     if (options.signal?.aborted || (options.budgetMs !== undefined && Date.now() - started > options.budgetMs)) break
     const batch = next.all(cursor, fingerprint, batchSize) as Array<{ hash: string; text: string }>
-    if (batch.length === 0) break
+    if (batch.length === 0) {
+      exhausted = true
+      break
+    }
+    before ??= embeddingCounts(store, fingerprint)
     cursor = batch.at(-1)!.hash
     try {
       storeVectors(store, fingerprint, batch.map((row) => row.hash), await client.embedDocuments(batch.map((row) => row.text), options.signal))
@@ -93,11 +98,14 @@ export async function embedPending(store: MemoryStore, client: EmbeddingClient, 
     await options.pause?.()
   }
 
-  const after = embeddingCounts(store, fingerprint)
-  result.remaining = after.pending
-  result.reused = Math.max(0, after.embedded - before.embedded - result.embedded)
+  // Each count reads every chunk, so a run that found nothing to embed takes none.
+  if (before || !exhausted) {
+    const after = embeddingCounts(store, fingerprint)
+    result.remaining = after.pending
+    result.reused = before ? Math.max(0, after.embedded - before.embedded - result.embedded) : 0
+  }
   // Once current, vectors of an earlier model or size only take space.
-  if (after.pending === 0) withTx(store.db, () => store.db.prepare("DELETE FROM vectors WHERE fingerprint != ?").run(fingerprint))
+  if (result.remaining === 0 && result.embedded > 0) withTx(store.db, () => store.db.prepare("DELETE FROM vectors WHERE fingerprint != ?").run(fingerprint))
   result.durationMs = Date.now() - started
   return result
 }

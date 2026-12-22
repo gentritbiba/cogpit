@@ -639,7 +639,7 @@ export default function App() {
   }, [dispatch, isMobile])
 
   // Sync URL <-> state
-  const { previewLoadError } = useUrlSync({
+  const { previewLoadError, openingFromUrl } = useUrlSync({
     state,
     dispatch,
     isMobile,
@@ -1433,6 +1433,7 @@ export default function App() {
             activeComposer: activeReadOnlyNode || chatInputNode,
             pendingComposer: chatInputNode,
             pendingTurns: pendingPreviewList,
+            openingFromUrl,
             todoProgress,
             todosExpanded,
             onTodosExpandedChange: setTodosExpanded,

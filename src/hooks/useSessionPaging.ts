@@ -123,6 +123,7 @@ export function useSessionPaging({
     try {
       const res = await authFetch(
         `/api/sessions/${encodeURIComponent(dirName)}/${encodeURIComponent(fileName)}?before=${cached.nextByteOffset}&count=${PAGE_COUNT}&unit=turns&projection=${RESULT_PROJECTION}`,
+        { priority: "auto" },
       )
       if (!res.ok) {
         failed()

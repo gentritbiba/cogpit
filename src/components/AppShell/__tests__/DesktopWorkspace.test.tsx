@@ -217,6 +217,7 @@ function makeProps(
       activeComposer: <div data-testid="active-composer" />,
       pendingComposer: <div data-testid="pending-composer" />,
       pendingTurns: [],
+      openingFromUrl: false,
       todoProgress: null,
       todosExpanded: false,
       onTodosExpandedChange: vi.fn(),

@@ -31,6 +31,13 @@ export interface ActiveSessionQuery {
 }
 
 const TITLE_LENGTH = 80
+/** Rows show a prompt as a title or a few preview lines; a search reads the whole text here. */
+const PROMPT_LENGTH = 300
+
+function clipPrompt(prompt: string): string {
+  const text = prompt.trimStart()
+  return text.length > PROMPT_LENGTH ? `${text.slice(0, PROMPT_LENGTH - 1)}…` : text
+}
 
 /** What a session is called where its row is not listed: its own title, else its first prompt. */
 export async function readSessionTitle(c: TopLevelSessionInfo): Promise<string | undefined> {
@@ -117,8 +124,8 @@ export async function readActiveSessionRow(c: TopLevelSessionInfo, query: Active
       aiTitle: meta.aiTitle,
       ...(meta.customTitle && { customTitle: meta.customTitle }),
       model: meta.model,
-      firstUserMessage: meta.firstUserMessage,
-      lastUserMessage: meta.lastUserMessage,
+      firstUserMessage: clipPrompt(meta.firstUserMessage),
+      lastUserMessage: clipPrompt(meta.lastUserMessage),
       gitBranch: meta.gitBranch,
       cwd: meta.cwd,
       lastModified,

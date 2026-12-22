@@ -5,6 +5,7 @@ import {
   activeSessionsCacheKey,
   clearSessionListCache,
   evictSessionFromLists,
+  flushSessionListCache,
   readCachedList,
   sessionListCacheKeys,
   writeCachedList,
@@ -32,6 +33,28 @@ describe("sessionListCache", () => {
     writeCachedList(sessionListCacheKeys.activeSessions, sessions)
 
     expect(readCachedList(sessionListCacheKeys.activeSessions)).toEqual(sessions)
+  })
+
+  it("writes storage off the change, then at most every 30 seconds, and when the page goes away", () => {
+    vi.useFakeTimers()
+    const stored = () => localStorage.getItem("cogpit:session-list-cache") ?? ""
+    flushSessionListCache()
+    vi.advanceTimersByTime(30_000)
+
+    writeCachedList(sessionListCacheKeys.projects, [{ dirName: "first" }])
+    expect(stored()).toBe("")
+    vi.advanceTimersByTime(0)
+    expect(stored()).toContain("first")
+
+    writeCachedList(sessionListCacheKeys.projects, [{ dirName: "second" }])
+    vi.advanceTimersByTime(29_000)
+    expect(stored()).not.toContain("second")
+    vi.advanceTimersByTime(1_000)
+    expect(stored()).toContain("second")
+
+    writeCachedList(sessionListCacheKeys.projects, [{ dirName: "third" }])
+    window.dispatchEvent(new Event("pagehide"))
+    expect(stored()).toContain("third")
   })
 
   it("isolates cached data by active device", () => {

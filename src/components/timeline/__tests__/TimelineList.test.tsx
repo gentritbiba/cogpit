@@ -374,6 +374,19 @@ describe("TimelineList with the scroll engine", () => {
     expect(writes.length).toBe(writesBefore)
   })
 
+  // Rows above reflow when the scroller widens, and that frame's scroll event runs before the resize callback.
+  it("keeps what the reader sees when rows above resize in the frame of a scroll", () => {
+    mount({ turns: makeTurns(ids(0, 200)), sessionKey: "resize-in-scroll" })
+    userScrollTo(scrollTop() - 3000)
+    const anchor = readFrom("t180:a")
+    const before = viewportTopOf(anchor)
+    blockHeights.set("t179:a", 10)
+    blockHeights.set("t179:b", 10)
+    userScrollTo(scrollTop() - 40)
+    resize()
+    expect(viewportTopOf(anchor)).toBeCloseTo(before + 40)
+  })
+
   it("keeps an activated control under the pointer in the last turn", () => {
     const { controller } = mount({ turns: makeTurns(ids(0, 30)) })
     const target = scroller!.querySelector(`${block("t29:b")} button`)!

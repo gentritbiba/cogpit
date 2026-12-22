@@ -23,6 +23,8 @@ export interface SessionHost {
   receipt?(commandId: string, req?: IncomingMessage, waitMs?: number): Promise<CommandReceipt | null>
   transition?(input: TransitionInput | (TransitionResolution & { action: "resolve" }), req: IncomingMessage): Promise<unknown>
   state(sessionId: string): Promise<SessionState>
+  /** Whether a turn runs right now, from memory; absent where only `state` can tell. */
+  running?(sessionId: string): boolean
   wait(sessionIds: readonly string[], options: WaitOptions): Promise<WaitResult>
   result(sessionId: string, turn?: number): Promise<SessionResult | null>
   respond(sessionId: string, requestId: string, response: PendingInputResponse, options?: { commandId?: string; req?: IncomingMessage }): Promise<PendingInput>

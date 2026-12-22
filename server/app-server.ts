@@ -144,6 +144,8 @@ export async function createServerComposition(
 
   const app = express()
   const httpServer = createServer(app)
+  // Longer than a hub keeps an idle connection, so the hub is the one to close it.
+  httpServer.keepAliveTimeout = 65_000
   const responses = openResponses()
 
   app.use(responses.track)

@@ -106,7 +106,7 @@ describe("durable orchestration", () => {
     original.putTask("owner", { sourceId: "saved-task", parentSessionId: "parent", childSessionId: "child" })
     original.close()
     const legacy = new DatabaseSync(path)
-    legacy.exec("DROP INDEX command_pending; DROP INDEX task_by_parent; DROP INDEX task_by_child; DROP INDEX task_unread; CREATE INDEX task_parent ON tasks(scope,json_extract(data,'$.parentSessionId'))")
+    legacy.exec("DROP INDEX command_pending; DROP INDEX task_by_parent; DROP INDEX task_by_child; DROP INDEX task_unread_by_parent; CREATE INDEX task_unread ON tasks(scope,json_extract(data,'$.parentSessionId')) WHERE json_extract(data,'$.acknowledgedAt') IS NULL AND json_extract(data,'$.state')<>'cancelled'; CREATE INDEX task_parent ON tasks(scope,json_extract(data,'$.parentSessionId'))")
     legacy.close()
     const reopened = open(path)
     expect(reopened.queued()[0]?.payload).toEqual({ message: "keep me" })
@@ -116,11 +116,11 @@ describe("durable orchestration", () => {
       expect(plan.map((row) => row.detail).join(" ")).toContain("COVERING INDEX command_pending")
       const tasksPlan = db.prepare("EXPLAIN QUERY PLAN SELECT data FROM tasks WHERE scope=? AND json_extract(data,'$.parentSessionId')=?").all("owner", "parent")
       expect(tasksPlan.map((row) => row.detail).join(" ")).toContain("INDEX task_by_parent")
-      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'task_%' ORDER BY name").all().map((row) => row.name)).toEqual(["task_by_child", "task_by_parent", "task_unread"])
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'task_%' ORDER BY name").all().map((row) => row.name)).toEqual(["task_by_child", "task_by_parent", "task_unpruned", "task_unread_by_parent"])
       const statesPlan = db.prepare("EXPLAIN QUERY PLAN SELECT id,json_extract(data,'$.parentSessionId'),json_extract(data,'$.childSessionId'),json_extract(data,'$.state'),json_extract(data,'$.acknowledgedAt'),json_extract(data,'$.createdAt'),json_extract(data,'$.updatedAt') FROM tasks WHERE scope=? AND json_extract(data,'$.parentSessionId')=?").all("owner", "parent")
       expect(statesPlan.map((row) => row.detail).join(" ")).toContain("COVERING INDEX task_by_parent")
       const unreadPlan = db.prepare("EXPLAIN QUERY PLAN SELECT data FROM tasks WHERE scope=? AND json_extract(data,'$.parentSessionId')=? AND json_extract(data,'$.acknowledgedAt') IS NULL AND json_extract(data,'$.state')<>'cancelled'").all("owner", "parent")
-      expect(unreadPlan.map((row) => row.detail).join(" ")).toContain("INDEX task_unread")
+      expect(unreadPlan.map((row) => row.detail).join(" ")).toContain("INDEX task_unread_by_parent")
       expect(reopened.tasks("owner", "parent")[0]?.childSessionId).toBe("child")
     } finally { db.close() }
   })
@@ -423,6 +423,70 @@ describe("durable orchestration", () => {
     expect(() => store.admit("owner", "completed-one", conversation.id, { message: "different" })).toThrow("different content")
     expect(store.command("owner", "held-one")?.payload.message).toBe("inspect this")
     expect(store.events(conversation.id, 0).events).toEqual([])
+  })
+  it("prunes a large backlog a batch at a time and leaves pruned rows alone afterwards", () => {
+    let time = 1000
+    const store = open(":memory:", () => time); const lease = store.acquire("host")!
+    const conversation = store.ensureConversation(binding)
+    for (const id of ["completed-one", "completed-two", "completed-three"]) {
+      store.admit("owner", id, conversation.id, { message: id })
+      store.finish(store.claim("owner", id, lease)!, lease, "completed")
+    }
+    const unpruned = () => ["completed-one", "completed-two", "completed-three"].filter((id) => store.command("owner", id)?.payload.message)
+    time += 31 * 86400000
+    expect(store.prunePayloads(undefined, 2)).toBe(true)
+    expect(unpruned()).toHaveLength(1)
+    expect(store.prunePayloads(undefined, 2)).toBe(false)
+    expect(unpruned()).toEqual([])
+    const db = (store as unknown as { db: { prepare(sql: string): { get(): Record<string, number> } } }).db
+    const changes = () => db.prepare("SELECT total_changes() AS n").get().n
+    const before = changes()
+    store.prunePayloads()
+    expect(changes()).toBe(before)
+  })
+
+  it("drops chat deliveries settled more than a week ago and keeps pending ones", () => {
+    let time = 1000
+    const store = open(":memory:", () => time)
+    const post = (id: string) => store.postChat("local", id, { rootId: "lead", author: { kind: "user", name: "You" }, text: "Note", mentions: [] }, [{ sessionId: "idle", kind: "notification" }, { sessionId: "busy", kind: "mention" }])
+    post("old-message"); time += 8 * 86400000; post("new-message")
+    store.skipChatDeliveries(store.chatDeliveries("lead", "local").filter((delivery) => delivery.sessionId === "idle"))
+    store.prunePayloads()
+    const db = (store as unknown as { db: { prepare(sql: string): { all(): unknown[] } } }).db
+    expect(db.prepare("SELECT sequence,session_id AS id,state FROM crew_chat_deliveries ORDER BY sequence,id").all()).toEqual([
+      { sequence: 1, id: "busy", state: "pending" },
+      { sequence: 2, id: "busy", state: "pending" },
+      { sequence: 2, id: "idle", state: "skipped" },
+    ])
+  })
+
+  it("syncs messages to disk but not lease renewals or pruning", () => {
+    let time = 1000
+    const store = open(":memory:", () => time)
+    const db = (store as unknown as { db: { exec(sql: string): void; prepare(sql: string): { get(): Record<string, number> } } }).db
+    const modes: number[] = []
+    const exec = db.exec.bind(db)
+    db.exec = (sql) => { if (sql === "COMMIT") modes.push(db.prepare("PRAGMA synchronous").get().synchronous); exec(sql) }
+    const [normal, full] = [1, 2]
+    const lease = store.acquire("host")!
+    const conversation = store.ensureConversation(binding)
+    store.admit("owner", "message-one", conversation.id, { message: "keep me" })
+    expect(new Set(modes.splice(0))).toEqual(new Set([full]))
+    time += 10_000
+    expect(store.acquire("host")).toEqual(lease)
+    store.prunePayloads()
+    expect(modes.splice(0)).toEqual([normal, normal])
+    time += 60_000
+    expect(store.acquire("other-host")!.epoch).toBe(lease.epoch + 1)
+    expect(modes).toEqual([full])
+  })
+
+  it("reads its busiest queries through an index", () => {
+    const store = open()
+    const db = (store as unknown as { db: { prepare(sql: string): { all(): Array<{ detail: string }> } } }).db
+    const plan = (sql: string) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((row) => row.detail).join(" | ")
+    expect(plan("SELECT COALESCE(SUM(length(payload)),0) AS n FROM commands")).toContain("COVERING INDEX command_payload_size")
+    expect(plan("SELECT scope,id FROM commands WHERE +scope='x' AND state IN ('queued','held') ORDER BY position")).toContain("command_pending")
   })
   it("retains questions and scoped immutable receipts across reopen", () => {
     const root = mkdtempSync(join(tmpdir(), "cogpit-store-")); roots.push(root)

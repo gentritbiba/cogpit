@@ -862,6 +862,8 @@ export class TimelineScrollController implements TimelineHandle, BlockWindowHost
     })
     this.lastScrollTop = current
     if (this.input) {
+      // A resize can be laid out before its observer reports it; absorb it before re-anchoring on the new layout.
+      if (!this.follow.following && this.placement === null && this.navigation === null) this.keepAnchor()
       this.trimExcessNearView()
       this.recordAnchor()
       this.replan()
