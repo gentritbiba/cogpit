@@ -1,8 +1,9 @@
 /**
  * The library on this computer: `library/` beside the memory store it is fed
  * from (`~/.cogpit/library`; `COGPIT_LIBRARY_HOME` overrides it) holds
- * `library.db` and the kept copies under `files/`. It is brought up to date
- * after each pass of the memory indexer, one run at a time.
+ * `library.db` and the kept copies under `files/`. The indexing process reads
+ * the memory store into it after each pass; the server, which also removes
+ * items, makes the copies.
  */
 import { closeSync, mkdirSync, openSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -62,8 +63,7 @@ export function libraryStore(): LibraryStore | null {
 
 /**
  * Reads what the memory store synced since the last run. The memory indexer
- * awaits this, so its store stays open meanwhile; copies of new local files
- * are made after, without holding up the indexer.
+ * awaits this, so its store stays open meanwhile.
  */
 export async function syncLibraryFrom(memory: MemoryStore): Promise<void> {
   const store = libraryStore()
@@ -75,10 +75,12 @@ export async function syncLibraryFrom(memory: MemoryStore): Promise<void> {
   } finally {
     if (syncing === run) syncing = null
   }
-  if (!signal.aborted) keepCopies(store)
 }
 
-function keepCopies(store: LibraryStore): void {
+/** Copies the local files the library has not looked at yet. */
+export function keepLibraryCopies(): void {
+  const store = libraryStore()
+  if (!store) return
   if (keeping) {
     keepAgain = true
     return

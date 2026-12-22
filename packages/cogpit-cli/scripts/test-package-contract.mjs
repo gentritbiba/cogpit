@@ -56,6 +56,7 @@ const files = packResult.files
 assert.ok(files.some((file) => file.path === "dist/cli.js"))
 assert.ok(files.some((file) => file.path === "dist/cli-runtime.js"))
 assert.ok(files.some((file) => file.path === "dist/instance-worker.js"))
+assert.ok(files.some((file) => file.path === "dist/memory-indexer.js"))
 assert.ok(files.some((file) => file.path === "dist/web/index.html"))
 const pageHtml = readFileSync("dist/web/index.html", "utf8")
 assert.match(pageHtml, /<script src="\/theme-bootstrap\.js"><\/script>\s*<\/head>/)

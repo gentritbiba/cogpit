@@ -24,7 +24,7 @@ if (webBuild.status !== 0) {
 
 await build({
   absWorkingDir: packageDir,
-  entryPoints: { "cli-runtime": "src/cli.ts", "instance-worker": "../../server/agents/instanceWorker.ts" },
+  entryPoints: { "cli-runtime": "src/cli.ts", "instance-worker": "../../server/agents/instanceWorker.ts", "memory-indexer": "../../server/memory/indexerWorker.ts" },
   outdir: "dist",
   bundle: true,
   platform: "node",
