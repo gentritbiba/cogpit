@@ -582,7 +582,7 @@ describe("sdk-session AskUserQuestion handling", () => {
     releaseHeldQuery?.()
   })
 
-  it("shows every ask the CLI raises in bypassPermissions mode to the user", async () => {
+  it("shows an ask it cannot answer in bypassPermissions mode to the user", async () => {
     // 2.1.323+ asks a person for some calls even in bypass mode (the MCP
     // sign-in confirmation among them), without marking them in any way.
     const { createSDKSession, getSDKPermissions, resolvePermission } = await loadModule()
@@ -590,18 +590,30 @@ describe("sdk-session AskUserQuestion handling", () => {
     createSDKSession({ sessionId: "bypass-ask", cwd: "/tmp", message: "hi", permissionMode: "bypassPermissions" })
     await waitUntil(() => captured.length === 1)
 
-    const input = { command: "ls" }
-    const result = captured[0].options.canUseTool!("Bash", input, { toolUseID: "tool-bash-1" })
-    expect(getSDKPermissions("bypass-ask")).toEqual([expect.objectContaining({ requestId: "tool-bash-1", toolName: "Bash" })])
-    resolvePermission("bypass-ask", "tool-bash-1", "allow")
+    const input = { server: "mail" }
+    const result = captured[0].options.canUseTool!("mcp__mail__authenticate", input, { toolUseID: "sign-in" })
+    expect(getSDKPermissions("bypass-ask")).toEqual([expect.objectContaining({ requestId: "sign-in", toolName: "mcp__mail__authenticate" })])
+    resolvePermission("bypass-ask", "sign-in", "allow")
     await expect(result).resolves.toEqual({ behavior: "allow", updatedInput: input })
+    releaseHeldQuery?.()
+  })
+
+  it.each([["bypassPermissions", 0], ["default", 1]] as const)("answers a Bash ask itself only with full access (%s)", async (permissionMode, asked) => {
+    const { createSDKSession, getSDKPermissions } = await loadModule()
+    holdQueryOpen = true
+    createSDKSession({ sessionId: "bash-ask", cwd: "/tmp", message: "hi", permissionMode })
+    await waitUntil(() => captured.length === 1)
+
+    const result = captured[0].options.canUseTool!("Bash", { command: "source ab.sh" }, { toolUseID: "ask", suppressAlwaysAllowRule: true })
+    expect(getSDKPermissions("bash-ask")).toHaveLength(asked)
+    if (!asked) await expect(result).resolves.toEqual({ behavior: "allow", updatedInput: { command: "source ab.sh" } })
     releaseHeldQuery?.()
   })
 
   it("always-allow saves only the rule the CLI suggested and never grants a whole tool", async () => {
     const { createSDKSession, getSDKPermissions, resolvePermission } = await loadModule()
     holdQueryOpen = true
-    createSDKSession({ sessionId: "always-allow", cwd: "/tmp", message: "hi" })
+    createSDKSession({ sessionId: "always-allow", cwd: "/tmp", message: "hi", permissionMode: "default" })
     await waitUntil(() => captured.length === 1)
     const canUseTool = captured[0].options.canUseTool!
     const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "git status:*" }], behavior: "allow", destination: "session" }]
