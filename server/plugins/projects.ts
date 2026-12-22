@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
-import { realpath, stat } from "node:fs/promises"
-import { basename, isAbsolute, relative, resolve, sep } from "node:path"
+import { readdir, readFile, realpath, stat } from "node:fs/promises"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { allStores } from "../agents"
 import { runGit } from "../lib/gitProject"
 import { isWithinDir } from "../pathSafety"
@@ -49,9 +49,84 @@ async function inspectProject(canonical: string): Promise<ProjectInspection | nu
   }
 }
 
+async function stampOf(path: string): Promise<string | null> {
+  try {
+    const { dev, ino, ctimeMs, size } = await stat(path)
+    return `${dev}:${ino}:${ctimeMs}:${size}`
+  } catch { return null }
+}
+
+async function identityOf(path: string): Promise<string | null> {
+  try {
+    const { dev, ino } = await stat(path)
+    return `${dev}:${ino}`
+  } catch { return null }
+}
+
+/**
+ * Reads, without running git, what an inspection's answer rests on: which
+ * `.git` holds the directory, its configuration, and where its worktrees are.
+ * Shared lookups are kept, so projects under one parent or repository cost one.
+ */
+class RepositoryStamps {
+  private readonly found = new Map<string, Promise<string | null>>()
+  private readonly stamps = new Map<string, Promise<string>>()
+
+  async of(canonical: string, inspection: ProjectInspection): Promise<string> {
+    const marker = await this.repositoryMarker(canonical)
+    const members = await Promise.all(inspection.paths.map((path) => identityOf(path)))
+    return JSON.stringify([marker, marker && await this.repository(marker), members])
+  }
+
+  /** The nearest `.git` at or above the directory, or the `HEAD` of a repository without a working tree; null outside any. */
+  repositoryMarker(directory: string): Promise<string | null> {
+    let found = this.found.get(directory)
+    if (!found) {
+      found = (async () => {
+        for (const name of [".git", "HEAD"]) if (await identityOf(join(directory, name))) return join(directory, name)
+        const parent = dirname(directory)
+        return parent === directory ? null : this.repositoryMarker(parent)
+      })()
+      this.found.set(directory, found)
+    }
+    return found
+  }
+
+  private repository(marker: string): Promise<string> {
+    let stamp = this.stamps.get(marker)
+    if (!stamp) {
+      stamp = basename(marker) === ".git" ? readRepositoryStamp(marker) : Promise.resolve("")
+      this.stamps.set(marker, stamp)
+    }
+    return stamp
+  }
+}
+
+async function readRepositoryStamp(dotGit: string): Promise<string> {
+  let gitDir = dotGit
+  let common = dotGit
+  let link: string | null = null
+  if ((await stat(dotGit)).isFile()) {
+    link = await readFile(dotGit, "utf8")
+    gitDir = resolve(dirname(dotGit), link.replace(/^gitdir:\s*/, "").trim())
+    common = await readFile(join(gitDir, "commondir"), "utf8").then((text) => resolve(gitDir, text.trim()), () => gitDir)
+  }
+  const worktrees = await readdir(join(common, "worktrees")).catch(() => [])
+  return JSON.stringify([
+    link,
+    await identityOf(common),
+    await stampOf(join(common, "config")),
+    await stampOf(join(gitDir, "config.worktree")),
+    await Promise.all(worktrees.sort().map(async (name) => [name, await stampOf(join(common, "worktrees", name, "gitdir"))])),
+  ])
+}
+
 const DISCOVERY_TTL_MS = 30_000
+/** Discovery runs git again after this even when nothing it can see moved, such as git's own global settings. */
+const INSPECTION_TTL_MS = 10 * 60_000
 const projectIdFor = (identity: string) => `p_${createHash("sha256").update(identity).digest("hex").slice(0, 40)}`
-type RefreshScope = { all: true } | { workspace: { path: string; inspection: ProjectInspection } } | { projectId: string }
+type RefreshScope = { all: true } | TargetedScope
+type TargetedScope = { workspace: { path: string; inspection: ProjectInspection } } | { projectId: string }
 
 function ownerOf(path: string, inspection: ProjectInspection, projects: PluginProject[]): PluginProject | undefined {
   let owner: PluginProject | undefined
@@ -75,6 +150,7 @@ export class PluginProjects {
   private inventory: { paths: string[]; readAt: number } | null = null
   private inventoryPending: Promise<string[]> | null = null
   private inspections = new Map<string, ProjectInspection>()
+  private discovered = new Map<string, { inspection: ProjectInspection; stamp: string; at: number }>()
   private workspaces = new Map<string, Promise<{ projects: PluginProject[]; inspection: ProjectInspection | null }>>()
 
   constructor(options: { now?: () => number } = {}) {
@@ -100,8 +176,27 @@ export class PluginProjects {
     return this.inventoryPending
   }
 
-  private needsInspection(canonical: string, previous: ProjectInspection, scope: RefreshScope): boolean {
-    if ("all" in scope) return true
+  /** One discovery pass: reuses what the last one learned about a directory whose repository did not move. */
+  private discovery() {
+    const stamps = new RepositoryStamps()
+    const seen: typeof this.discovered = new Map()
+    return {
+      seen,
+      inspect: async (canonical: string): Promise<ProjectInspection | null> => {
+        const last = this.discovered.get(canonical)
+        if (last && this.now() - last.at < INSPECTION_TTL_MS && await stamps.of(canonical, last.inspection).catch(() => null) === last.stamp) {
+          seen.set(canonical, last)
+          return last.inspection
+        }
+        const inspection = await stamps.repositoryMarker(canonical) ? await inspectProject(canonical) : { identity: canonical, paths: [canonical], git: false }
+        const stamp = inspection && await stamps.of(canonical, inspection).catch(() => null)
+        if (inspection && stamp) seen.set(canonical, { inspection, stamp, at: this.now() })
+        return inspection
+      },
+    }
+  }
+
+  private needsInspection(canonical: string, previous: ProjectInspection, scope: TargetedScope): boolean {
     if ("projectId" in scope) return projectIdFor(previous.identity) === scope.projectId
     const { path, inspection } = scope.workspace
     return isWithinDir(canonical, path) || previous.paths.some(root => isWithinDir(root, path)) || previous.identity === inspection.identity
@@ -112,6 +207,11 @@ export class PluginProjects {
     const workspace = "workspace" in scope ? scope.workspace : null
     const known = new Map<string, PluginProject>()
     const inspections = new Map<string, ProjectInspection>()
+    const discover = "all" in scope ? this.discovery() : null
+    const inspect = async (canonical: string, previous: ProjectInspection | undefined) => {
+      if (discover) return discover.inspect(canonical)
+      return !previous || this.needsInspection(canonical, previous, scope as TargetedScope) ? inspectProject(canonical) : previous
+    }
     await Promise.all(Array.from({ length: Math.min(queue.length, 4) }, async () => {
       let path: string | undefined
       while ((path = queue.shift()) !== undefined) {
@@ -121,7 +221,7 @@ export class PluginProjects {
         const covered = workspace && (canonical === workspace.path
           || previous?.identity === workspace.inspection.identity && workspace.inspection.paths.some(root => isWithinDir(root, canonical)))
         const project = covered ? workspace.inspection
-          : !previous || this.needsInspection(canonical, previous, scope) ? await inspectProject(canonical) : previous
+          : await inspect(canonical, previous)
         if (!project) continue
         inspections.set(canonical, project)
         const id = projectIdFor(project.identity)
@@ -132,7 +232,7 @@ export class PluginProjects {
     }))
     const projects = [...known.values()].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
     this.inspections = inspections
-    if ("all" in scope) { this.projects = projects; this.refreshedAt = this.now() }
+    if (discover) { this.discovered = discover.seen; this.projects = projects; this.refreshedAt = this.now() }
     return structuredClone(projects)
   }
 
