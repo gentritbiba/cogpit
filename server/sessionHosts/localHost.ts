@@ -4,7 +4,7 @@ import { accessAtLeast } from "../../shared/contracts/sessionAccess"
 import { OrchestrationError } from "../orchestration/store"
 import { resolveConversationTransition, transitionConversation } from "../lib/conversationTransition"
 import { respondToPendingInput } from "../agents/pendingInput"
-import { resolveSessionAgent, runtimeFor, runtimeForSession } from "../agents/runtimes"
+import { allRuntimes, resolveSessionAgent, runtimeFor, runtimeForSession } from "../agents/runtimes"
 import { readSessionResult } from "../lib/sessionResult"
 import { clearTurnError, readSessionState, recordTurnError, waitForSessions } from "../lib/sessionWait"
 import { listProjects } from "../routes/projects/projectList"
@@ -67,6 +67,7 @@ export const localHost: SessionHost = {
   },
 
   state: readSessionState,
+  running: (sessionId) => allRuntimes().some((runtime) => runtime.activity(sessionId).running),
   wait: waitForSessions,
   result: readSessionResult,
   respond: respondToPendingInput,

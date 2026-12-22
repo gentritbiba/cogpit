@@ -17,6 +17,12 @@ const TASK_FIELD = {
   updatedAt: "json_extract(data,'$.updatedAt')",
 } as const
 const UNREAD_TASK = `${TASK_FIELD.acknowledgedAt} IS NULL AND ${TASK_FIELD.state}<>'cancelled'`
+/** Settled rows that still hold what `prunePayloads` drops; each has an index, so a pruned store costs nothing to prune again. */
+const UNPRUNED_COMMAND = "payload<>'{}' AND state IN ('completed','failed','cancelled')"
+const UNPRUNED_OPERATION = "input<>'{}' AND result IS NOT NULL"
+const UNPRUNED_TASK = "json_type(data,'$.result') IS NOT NULL"
+/** Nothing reads a settled delivery; it is kept this long only to explain one. */
+const CHAT_DELIVERY_RETENTION_MS = 7 * 86400000
 const TASK_STATE_COLUMNS = `id,${TASK_FIELD.parent} parent,${TASK_FIELD.child} child,${TASK_FIELD.state} state,${TASK_FIELD.acknowledgedAt} acknowledged_at,${TASK_FIELD.createdAt} created_at,${TASK_FIELD.updatedAt} updated_at`
 function taskState(row: Row): DelegatedTaskState {
   return {
@@ -107,6 +113,8 @@ export class OrchestrationStore {
           CREATE TABLE IF NOT EXISTS commands(scope TEXT NOT NULL, id TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id), fingerprint TEXT NOT NULL, payload TEXT NOT NULL, receipt TEXT NOT NULL, state TEXT NOT NULL, position INTEGER NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(scope,id));
           CREATE INDEX IF NOT EXISTS command_queue ON commands(conversation_id,position,state);
           CREATE INDEX IF NOT EXISTS command_pending ON commands(state,position,scope,id);
+          CREATE INDEX IF NOT EXISTS command_payload_size ON commands(length(payload));
+          CREATE INDEX IF NOT EXISTS command_unpruned ON commands(updated_at) WHERE ${UNPRUNED_COMMAND};
           CREATE TABLE IF NOT EXISTS questions(instance_id TEXT NOT NULL, session_id TEXT NOT NULL, request_id TEXT NOT NULL, data TEXT NOT NULL, answer_command_id TEXT, PRIMARY KEY(instance_id,session_id,request_id));
           CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, type TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_id,sequence);
@@ -115,7 +123,9 @@ export class OrchestrationStore {
           DROP INDEX IF EXISTS task_parent;
           CREATE INDEX IF NOT EXISTS task_by_parent ON tasks(scope,${TASK_FIELD.parent},${TASK_FIELD.child},${TASK_FIELD.state},${TASK_FIELD.acknowledgedAt},${TASK_FIELD.createdAt},${TASK_FIELD.updatedAt},id);
           CREATE INDEX IF NOT EXISTS task_by_child ON tasks(scope,${TASK_FIELD.child},${TASK_FIELD.parent},${TASK_FIELD.state},${TASK_FIELD.acknowledgedAt},${TASK_FIELD.createdAt},${TASK_FIELD.updatedAt},id);
-          CREATE INDEX IF NOT EXISTS task_unread ON tasks(scope,${TASK_FIELD.parent}) WHERE ${UNREAD_TASK};
+          DROP INDEX IF EXISTS task_unread;
+          CREATE INDEX IF NOT EXISTS task_unread_by_parent ON tasks(${TASK_FIELD.parent},scope) WHERE ${UNREAD_TASK};
+          CREATE INDEX IF NOT EXISTS task_unpruned ON tasks(${TASK_FIELD.acknowledgedAt}) WHERE ${UNPRUNED_TASK};
           CREATE TABLE IF NOT EXISTS instances(id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS transitions(conversation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS operations(scope TEXT NOT NULL,id TEXT NOT NULL,fingerprint TEXT NOT NULL,input TEXT NOT NULL,result TEXT,PRIMARY KEY(scope,id));
@@ -137,6 +147,7 @@ export class OrchestrationStore {
         if (!(this.db.prepare("PRAGMA table_info(events)").all() as Row[]).some((row) => row.name === "scope")) this.db.exec("ALTER TABLE events ADD COLUMN scope TEXT")
         if (!(this.db.prepare("PRAGMA table_info(operations)").all() as Row[]).some((row) => row.name === "updated_at")) this.db.exec("ALTER TABLE operations ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
         if (!(this.db.prepare("PRAGMA table_info(questions)").all() as Row[]).some((row) => row.name === "answer_scope")) this.db.exec("ALTER TABLE questions ADD COLUMN answer_scope TEXT")
+        this.db.exec(`CREATE INDEX IF NOT EXISTS operation_unpruned ON operations(updated_at) WHERE ${UNPRUNED_OPERATION}`)
         const deliveryColumns = new Set((this.db.prepare("PRAGMA table_info(crew_chat_deliveries)").all() as Row[]).map((row) => row.name))
         for (const column of ["attempts", "next_attempt_at", "busy_since"]) if (!deliveryColumns.has(column)) this.db.exec(`ALTER TABLE crew_chat_deliveries ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`)
         if (!(this.db.prepare("PRAGMA table_info(transitions)").all() as Row[]).some((row) => row.name === "scope")) {
@@ -249,6 +260,11 @@ export class OrchestrationStore {
   /** Settles a pending delivery; false when another pass already settled it. */
   settleChatDelivery(delivery: CrewChatDelivery, state: "accepted" | "skipped" | "failed", error?: string): boolean {
     return this.transaction(() => Number(this.db.prepare("UPDATE crew_chat_deliveries SET state=?,error=? WHERE sequence=? AND session_id=? AND state='pending'").run(state, error ?? null, delivery.sequence, delivery.sessionId).changes) > 0)
+  }
+  /** Settles many pending deliveries as skipped in one write: a notice skips every idle member of its crew. */
+  skipChatDeliveries(deliveries: readonly CrewChatDelivery[]): void {
+    if (!deliveries.length) return
+    this.transaction(() => { for (const delivery of deliveries) this.settleChatDelivery(delivery, "skipped") })
   }
   /**
    * Records failed attempts in one write each: the attempt count, when a busy streak began, a later attempt
@@ -390,7 +406,7 @@ export class OrchestrationStore {
     return (this.db.prepare("SELECT * FROM commands WHERE conversation_id=? AND scope=? AND (state NOT IN ('completed','failed','cancelled') OR id IN (SELECT value FROM json_each(?))) ORDER BY position").all(conversationId, scope, JSON.stringify(include)) as Row[]).map(receipt)
   }
   pending(scope?: string): StoredCommand[] {
-    const rows = (scope === undefined ? this.db.prepare("SELECT scope,id FROM commands WHERE state IN ('queued','held','dispatching','delivered') ORDER BY position").all() : this.db.prepare("SELECT scope,id FROM commands WHERE scope=? AND state IN ('queued','held','dispatching','delivered') ORDER BY position").all(scope)) as Row[]
+    const rows = (scope === undefined ? this.db.prepare("SELECT scope,id FROM commands WHERE state IN ('queued','held','dispatching','delivered') ORDER BY position").all() : this.db.prepare("SELECT scope,id FROM commands WHERE +scope=? AND state IN ('queued','held','dispatching','delivered') ORDER BY position").all(scope)) as Row[]
     return rows.map((r) => this.command(String(r.scope), String(r.id))!)
   }
   queued(): StoredCommand[] {
@@ -512,15 +528,11 @@ export class OrchestrationStore {
   /** Stops results from a stopped session's children from waking it, from any account. */
   muteTasksOf(parentSessionId: string): number {
     return this.transaction(() => {
-      const rows = this.db.prepare("SELECT scope,id,data FROM tasks WHERE json_extract(data,'$.parentSessionId')=?").all(parentSessionId) as Row[]
-      let muted = 0
+      const rows = this.db.prepare(`SELECT scope,id,data FROM tasks WHERE ${TASK_FIELD.parent}=? AND ${UNREAD_TASK}`).all(parentSessionId) as Row[]
       for (const row of rows) {
-        const task = decode<DelegatedTask>(row.data)
-        if (task.acknowledgedAt || task.state === "cancelled") continue
-        this.db.prepare("UPDATE tasks SET data=? WHERE scope=? AND id=?").run(JSON.stringify({ ...task, acknowledgedAt: this.now(), updatedAt: this.now() }), String(row.scope), String(row.id))
-        muted++
+        this.db.prepare("UPDATE tasks SET data=? WHERE scope=? AND id=?").run(JSON.stringify({ ...decode<DelegatedTask>(row.data), acknowledgedAt: this.now(), updatedAt: this.now() }), String(row.scope), String(row.id))
       }
-      return muted
+      return rows.length
     })
   }
   resume(scope: string, conversationId: string): void {
@@ -577,7 +589,7 @@ export class OrchestrationStore {
 
   events(conversationId: string, after: number, limit = 200, scope?: string): EventPage {
     if (!Number.isSafeInteger(after) || after < 0) throw new OrchestrationError(400, "Invalid event cursor")
-    const bounds = this.db.prepare("SELECT COALESCE(MIN(sequence),0) AS oldest,COALESCE(MAX(sequence),0) AS newest FROM events").get() as Row
+    const bounds = this.db.prepare("SELECT COALESCE((SELECT MIN(sequence) FROM events),0) AS oldest,COALESCE((SELECT MAX(sequence) FROM events),0) AS newest").get() as Row
     const reset = after > Number(bounds.newest) || (after > 0 && after < Number(bounds.oldest) - 1)
     const rows = this.db.prepare("SELECT * FROM events WHERE conversation_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(conversationId, reset ? 0 : after, Math.min(500, Math.max(1, limit)) + 1) as Row[]
     limit = Math.min(500, Math.max(1, limit))
@@ -666,28 +678,42 @@ export class OrchestrationStore {
       this.db.prepare("DELETE FROM operations WHERE json_extract(result,'$.sessionId')=? OR json_extract(input,'$.input.sessionId')=?").run(sessionId, sessionId)
     })
   }
-  prunePayloads(retentionMs = 30 * 86400000): void {
-    this.transaction(() => {
+  /**
+   * Drops what is only kept for a while: old messages' contents and results, and settled chat deliveries. Handles up to
+   * `limit` rows of each kind and answers whether more are left, so a server can spread a large store over many writes.
+   */
+  prunePayloads(retentionMs = 30 * 86400000, limit = -1): boolean {
+    return this.transaction(() => {
       const cutoff = this.now() - retentionMs
+      let more = false
+      const batch = (sql: string, ...values: (string | number)[]): Row[] => {
+        const rows = this.db.prepare(`${sql} LIMIT ?`).all(...values, limit) as Row[]
+        more ||= rows.length === limit
+        return rows
+      }
       this.db.prepare("DELETE FROM events WHERE created_at<?").run(cutoff)
-      for (const row of this.db.prepare("SELECT scope,id,result FROM operations WHERE result IS NOT NULL AND updated_at<?").all(cutoff) as Row[]) {
+      for (const row of batch(`SELECT scope,id,result FROM operations WHERE ${UNPRUNED_OPERATION} AND updated_at<?`, cutoff)) {
         const result = decode<Record<string, unknown>>(row.result)
         this.db.prepare("UPDATE operations SET input='{}',result=? WHERE scope=? AND id=?").run(JSON.stringify({ ...result, initialContent: undefined }), String(row.scope), String(row.id))
       }
-      for (const row of this.db.prepare("SELECT * FROM commands WHERE updated_at<? AND state IN ('completed','failed','cancelled')").all(cutoff) as Row[]) {
+      for (const row of batch(`SELECT * FROM commands INDEXED BY command_unpruned WHERE ${UNPRUNED_COMMAND} AND updated_at<?`, cutoff)) {
         const value = receipt(row)
         const question = decode<Record<string, unknown>>(row.payload).answerQuestion as { instanceId: string; sessionId: string; requestId: string } | undefined
         if (question) this.db.prepare("DELETE FROM questions WHERE instance_id=? AND session_id=? AND request_id=? AND answer_command_id=? AND answer_scope=?").run(question.instanceId, question.sessionId, question.requestId, value.id, String(row.scope))
         this.db.prepare("UPDATE commands SET payload='{}',receipt=? WHERE scope=? AND id=?").run(JSON.stringify({ ...value, message: undefined, error: undefined }), String(row.scope), String(row.id))
       }
-      for (const row of this.db.prepare("SELECT * FROM tasks").all() as Row[]) {
-        const task = decode<DelegatedTask>(row.data)
-        if (task.acknowledgedAt && task.acknowledgedAt < cutoff) this.db.prepare("UPDATE tasks SET data=? WHERE id=?").run(JSON.stringify({ ...task, result: undefined }), String(row.id))
+      for (const row of batch(`SELECT id,data FROM tasks WHERE ${UNPRUNED_TASK} AND ${TASK_FIELD.acknowledgedAt}<?`, cutoff)) {
+        this.db.prepare("UPDATE tasks SET data=? WHERE id=?").run(JSON.stringify({ ...decode<DelegatedTask>(row.data), result: undefined }), String(row.id))
+      }
+      const oldest = this.db.prepare("SELECT MAX(sequence) AS sequence FROM crew_chat_messages WHERE json_extract(data,'$.createdAt')<?").get(this.now() - Math.min(retentionMs, CHAT_DELIVERY_RETENTION_MS)) as Row
+      for (const row of batch("SELECT rowid AS id FROM crew_chat_deliveries WHERE sequence<=? AND state<>'pending' ORDER BY sequence", Number(oldest.sequence ?? 0))) {
+        this.db.prepare("DELETE FROM crew_chat_deliveries WHERE rowid=?").run(Number(row.id))
       }
       this.db.prepare("DELETE FROM trigger_occurrences WHERE updated_at<? AND state IN ('completed','failed','cancelled','skipped')").run(cutoff)
       this.db.prepare("DELETE FROM trigger_keys WHERE created_at<? AND occurrence_id NOT IN (SELECT id FROM trigger_occurrences)").run(cutoff)
       this.db.prepare("DELETE FROM trigger_secrets WHERE retired_at IS NOT NULL AND retired_at<?").run(cutoff)
       this.db.prepare("DELETE FROM execution_grants WHERE revoked_at IS NOT NULL AND revoked_at<?").run(cutoff)
+      return more
     })
   }
   /** Read on every session lookup, so kept until this connection writes one or another connection commits. */
