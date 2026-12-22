@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { OrchestrationStore } from "../../orchestration/store"
 import { CommandDispatcher, type DispatchDelivery } from "../../orchestration/dispatcher"
+import { formatMessageBatch } from "../../../shared/session/messageBatch"
 
 const stores: OrchestrationStore[] = []
 const roots: string[] = []
@@ -595,12 +596,73 @@ describe("durable orchestration", () => {
     try {
       const conversation = store.ensureConversation(binding)
       dispatcher.attach("owner", conversation.id, { authorize: async () => true, activity: () => ({ live: true, running: false }), deliver: (command) => outcomes[command.receipt.message!]!() })
-      for (const id of Object.keys(outcomes)) store.admit("owner", `${id}-command`, conversation.id, { message: id })
+      for (const id of Object.keys(outcomes)) store.admit("owner", `${id}-command`, conversation.id, { message: id, model: id })
       await dispatcher.tick()
       expect((await dispatcher.wait("owner", "last-command", 3000))?.state).toBe("completed")
       expect(store.commands(conversation.id, "owner").map((command) => command.state)).toEqual(["failed", "failed", "failed", "completed"])
       expect(store.openCommands(conversation.id, "owner")).toEqual([])
     } finally { dispatcher.close() }
+  })
+
+  describe("messages waiting together", () => {
+    async function drain(admit: (store: OrchestrationStore, conversationId: string) => void, outcome: () => Promise<DispatchDelivery> = async () => ({ delivery: "started", completion: Promise.resolve({ isError: false }) })) {
+      const store = open(); const dispatcher = new CommandDispatcher(store); dispatcher.start()
+      const conversation = store.ensureConversation(binding)
+      const prompts: unknown[] = []
+      dispatcher.attach("owner", conversation.id, { authorize: async () => true, activity: () => ({ live: true, running: false }), deliver: async (command) => { prompts.push(command.payload.message); return outcome() } })
+      admit(store, conversation.id)
+      await dispatcher.tick()
+      await vi.waitFor(() => expect(store.pending()).toEqual([]))
+      dispatcher.close()
+      return { store, conversation, prompts }
+    }
+
+    it("go out as one prompt and settle with its turn", async () => {
+      const { store, prompts } = await drain((store, id) => {
+        for (const n of [1, 2, 3]) store.admit("owner", `waiting-${n}`, id, { message: `report ${n}`, effort: "high" })
+      }, async () => ({ delivery: "started", turnId: "turn-1", completion: Promise.resolve({ isError: true, message: "Overloaded" }) }))
+      expect(prompts).toEqual([formatMessageBatch(["report 1", "report 2", "report 3"])])
+      for (const n of [1, 2, 3]) expect(store.command("owner", `waiting-${n}`)?.receipt).toMatchObject({ state: "failed", error: "Overloaded", turnId: "turn-1", message: `report ${n}` })
+    })
+
+    it.each<[string, Record<string, unknown>]>([
+      ["a slash command", { message: "/compact" }],
+      ["an answer", { message: "yes", questionId: "q1" }],
+      ["a scheduled run", { message: "nightly", trigger: { occurrenceId: "o1" } }],
+      ["another model", { message: "think", model: "other" }],
+    ])("keep their order around %s, which goes alone", async (_name, payload) => {
+      const { prompts } = await drain((store, id) => {
+        store.admit("owner", "waiting-1", id, { message: "one", model: "usual" })
+        store.admit("owner", "waiting-2", id, { message: "two" })
+        store.admit("owner", "waiting-3", id, payload)
+        store.admit("owner", "waiting-4", id, { message: "four", model: "usual" })
+      })
+      expect(prompts).toEqual([formatMessageBatch(["one", "two"]), payload.message, "four"])
+    })
+
+    it("start a new prompt at one with images", async () => {
+      const { prompts } = await drain((store, id) => {
+        store.admit("owner", "waiting-1", id, { message: "one" })
+        store.admit("owner", "waiting-2", id, { message: "look", images: [{ data: "AA==", mediaType: "image/png" }] })
+        store.admit("owner", "waiting-3", id, { message: "three", images: [] })
+      })
+      expect(prompts).toEqual(["one", formatMessageBatch(["look", "three"])])
+    })
+
+    it("stay within what one prompt should hold", async () => {
+      const long = "x".repeat(150_000)
+      const { prompts } = await drain((store, id) => { for (const n of [1, 2]) store.admit("owner", `waiting-${n}`, id, { message: long }) })
+      expect(prompts).toEqual([long, long])
+    })
+
+    it("restart the turn once when all are sent now", async () => {
+      const { store, conversation, prompts } = await drain((store, id) => {
+        for (const n of [1, 2]) store.admit("owner", `waiting-${n}`, id, { message: `report ${n}` })
+        store.promoteAll("owner", id, "restart")
+      })
+      expect(prompts).toEqual([formatMessageBatch(["report 1", "report 2"])])
+      expect(store.commands(conversation.id, "owner").map(({ state, intent }) => [state, intent])).toEqual([["cancelled", "queue"], ["cancelled", "queue"], ["completed", "restart"], ["completed", "restart"]])
+    })
   })
 
   it("does not fail a message for the failure of the turn it joined", async () => {

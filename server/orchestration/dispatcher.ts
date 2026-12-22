@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import type { CommandReceipt } from "../../shared/contracts/orchestration"
+import type { CommandReceipt, CommandState } from "../../shared/contracts/orchestration"
+import { batchedCommand, batchFollowers } from "./commandBatch"
 import { DeliveryRefused } from "./deliveryGuards"
 import { OrchestrationStore, type DispatcherLease, type StoredCommand } from "./store"
 
@@ -77,51 +78,54 @@ export class CommandDispatcher {
         }
         const activity = authority.activity(candidate)
         if (activity.running && candidate.receipt.intent === "queue") continue
-        const command = this.store.claim(candidate.scope, candidate.receipt.id, lease)
-        if (!command) continue
+        const batch = this.store.claimBatch(candidate.scope, candidate.receipt.id, lease, batchFollowers)
+        if (!batch.length) continue
         // Provider I/O can take seconds; the heartbeat continues independently.
-        void this.dispatch(command, lease, authority)
+        void this.dispatch(batch, lease, authority)
       }
     } catch (error) { if (!this.closed) console.error("[orchestration] dispatcher tick failed", error) } finally { this.ticking = false }
   }
-  private async dispatch(command: StoredCommand, lease: DispatcherLease, authority: DispatchAuthority): Promise<void> {
+  /** Delivers messages claimed together as one, so they share its turn and settle with it. */
+  private async dispatch(batch: readonly StoredCommand[], lease: DispatcherLease, authority: DispatchAuthority): Promise<void> {
+    const command = batchedCommand(batch)
+    const settle = (state: CommandState, details?: Partial<CommandReceipt>) => batch.map((member) => this.store.finish(member, lease, state, details)).some(Boolean)
     let taken = false
     try {
       const verdict = await authority.authorize(command).catch(() => false)
-      if (verdict !== true) { this.store.finish(command, lease, verdict ? verdict.disposition : "held", verdict ? { error: verdict.reason, errorCode: verdict.code } : { error: "Access changed before delivery" }); return }
+      if (verdict !== true) { settle(verdict ? verdict.disposition : "held", verdict ? { error: verdict.reason, errorCode: verdict.code } : { error: "Access changed before delivery" }); return }
       const currentAttempt = () => !this.closed && this.store.currentAttempt(command, lease)
       if (!currentAttempt()) return
       if (command.payload.onlyWhileRunning && !authority.activity(command).running) {
-        this.store.finish(command, lease, "cancelled", { error: "Informational notification skipped because the agent is idle." })
+        settle("cancelled", { error: "Informational notification skipped because the agent is idle." })
         return
       }
       const outcome = await authority.deliver(command, currentAttempt)
       if (this.closed) return
       if (outcome.delivery === "busy") {
         if (command.payload.onlyWhileRunning) {
-          this.store.finish(command, lease, "cancelled", { error: "Informational notification could not join the active turn." })
+          settle("cancelled", { error: "Informational notification could not join the active turn." })
           return
         }
-        this.store.finish(command, lease, "held", { error: "Agent is busy; review and resume the queue." })
+        settle("held", { error: "Agent is busy; review and resume the queue." })
         return
       }
-      if (!this.store.finish(command, lease, "delivered", { delivery: outcome.delivery, turnId: outcome.turnId })) return
+      if (!settle("delivered", { delivery: outcome.delivery, turnId: outcome.turnId })) return
       taken = true
       if (outcome.completion) {
         // A message that joined a running turn, or only informs, is done once the agent accepts it: the turn's outcome is not its own.
         const settled = outcome.delivery !== "started" || command.payload.notification === true
         const result = await (settled ? outcome.completion.then(() => SETTLED, () => SETTLED) : outcome.completion)
-        if (!this.closed) this.store.finish(command, lease, result.isError ? "failed" : "completed", { error: result.isError ? result.message ?? "Turn failed" : undefined })
-      } else this.active.set(JSON.stringify([command.scope, command.receipt.id]), command)
+        if (!this.closed) settle(result.isError ? "failed" : "completed", { error: result.isError ? result.message ?? "Turn failed" : undefined })
+      } else for (const member of batch) this.active.set(JSON.stringify([member.scope, member.receipt.id]), member)
     } catch (error) {
       if (this.closed) return
       if (error instanceof DeliveryRefused) {
-        this.store.finish(command, lease, error.disposition, { error: error.message, errorCode: error.code })
+        settle(error.disposition, { error: error.message, errorCode: error.code })
         void this.tick()
         return
       }
       const reason = error instanceof Error ? error.message : "Agent delivery failed"
-      if (this.store.finish(command, lease, "failed", { error: reason }) && !taken) authority.undelivered?.(command, reason)
+      if (settle("failed", { error: reason }) && !taken) authority.undelivered?.(command, reason)
     }
     void this.tick()
   }

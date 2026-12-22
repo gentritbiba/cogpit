@@ -7,6 +7,7 @@ import { turnKeysOf } from "@/lib/timelineScroll/turnKeys"
 import { revealKey, useTimelineStore } from "@/components/timeline/disclosure"
 import type { Turn, UserContent } from "../../shared/session/types"
 import type { SessionView } from "../../shared/session/sessionDigest"
+import { splitMessageBatch } from "../../shared/session/messageBatch"
 import { getUserMessageImages, getUserMessageText } from "../../shared/session/parser"
 import { composerPromptText } from "../../shared/session/composerContext"
 import {
@@ -54,9 +55,9 @@ function firstLine(text: string): string {
 
 /** The reader's message as one line, or null when someone else wrote it. */
 function readerMessageText(content: UserContent): string | null {
-  const raw = getUserMessageText(content)
   const images = getUserMessageImages(content).length
-  if (!isReaderPrompt(promptSource(raw), images)) return null
+  const raw = splitMessageBatch(getUserMessageText(content)).find((message) => isReaderPrompt(promptSource(message), images))
+  if (raw === undefined) return null
 
   // A prompt can quote a background task's report back at the agent. Banner
   // space belongs to what the reader typed, so the report comes off first.

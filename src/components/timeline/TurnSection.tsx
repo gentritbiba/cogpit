@@ -26,6 +26,7 @@ import { LiveElapsed } from "./AgentStatusIndicator"
 import { collectActivity, segmentActivity, type ActivityItem } from "@/lib/timelineHelpers"
 import { isReaderPrompt, promptSource, type PromptSource } from "@/lib/userMessageContent"
 import { InverseColorScheme } from "@/components/InverseColorScheme"
+import { splitMessageBatch } from "../../../shared/session/messageBatch"
 import { getUserMessageImages, getUserMessageText } from "../../../shared/session/parser"
 import { useAppContext } from "@/contexts/AppContext"
 import { DisclosureScope, revealedBlock, useDisclosureKey, useIsActiveTurn, useRevealTarget, useTimelineState } from "./disclosure"
@@ -398,9 +399,9 @@ function TurnActions({ index, branchCount, isMobile, onRestoreToHere, onOpenBran
  * What the reader sent, drawn on the opposite theme so it is the first thing
  * to find when scrolling back. `messageKey` is how the sticky prompt banner
  * finds it again: "prompt" for the one that opened the turn, the block index
- * for one sent mid-turn.
+ * for one sent mid-turn. Of several sent together only the first carries it.
  */
-function ReaderBubble({ messageKey, children }: { messageKey: string; children: React.ReactNode }) {
+function ReaderBubble({ messageKey, children }: { messageKey?: string; children: React.ReactNode }) {
   return (
     <InverseColorScheme data-reader-prompt={messageKey} className={READER_BUBBLE}>
       {children}
@@ -427,6 +428,41 @@ function GeneratedPrompt({ source, content, timestamp }: { source: PromptSource;
   return <UserMessage content={content} timestamp={timestamp} compact />
 }
 
+interface PromptMessage { content: UserContent; source: PromptSource; fromReader: boolean }
+
+/** The messages in a prompt: several when they waited in the queue and were sent together. Images belong to the first. */
+function promptMessages(content: UserContent): PromptMessage[] {
+  const texts = splitMessageBatch(getUserMessageText(content))
+  const images = getUserMessageImages(content)
+  return texts.map((text, i) => {
+    const source = promptSource(text)
+    const own = i === 0 ? images : []
+    return {
+      content: texts.length === 1 ? content : own.length ? [...own, { type: "text", text }] : text,
+      source,
+      fromReader: isReaderPrompt(source, own.length),
+    }
+  })
+}
+
+/** Messages sent together, each drawn as it would be on its own. */
+function PromptBatch({ messages, timestamp, messageKey }: { messages: PromptMessage[]; timestamp: string; messageKey: string }) {
+  const firstFromReader = messages.findIndex((message) => message.fromReader)
+  return (
+    <div className="flex flex-col gap-2">
+      {messages.map(({ content, source, fromReader }, i) => source.kind === "silent" && !fromReader ? null : (
+        <DisclosureScope key={i} id={`message:${i}`}>
+          {fromReader ? (
+            <ReaderBubble messageKey={i === firstFromReader ? messageKey : undefined}>
+              <UserMessage content={content} timestamp={timestamp} compact />
+            </ReaderBubble>
+          ) : <GeneratedPrompt source={source} content={content} timestamp={timestamp} />}
+        </DisclosureScope>
+      ))}
+    </div>
+  )
+}
+
 /**
  * What started the turn. The reader's own words sit on the right as theirs;
  * a session reporting back, a background task or a teammate is something that
@@ -443,9 +479,21 @@ function TurnPrompt({
   onExpandCommand?: (commandName: string, args?: string) => Promise<string | null>
 }) {
   const content = turn.userMessage!
-  const source = useMemo(() => promptSource(getUserMessageText(content)), [content])
+  const messages = useMemo(() => promptMessages(content), [content])
+  const { source, fromReader } = messages[0]!
 
-  if (isReaderPrompt(source, getUserMessageImages(content).length)) {
+  if (messages.length > 1) {
+    return (
+      <div className="flex flex-col gap-0.5">
+        <MaybePromptContextMenu index={actions.index}>
+          <PromptBatch messages={messages} timestamp={turn.timestamp} messageKey="prompt" />
+        </MaybePromptContextMenu>
+        <TurnActions {...actions} time={turn.timestamp} />
+      </div>
+    )
+  }
+
+  if (fromReader) {
     return (
       <div className="flex flex-col gap-0.5">
         <MaybePromptContextMenu index={actions.index}>
@@ -480,9 +528,11 @@ function TurnPrompt({
 
 /** A prompt that arrived while the turn was running, which is the reader's only when they sent it. */
 const QueuedPrompt = memo(function QueuedPrompt({ content, timestamp, messageKey }: { content: string; timestamp: string; messageKey: string }) {
-  const source = useMemo(() => promptSource(content), [content])
+  const messages = useMemo(() => promptMessages(content), [content])
+  const { source, fromReader } = messages[0]!
+  if (messages.length > 1) return <PromptBatch messages={messages} timestamp={timestamp} messageKey={messageKey} />
   if (source.kind === "silent") return null
-  if (!isReaderPrompt(source, 0)) return <GeneratedPrompt source={source} content={content} timestamp={timestamp} />
+  if (!fromReader) return <GeneratedPrompt source={source} content={content} timestamp={timestamp} />
   return (
     <div className="flex flex-col gap-1">
       <span className="ml-auto text-xs text-muted-foreground">Sent while it was working</span>

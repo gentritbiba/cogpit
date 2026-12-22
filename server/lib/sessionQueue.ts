@@ -46,6 +46,7 @@ export function applyQueueAction(ctx: QueueContext, sessionId: string, body: Rec
       if (!Array.isArray(body.commandIds) || !body.commandIds.every((value) => typeof value === "string")) throw new OrchestrationError(400, "commandIds must list the queued commands")
       dispatcher.store.reorder(scope, conversation.id, body.commandIds); break
     }
+    case "send-all": dispatcher.store.promoteAll(scope, conversation.id, runtime.descriptor.capabilities.midTurnSteering ? "steer" : "restart"); break
     case "steer":
     case "restart": {
       if (!command || typeof body.newCommandId !== "string") throw new OrchestrationError(400, "A newCommandId is required")

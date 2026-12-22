@@ -5,6 +5,7 @@ import { isClaudeNoiseLine } from "../../shared/session/claude"
 import { HEAD_BYTES } from "./transcriptHead"
 import type { SessionMeta, TranscriptHead } from "./types"
 import { isTaskWakeup } from "../../shared/contracts/taskWakeup"
+import { splitMessageBatch } from "../../shared/session/messageBatch"
 import { isCrewChatDelivery } from "../../shared/contracts/crewChat"
 
 /**
@@ -32,23 +33,14 @@ function lastRealModel(text: string): string | null {
 /** Extract meaningful user prompt text from a parsed user message object. */
 function extractUserText(obj: { message?: { content?: unknown } }): string {
   const c = obj.message?.content
-  let extracted = ""
-  if (typeof c === "string") {
-    const cleaned = c.replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, "").trim()
-    if (cleaned && cleaned.length > 5) extracted = cleaned.slice(0, 120)
-  } else if (Array.isArray(c)) {
-    for (const block of c) {
-      if (block.type === "text") {
-        const cleaned = block.text.replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, "").trim()
-        if (cleaned && cleaned.length > 5) {
-          extracted = cleaned.slice(0, 120)
-          break
-        }
-      }
-    }
+  const texts: string[] = typeof c === "string" ? [c] : Array.isArray(c) ? c.filter((block) => block.type === "text").map((block) => block.text) : []
+  for (const text of texts) {
+    const messages = splitMessageBatch(text)
+      .map((message) => message.replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, "").trim().slice(0, 120))
+      .filter((message) => message.length > 5)
+    if (messages.length) return messages.find((message) => !SKIP_RE.test(message) && !isTaskWakeup(message) && !isCrewChatDelivery(message)) ?? ""
   }
-  if (extracted && (SKIP_RE.test(extracted) || isTaskWakeup(extracted) || isCrewChatDelivery(extracted))) return ""
-  return extracted
+  return ""
 }
 
 /**

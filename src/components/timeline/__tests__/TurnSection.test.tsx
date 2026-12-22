@@ -7,6 +7,7 @@ import { EMPTY_SESSION_DIGEST, type SessionView } from "../../../../shared/sessi
 import type { SubAgentMessage, ToolCall, Turn } from "../../../../shared/session/types"
 import { formatTaskAttention, formatTaskWakeup } from "../../../../shared/contracts/taskWakeup"
 import { formatCrewChatDelivery } from "../../../../shared/contracts/crewChat"
+import { formatMessageBatch } from "../../../../shared/session/messageBatch"
 
 const mocks = vi.hoisted(() => ({
   status: "thinking" as "thinking" | "completed",
@@ -375,6 +376,19 @@ describe("TurnSection prompts", () => {
     render(<TurnSection turn={{ ...turn, userMessage: childWakeup }} index={0} turnKey="turn" isLast={true} />, { wrapper })
 
     expect(screen.getByRole("button", { name: "pricing-copy, Finished: Pricing copy fixed." })).toBeInTheDocument()
+  })
+
+  it("shows messages sent together each as its own row or bubble, the images with the first", () => {
+    const text = formatMessageBatch(["Look at this", wakeup, "And ship it"])
+    const image = { type: "image" as const, source: { type: "base64" as const, media_type: "image/png" as const, data: "AA==" } }
+    const { container } = render(<TurnSection turn={{ ...turn, userMessage: [image, { type: "text", text }] }} index={0} turnKey="turn" isLast={true} />, { wrapper })
+
+    expect(bubblesOf(container)).toHaveLength(1)
+    expect(bubblesOf(container)[0]).toHaveTextContent(/^Look at this$/)
+    expect(screen.getAllByRole("button", { name: /Open attached image/ })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: /Finished: Pricing copy fixed\./ })).toBeInTheDocument()
+    expect(screen.getByText("And ship it").closest(".color-scheme-inverse")).not.toBeNull()
+    expect(container).not.toHaveTextContent("Message 1 of 3")
   })
 
   it("shows a session that cannot go on alone as a row that asks for attention", () => {

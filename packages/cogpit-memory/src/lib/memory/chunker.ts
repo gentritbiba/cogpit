@@ -5,6 +5,7 @@
  * Tool input and output stay out; they live in the tool index.
  */
 import { isReaderPrompt } from "../automatedPrompts"
+import { splitMessageBatch } from "../messageBatch"
 import { composerPromptText } from "../composerContext"
 import { getUserMessageText } from "../parser"
 import type { ParsedSession, SubAgentMessage, Turn } from "../types"
@@ -42,7 +43,7 @@ function chunkTurn(turn: Turn, ordinal: number, options: ChunkOptions, out: Chun
   const blocks: BlockText[] = []
   if (turn.compactionSummary) blocks.push({ kind: "compaction", text: turn.compactionSummary })
   const prompt = getUserMessageText(turn.userMessage)
-  if (prompt.trim()) blocks.push(promptBlock(prompt, turn.timestamp))
+  if (prompt.trim()) blocks.push(...promptBlocks(prompt, turn.timestamp))
 
   for (const block of turn.contentBlocks) {
     switch (block.kind) {
@@ -53,7 +54,7 @@ function chunkTurn(turn: Turn, ordinal: number, options: ChunkOptions, out: Chun
         blocks.push({ kind: "thinking", text: block.blocks.map((item) => item.thinking).join("\n\n"), timestamp: block.timestamp })
         break
       case "queued_prompt":
-        blocks.push(promptBlock(block.content, block.timestamp))
+        blocks.push(...promptBlocks(block.content, block.timestamp))
         break
       case "agent_message":
         blocks.push({ kind: "agent_message", text: block.body, timestamp: block.timestamp, automated: true })
@@ -92,8 +93,8 @@ function chunkTurn(turn: Turn, ordinal: number, options: ChunkOptions, out: Chun
   }
 }
 
-function promptBlock(raw: string, timestamp: string | undefined): BlockText {
-  return { kind: "user", text: composerPromptText(raw), timestamp, automated: !isReaderPrompt(raw) }
+function promptBlocks(prompt: string, timestamp: string | undefined): BlockText[] {
+  return splitMessageBatch(prompt).map((raw) => ({ kind: "user", text: composerPromptText(raw), timestamp, automated: !isReaderPrompt(raw) }))
 }
 
 function inlineAgentBlocks(message: SubAgentMessage): BlockText[] {

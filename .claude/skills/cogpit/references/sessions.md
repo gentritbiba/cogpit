@@ -70,7 +70,9 @@ cogpit-session result "$ID" --text
 `send --wait` waits for its delivery receipt; `wait` returns the session's final
 reply and changed files. Reuse the same command ID and message after a lost
 response. `queued` means accepted, not finished, and `ahead` counts the messages
-it waits behind. A plain `send` runs after the current turn ends. Use `--steer`
+it waits behind. A plain `send` runs after the current turn ends, in one turn
+with everything else waiting then: the session reads them as one prompt, numbered
+`[Message 1 of 3]`, and their receipts settle together. Use `--steer`
 for anything time-critical; its receipt reads `delivery: steered` once it joined
 the running turn. `--interrupt` restarts the turn instead.
 
