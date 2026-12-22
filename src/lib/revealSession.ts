@@ -38,7 +38,7 @@ export function sessionPath(dirName: string, fileName: string, deviceId?: string
 export async function findSessionLocation(sessionId: string): Promise<{ dirName: string; fileName: string } | null> {
   let res: Response
   try {
-    res = await authFetch(`/api/find-session/${encodeURIComponent(sessionId)}`)
+    res = await authFetch(`/api/find-session/${encodeURIComponent(sessionId)}`, { priority: "high" })
   } catch {
     return null
   }

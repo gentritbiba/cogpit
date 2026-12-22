@@ -242,6 +242,15 @@ describe("auth", () => {
       expect(headers.get("X-Cogpit-Client")).toBe("1")
     })
 
+    it("sends reads behind what the user waits for, unless the caller asks for more", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"))
+
+      await authFetch("/api/poll")
+      await authFetch("/api/transcript", { priority: "high" })
+      await authFetch("/api/send", { method: "POST" })
+      expect(fetchSpy.mock.calls.map(([, init]) => init?.priority)).toEqual(["low", "high", "auto"])
+    })
+
     it("applies the active device prefix only to device-scoped API calls", async () => {
       setLocation("example.com", "/d/dev_x/")
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"))

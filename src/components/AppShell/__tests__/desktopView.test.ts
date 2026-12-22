@@ -11,6 +11,7 @@ describe("resolveDesktopMainView", () => {
       mainView: "config",
       hasSession: true,
       pendingDirName: "pending",
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("config")
   })
@@ -22,6 +23,7 @@ describe("resolveDesktopMainView", () => {
       mainView: "mission",
       hasSession: true,
       pendingDirName: "pending",
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("mission")
   })
@@ -31,6 +33,7 @@ describe("resolveDesktopMainView", () => {
       mainView: "config",
       hasSession: false,
       pendingDirName: null,
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("config")
   })
@@ -40,6 +43,7 @@ describe("resolveDesktopMainView", () => {
       mainView: "extension",
       hasSession: true,
       pendingDirName: null,
+      openingFromUrl: false,
       extensionViewAvailable: true,
     })).toBe("extension")
   })
@@ -49,12 +53,14 @@ describe("resolveDesktopMainView", () => {
       mainView: "extension",
       hasSession: true,
       pendingDirName: null,
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("session")
     expect(resolveDesktopMainView({
       mainView: "extension",
       hasSession: false,
       pendingDirName: null,
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("dashboard")
   })
@@ -64,8 +70,22 @@ describe("resolveDesktopMainView", () => {
       mainView: "sessions",
       hasSession: false,
       pendingDirName: "pending",
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("pending")
+  })
+
+  it("waits for the session the address names instead of showing the dashboard", () => {
+    const opening = {
+      mainView: "sessions",
+      hasSession: false,
+      pendingDirName: null,
+      openingFromUrl: true,
+      extensionViewAvailable: false,
+    } as const
+    expect(resolveDesktopMainView(opening)).toBe("opening")
+    expect(resolveDesktopMainView({ ...opening, hasSession: true })).toBe("session")
+    expect(resolveDesktopMainView({ ...opening, mainView: "mission" })).toBe("mission")
   })
 
   it("uses the dashboard when no more specific view is available", () => {
@@ -73,6 +93,7 @@ describe("resolveDesktopMainView", () => {
       mainView: "sessions",
       hasSession: false,
       pendingDirName: null,
+      openingFromUrl: false,
       extensionViewAvailable: false,
     })).toBe("dashboard")
   })

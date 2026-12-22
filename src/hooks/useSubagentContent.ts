@@ -169,7 +169,7 @@ export async function loadSubagentReturn(
   agentId: string,
   format: Pick<AgentFormat, "pageCuts">,
 ): Promise<SubAgentMessage[] | null> {
-  const tailRes = await authFetch(`${transcriptUrl}?tail=1&projection=${RESULT_PROJECTION}`)
+  const tailRes = await authFetch(`${transcriptUrl}?tail=1&projection=${RESULT_PROJECTION}`, { priority: "auto" })
   if (!tailRes.ok) return null
   const tail = await tailRes.json() as TailResponse
   const prologue = linesBeforeFirstTurn(format, tail.headerLines)
@@ -188,7 +188,7 @@ export async function loadSubagentReturn(
       for (const message of messages) liftElidedCalls(message.toolCalls)
       return messages
     }
-    const olderRes = await authFetch(`${transcriptUrl}?before=${byteOffset}&count=1&unit=turns&projection=${RESULT_PROJECTION}`)
+    const olderRes = await authFetch(`${transcriptUrl}?before=${byteOffset}&count=1&unit=turns&projection=${RESULT_PROJECTION}`, { priority: "auto" })
     if (!olderRes.ok) return null
     const older = await olderRes.json() as OlderPage
     lines = [...older.lines, ...lines]

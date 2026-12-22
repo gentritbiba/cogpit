@@ -10,6 +10,15 @@ import { isSessionActive, WORKING_STATUSES } from "@/lib/sessionActivity"
 import { sessionTitle } from "./sessionListView"
 import type { ActiveSessionInfo, RunningProcess } from "./types"
 
+const recencies = new WeakMap<ActiveSessionInfo, number>()
+
+/** A row's recency, read once per row: crews of thousands are sorted on every list change, which keeps unchanged rows. */
+export function rowRecencyMs(row: ActiveSessionInfo): number {
+  let recency = recencies.get(row)
+  if (recency === undefined) recencies.set(row, recency = getSessionRecencyMs(row))
+  return recency
+}
+
 /** The requests a session can be blocked on, by session id. */
 export interface CrewPendingInput {
   awaitingPermission: ReadonlySet<string>
@@ -80,7 +89,7 @@ export function foldCrewRows(rows: readonly ActiveSessionInfo[]): CrewFolding {
 
   for (const members of crewOf.values()) {
     members.sort((a, b) => (
-      getSessionRecencyMs(b) - getSessionRecencyMs(a) || (b.crew?.startedAt ?? 0) - (a.crew?.startedAt ?? 0)
+      rowRecencyMs(b) - rowRecencyMs(a) || (b.crew?.startedAt ?? 0) - (a.crew?.startedAt ?? 0)
     ))
   }
   return { topLevel, crewOf }
@@ -125,7 +134,7 @@ export function countCrew(
     const { state } = statusOf(value)
     if (state === "needs-you") {
       counts.needsYou++
-      if (!longest || getSessionRecencyMs(value) < getSessionRecencyMs(longest)) longest = value
+      if (!longest || rowRecencyMs(value) < rowRecencyMs(longest)) longest = value
     } else if (state === "working") {
       counts.working++
     } else {
@@ -139,7 +148,7 @@ export function countCrew(
 /** When the session or any member last did something. */
 export function crewActivityAt(host: ActiveSessionInfo, members: readonly ActiveSessionInfo[]): string {
   const latest = members.reduce(
-    (best, value) => (getSessionRecencyMs(value) > getSessionRecencyMs(best) ? value : best),
+    (best, value) => (rowRecencyMs(value) > rowRecencyMs(best) ? value : best),
     host,
   )
   return latest.lastActivityAt || latest.lastModified

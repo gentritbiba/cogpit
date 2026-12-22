@@ -324,7 +324,7 @@ describe("useSubagentContent", () => {
     const { result } = renderHook(() => useSubagentContent(messages, true))
 
     await waitFor(() => expect(result.current.enrichedMessages).toHaveLength(2))
-    expect(api.fetch).toHaveBeenCalledExactlyOnceWith("/api/sessions/proj-a/parent-1/subagents/agent-a1.jsonl?tail=1&projection=results-v1")
+    expect(api.fetch).toHaveBeenCalledExactlyOnceWith("/api/sessions/proj-a/parent-1/subagents/agent-a1.jsonl?tail=1&projection=results-v1", { priority: "auto" })
     expect(result.current.enrichedMessages[0]).toMatchObject({
       text: ["Checked the diff"], model: "claude-opus-4-6",
       durationMs: 4200, toolUseCount: 7, status: "async_launched", prompt: "Review this", agentName: "reviewer", subagentType: "code-reviewer",

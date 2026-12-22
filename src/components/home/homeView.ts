@@ -7,8 +7,7 @@
 
 import type { MissionControlPermission, MissionControlQuestion } from "../../../shared/contracts/missionControl"
 import type { MissionControlElicitation, MissionControlUserDialog } from "../../../shared/contracts/agentPrompts"
-import { getSessionRecencyMs } from "../../../shared/session-ordering"
-import { countCrew, crewActivityAt, foldCrewRows, type CrewCounts, type MemberState, type MemberStatus } from "@/components/LiveSessions/crew"
+import { countCrew, crewActivityAt, foldCrewRows, rowRecencyMs, type CrewCounts, type MemberState, type MemberStatus } from "@/components/LiveSessions/crew"
 import type { ActiveSessionInfo } from "@/components/LiveSessions/types"
 
 export type HomeRequest =
@@ -38,7 +37,7 @@ export function homeQueue(
   const byId = new Map(sessions.map((session) => [session.sessionId, session]))
   const listedSince = (sessionId: string) => {
     const session = byId.get(sessionId)
-    return session ? getSessionRecencyMs(session) : Date.now()
+    return session ? rowRecencyMs(session) : Date.now()
   }
   const queue: HomeRequest[] = []
   for (const [sessionId, requests] of pending.permissionsBySession) {
@@ -121,7 +120,7 @@ export function homeSessionRows(
       state: statusOf(session).state,
       crew: members
         .map((member) => ({ member, state: statusOf(member).state }))
-        .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || getSessionRecencyMs(b.member) - getSessionRecencyMs(a.member)),
+        .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || rowRecencyMs(b.member) - rowRecencyMs(a.member)),
       counts: members.length ? countCrew(members, statusOf) : null,
       activityAt,
       ...(latest && { landed: { number: latest.pullRequest.number, title: latest.pullRequest.title, url: latest.pullRequest.url, by: latest.by } }),

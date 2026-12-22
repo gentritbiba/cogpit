@@ -114,6 +114,7 @@ export function useUrlSync({
   sessions,
 }: UseUrlSyncOpts) {
   const [previewLoadError, setPreviewLoadError] = useState<string | null>(null)
+  const [openingFromUrl, setOpeningFromUrl] = useState(() => parsePath(window.location.pathname).type === "session")
   // Depth counter, not a boolean: two overlapping loads (e.g. a notification
   // click landing mid-load) must keep suppressing state→URL pushes until the
   // *last* one settles, or a stale path from the outgoing session gets pushed.
@@ -134,7 +135,7 @@ export function useUrlSync({
           setPreviewLoadError(null)
           try {
             await sessions.openSession(async (signal) => {
-              const lookup = await authFetch(`/api/find-session/${encodeURIComponent(sessionId)}`, { signal })
+              const lookup = await authFetch(`/api/find-session/${encodeURIComponent(sessionId)}`, { signal, priority: "high" })
               if (!lookup.ok) {
                 throw new Error(
                   lookup.status === 404
@@ -182,6 +183,7 @@ export function useUrlSync({
         }
       } finally {
         skipPushDepthRef.current--
+        if (skipPushDepthRef.current === 0) setOpeningFromUrl(false)
       }
     },
     [dispatch, isMobile, resetTurnCount, scrollToBottomInstant, sessions]
@@ -242,5 +244,5 @@ export function useUrlSync({
     return () => window.removeEventListener("popstate", handlePopstate)
   }, [loadFromUrl, paneDeviceId])
 
-  return { previewLoadError }
+  return { previewLoadError, openingFromUrl }
 }

@@ -75,13 +75,46 @@ function loadState(key: string): CacheState {
   return state
 }
 
+/**
+ * Storage only serves the next start, and writing it blocks the page for as
+ * long as the lists are large, so changes reach it this far apart at most, in
+ * idle time, and when the page is put away.
+ */
+const STORAGE_WRITE_INTERVAL_MS = 30_000
+const unsaved = new Set<string>()
+let writeTimer: ReturnType<typeof setTimeout> | undefined
+let lastWriteAt = Number.NEGATIVE_INFINITY
+
 function saveState(scopedKey: string, next: CacheState): void {
   memoryCache.set(scopedKey, next)
-  try {
-    localStorage.setItem(scopedKey, JSON.stringify(next))
-  } catch {
-    // The in-memory cache still makes in-app navigation instant if storage is full.
+  unsaved.add(scopedKey)
+  writeTimer ??= setTimeout(() => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(flushSessionListCache)
+    else flushSessionListCache()
+  }, Math.max(0, lastWriteAt + STORAGE_WRITE_INTERVAL_MS - performance.now()))
+}
+
+/** Write every change still held in memory to storage now. */
+export function flushSessionListCache(): void {
+  clearTimeout(writeTimer)
+  writeTimer = undefined
+  if (unsaved.size === 0) return
+  lastWriteAt = performance.now()
+  for (const scopedKey of unsaved) {
+    try {
+      localStorage.setItem(scopedKey, JSON.stringify(memoryCache.get(scopedKey)))
+    } catch {
+      // The in-memory cache still makes in-app navigation instant if storage is full.
+    }
   }
+  unsaved.clear()
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushSessionListCache)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushSessionListCache()
+  })
 }
 
 function readEntry(key: string): unknown | undefined {
@@ -151,7 +184,9 @@ export function evictSessionFromLists(sessionId: string): void {
     changed ||= value !== entry.value
     entries[key] = value === entry.value ? entry : { ...entry, value }
   }
-  if (changed) saveState(scopedKey, { version: 1, entries })
+  if (!changed) return
+  saveState(scopedKey, { version: 1, entries })
+  flushSessionListCache()
 }
 
 /** Clear the active device's list cache (also useful after logout or in tests). */
@@ -159,6 +194,7 @@ export function clearSessionListCache(): void {
   const key = storageKey()
   if (key === null) return
   memoryCache.delete(key)
+  unsaved.delete(key)
   try {
     localStorage.removeItem(key)
   } catch {
