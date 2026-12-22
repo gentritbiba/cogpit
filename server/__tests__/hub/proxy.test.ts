@@ -31,7 +31,7 @@ import type { SessionPrincipal } from "../../sessionConstants"
 // TLS devices must route through node:https. A real https upstream would need
 // a trusted cert (validation is deliberately strict), so the https module is
 // mocked; the http-based e2e tests below never touch it.
-vi.mock("node:https", () => ({ request: vi.fn() }))
+vi.mock("node:https", async (importOriginal) => ({ ...await importOriginal<typeof import("node:https")>(), request: vi.fn() }))
 const mockedHttpsRequest = vi.mocked(httpsRequest)
 
 // getConfig gates the hub-side WS upgrade auth for remote clients. Local e2e
@@ -615,6 +615,43 @@ describe("createHubProxyHandler — device auth failures", () => {
     expect(res.status).toBe(502)
     expect(await res.json()).toMatchObject({ code: "DEVICE_UNREACHABLE" })
     expect(res.headers.get("x-cogpit-device")).toBe(device.id)
+  })
+})
+
+describe("createHubProxyHandler — connections", () => {
+  it("sends the next read over the connection the last one left", async () => {
+    const target = track(await makeTarget((_req, res) => res.end("ok")))
+    let connections = 0
+    target.server.on("connection", () => { connections++ })
+    const device = await addDevice({ name: "Studio", host: "127.0.0.1", port: target.port, auth: "none" })
+    const hub = track(await makeHub())
+    for (const path of ["/api/one", "/api/two", "/api/three"]) expect(await (await fetch(base(hub.port, device.id, path))).text()).toBe("ok")
+    expect(connections).toBe(1)
+  })
+
+  it("sends a read again on a new connection when the kept one is dead, whether it resets or just goes quiet", async () => {
+    for (const dies of ["resets", "goes quiet"]) {
+      const kept = new Set<unknown>()
+      const target = track(await makeTarget((req, res) => {
+        if (!kept.has(req.socket)) { kept.add(req.socket); res.end("ok"); return }
+        if (dies === "resets") req.socket.destroy()
+      }))
+      const device = await addDevice({ name: `Studio ${dies}`, host: "127.0.0.1", port: target.port, auth: "none" })
+      const hub = track(await makeHub())
+      await (await fetch(base(hub.port, device.id, "/api/first"))).text()
+      const answer = await fetch(base(hub.port, device.id, "/api/second"))
+      expect([answer.status, await answer.text()], dies).toEqual([200, "ok"])
+      expect(target.requests.map((request) => request.url), dies).toEqual(["/api/first", "/api/second", "/api/second"])
+    }
+  }, 15_000)
+
+  it("never sends a write twice", async () => {
+    const target = track(await makeTarget((req, res) => { if (req.method === "GET") res.end("ok"); else req.socket.destroy() }))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub())
+    await (await fetch(base(hub.port, device.id, "/api/first"))).text()
+    expect((await fetch(base(hub.port, device.id, "/api/send-message"), { method: "POST", headers: { "x-cogpit-client": "1" }, body: "{}" })).status).toBe(502)
+    expect(target.requests.filter((request) => request.method === "POST")).toHaveLength(1)
   })
 })
 
