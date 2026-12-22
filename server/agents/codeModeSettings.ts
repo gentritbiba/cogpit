@@ -21,8 +21,8 @@ function codeModeOn(): boolean {
  * The `settings` layer that turns on Claude Code's Code Mode for a launch this
  * server makes, while the Code Mode setting is on. The CLI reads the request
  * only from the launch's settings (`env` there), never from the process
- * environment; a session it starts runs in Code Mode, and one it started in
- * Code Mode can only be resumed with it.
+ * environment. Since 2.1.339, resuming without it usually switches
+ * a Code Mode session to ordinary tools permanently.
  */
 export function codeModeSettings(): { env?: Record<string, string> } {
   const codeMode = descriptorFor("claude").cli.codeMode

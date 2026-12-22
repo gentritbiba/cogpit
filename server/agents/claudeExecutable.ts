@@ -261,23 +261,18 @@ export function resolveClaudeExecutable(): ResolvedClaudeExecutable | undefined 
   return currentResolution().resolved
 }
 
-/** The oldest CLI the Agent SDK supports for sending MCP servers over stdin. */
-const INITIALIZE_MCP_DELIVERY_VERSION = [2, 1, 326]
-
-/**
- * How the SDK starts Claude Code: which binary, and how MCP servers reach it.
- * Servers sent in the initialize request keep their env and headers off the
- * command line, where other users of the machine can read them, so that is the
- * choice whenever the binary is new enough. With nothing resolved the SDK runs
- * its own bundled copy, which always is.
- */
-export function claudeLaunchOptions(): Pick<Options, "pathToClaudeCodeExecutable" | "mcpServersDelivery"> {
+/** Keep server credentials and inline settings off argv where the CLI supports stdin delivery. */
+export function claudeLaunchOptions(): Pick<Options, "pathToClaudeCodeExecutable" | "mcpServersDelivery" | "settingsDelivery"> {
   const resolution = currentResolution()
   const { resolved } = resolution
   if (resolved && resolution.version === undefined) resolution.version = readCliVersionSync(resolved.path) ?? null
   const version = resolution.version
-  const initialize = !resolved || (version != null && isAtLeast(version, INITIALIZE_MCP_DELIVERY_VERSION))
-  return { pathToClaudeCodeExecutable: resolved?.path, mcpServersDelivery: initialize ? "initialize" : "argv" }
+  const delivery = (floor: number[]) => !resolved || (version && isAtLeast(version, floor)) ? "initialize" : "argv"
+  return {
+    pathToClaudeCodeExecutable: resolved?.path,
+    mcpServersDelivery: delivery([2, 1, 326]),
+    settingsDelivery: delivery([2, 1, 327]),
+  }
 }
 
 /**

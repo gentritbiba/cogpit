@@ -29,11 +29,12 @@ interface CapturedCall {
     settings?: unknown
     mcpServers?: unknown
     mcpServersDelivery?: "argv" | "initialize"
+    askWhenAutoModeCannotCheck?: boolean
     stderr?: (data: string) => void
     canUseTool?: (
       toolName: string,
       input: Record<string, unknown>,
-      options: { toolUseID: string; signal?: AbortSignal; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean; suggestions?: Array<Record<string, unknown>>; matchedAskRule?: { source: string; toolName: string; ruleContent?: string } },
+      options: { toolUseID: string; signal?: AbortSignal; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean; autoModeUnchecked?: true; suggestions?: Array<Record<string, unknown>>; matchedAskRule?: { source: string; toolName: string; ruleContent?: string } },
     ) => Promise<unknown>
     onElicitation?: (
       request: Record<string, unknown>,
@@ -566,6 +567,21 @@ describe("sdk-session AskUserQuestion handling", () => {
     expect(await next).toMatchObject({ behavior: "deny" })
   })
 
+  it("asks a person about a call auto mode could not check, for that call alone", async () => {
+    const { createSDKSession, getSDKPermissions, resolvePermission } = await loadModule()
+    holdQueryOpen = true
+    createSDKSession({ sessionId: "unchecked", cwd: "/tmp", message: "hi", permissionMode: "auto" })
+    await waitUntil(() => captured.length === 1)
+    expect(captured[0].options.askWhenAutoModeCannotCheck).toBe(true)
+
+    const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }]
+    const result = captured[0].options.canUseTool!("Bash", { command: "ls" }, { toolUseID: "ask", autoModeUnchecked: true, suggestions })
+    expect(getSDKPermissions("unchecked")[0]).toMatchObject({ autoModeUnchecked: true })
+    resolvePermission("unchecked", "ask", "allow_always")
+    await expect(result).resolves.toEqual({ behavior: "allow", updatedInput: { command: "ls" } })
+    releaseHeldQuery?.()
+  })
+
   it("shows every ask the CLI raises in bypassPermissions mode to the user", async () => {
     // 2.1.323+ asks a person for some calls even in bypass mode (the MCP
     // sign-in confirmation among them), without marking them in any way.
@@ -611,6 +627,7 @@ describe("sdk-session AskUserQuestion handling", () => {
     expect(offersAlwaysAllow({ suggestions: [] })).toBe(false)
     expect(offersAlwaysAllow({})).toBe(false)
     expect(offersAlwaysAllow({ suggestions, suppressAlwaysAllowRule: true })).toBe(false)
+    expect(offersAlwaysAllow({ suggestions, autoModeUnchecked: true })).toBe(false)
   })
 })
 
@@ -2724,6 +2741,16 @@ describe("sdk-session CLI 2.1.326 catch-up", () => {
       behavior: "allow",
       updatedInput: { ...QUESTIONS, answers: { "Pick a color?": "make it teal", "Pick a size?": "make it teal" } },
     })
+    releaseQueryAfterMessages?.()
+  })
+
+  it("follows a chat reply with the message the CLI waits for", async () => {
+    const { sdk, state } = await liveSession("reply-chat", [INIT])
+    const enqueue = vi.spyOn(state.messageStream!, "enqueue")
+    const result = captured[0].options.canUseTool!("AskUserQuestion", QUESTIONS, { toolUseID: "ask-chat" })
+    sdk.resolveUserQuestion("reply-chat", "ask-chat", "make it teal", "replied_in_chat")
+    await expect(result).resolves.toMatchObject({ updatedInput: { annotations: { "Pick a color?": { unanswered: "replied_in_chat" } } } })
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: { role: "user", content: [{ type: "text", text: "make it teal" }] } }))
     releaseQueryAfterMessages?.()
   })
 

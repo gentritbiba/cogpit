@@ -27,6 +27,10 @@ const CODEX_ULTRA_EFFORTS: EffortOption[] = [
   ...CODEX_STANDARD_EFFORTS,
   { value: "ultra", label: "Ultra", description: "Maximum reasoning with automatic task delegation" },
 ]
+const CODEX_PERSISTENT_EFFORTS: EffortOption[] = [
+  ...CODEX_ULTRA_EFFORTS,
+  { value: "persistent", label: "Persistent", description: "Keep working on long-running tasks" },
+]
 const CODEX_FAST_TIER_VALUE = descriptorFor("codex").serviceTier?.appServerValue ?? "priority"
 const CODEX_FAST_TIER: ServiceTierOption[] = [
   { value: CODEX_FAST_TIER_VALUE, label: "Fast", description: "1.5× speed with increased usage" },
@@ -46,19 +50,18 @@ const CODEX_CAPABILITIES: Partial<ModelOption> = {
   serviceTiers: CODEX_FAST_TIER,
 }
 
-// Mirrors `model/list` from Codex CLI 0.167.2.
+// Mirrors `model/list` from Codex CLI 0.179.0.
 const CODEX_MODELS: readonly ModelOption[] = [
   { value: "", label: "Default", description: "Use the model configured in Codex" },
-  { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", description: "Latest workhorse model for coding and everyday work", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FASTER_TIER },
-  { value: "gpt-6.2-astra", label: "GPT-6.2 Astra", description: "Our most capable model for complex, demanding work", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FASTER_TIER },
-  { value: "gpt-6.1-sol", label: "GPT-6.1 Sol", description: "Latest workhorse model for coding and everyday work", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FASTER_TIER },
-  { value: "gpt-6-astra", label: "GPT-6 Astra", description: "Frontier intelligence for the most demanding work", ...CODEX_CAPABILITIES, serviceTiers: CODEX_FASTER_TIER },
-  { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", description: "GPT-6.1 Terra Codex model", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FAST_TIER_SPEED_ONLY },
-  { value: "gpt-6-sol", label: "GPT-6 Sol", description: "Previous generation workhorse model", ...CODEX_CAPABILITIES, serviceTiers: CODEX_FAST_TIER_SPEED_ONLY },
+  { value: "gpt-6.3-astra", label: "GPT-6.3 Astra", description: "Our most capable and intuitive model", ...CODEX_CAPABILITIES, supportedReasoningEfforts: CODEX_PERSISTENT_EFFORTS, serviceTiers: CODEX_FASTER_TIER },
+  { value: "gpt-6.2-astra", label: "GPT-6.2 Astra", description: "Previous generation model for complex coding and professional work", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FASTER_TIER },
+  { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", description: "Fast, go-to model for coding and everyday work", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FASTER_TIER },
+  { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", description: "Efficient model that excels at visual understanding and computer use", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FAST_TIER_SPEED_ONLY },
+  { value: "gpt-6.1-sol", label: "GPT-6.1 Sol", description: "Previous generation model for coding and everyday work", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low", serviceTiers: CODEX_FASTER_TIER },
+  { value: "gpt-6-astra", label: "GPT-6 Astra", description: "Previous generation model for complex coding and professional work", ...CODEX_CAPABILITIES, serviceTiers: CODEX_FASTER_TIER },
+  { value: "gpt-6-sol", label: "GPT-6 Sol", description: "Legacy model for coding and everyday work", ...CODEX_CAPABILITIES, serviceTiers: CODEX_FAST_TIER_SPEED_ONLY },
   { value: "gpt-6-luna", label: "GPT-6 Luna", description: "Fast and affordable model for easier tasks", ...CODEX_CAPABILITIES, supportedReasoningEfforts: CODEX_STANDARD_EFFORTS, serviceTiers: CODEX_FAST_TIER_SPEED_ONLY },
-  { value: "gpt-5.6-sol", label: "GPT-5.6 Sol", description: "Older generation workhorse model", ...CODEX_CAPABILITIES, defaultReasoningEffort: "low" },
-  { value: "gpt-5.6-terra", label: "GPT-5.6 Terra", description: "Older balanced model for straightforward work", ...CODEX_CAPABILITIES },
-  { value: "gpt-5.6-luna", label: "GPT-5.6 Luna", description: "Older fast and efficient model", ...CODEX_CAPABILITIES, supportedReasoningEfforts: CODEX_STANDARD_EFFORTS },
+  { value: "gpt-5.6-luna", label: "GPT-5.6 Luna", description: "Legacy fast model for simpler tasks", ...CODEX_CAPABILITIES, supportedReasoningEfforts: CODEX_STANDARD_EFFORTS },
 ]
 
 const COPILOT_MODELS: readonly ModelOption[] = [

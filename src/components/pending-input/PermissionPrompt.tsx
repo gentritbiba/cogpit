@@ -71,6 +71,10 @@ export function PermissionPrompt({
         )}
       </div>
 
+      {request.autoModeUnchecked && (
+        <p className="col-start-2 mt-2 text-xs text-muted-foreground">Auto mode couldn't check this one.</p>
+      )}
+
       {onRespond && (answerable ? (
         <div className="col-start-2 mt-3 flex items-center gap-2">
           {available.map(({ decision, label, variant }) => (

@@ -186,6 +186,16 @@ describe("mapCodexModels", () => {
     expect(sol.availabilityMessage).toBe("Our most capable model yet.")
   })
 
+  it("keeps the persistent effort and every service tier", () => {
+    const options = mapCodexModels([{
+      id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", isDefault: true,
+      supportedReasoningEfforts: [{ reasoningEffort: "persistent", description: "Keep working on long-running tasks" }],
+      serviceTiers: [{ id: "ultrafast", name: "Ultrafast" }, { id: "priority", name: "Fast" }],
+    }])!
+    expect(options[0].supportedReasoningEfforts).toEqual([{ value: "persistent", label: "Persistent", description: "Keep working on long-running tasks" }])
+    expect(options[0].serviceTiers?.map(({ value }) => value)).toEqual(["ultrafast", "priority"])
+  })
+
   it("filters hidden models", () => {
     const options = mapCodexModels(codexModels)!
     expect(options.some((o) => o.value === "gpt-secret")).toBe(false)

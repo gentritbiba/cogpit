@@ -1,8 +1,17 @@
 import { describe, it, expect, vi } from "vitest"
-import { cn, copyToClipboard, getEffortOptions, getModelOptions, normalizeEffortForAgent } from "../utils"
+import { cn, copyToClipboard, getEffortOptions, getFastServiceTierOption, getModelOptions, normalizeEffortForAgent } from "../utils"
 
 const claude = getModelOptions("claude")
 const codex = getModelOptions("codex")
+
+describe("getFastServiceTierOption", () => {
+  it("never takes Codex's ultrafast tier for Fast", () => {
+    const tiers = [{ value: "ultrafast", label: "Ultrafast" }, { value: "priority", label: "Fast" }]
+    const options = [{ value: "gpt-6.2-sol", label: "GPT-6.2 Sol", serviceTiers: tiers }]
+    expect(getFastServiceTierOption(options, "gpt-6.2-sol")?.value).toBe("priority")
+    expect(getFastServiceTierOption([{ ...options[0], serviceTiers: tiers.slice(0, 1) }], "gpt-6.2-sol")).toBeUndefined()
+  })
+})
 
 describe("cn", () => {
   it("merges simple class names", () => {
@@ -40,7 +49,7 @@ describe("getEffortOptions", () => {
     expect(getEffortOptions("claude", claude).map((option) => option.value)).toEqual([
       "low", "medium", "high", "xhigh", "max",
     ])
-    expect(getEffortOptions("codex", codex, "gpt-5.6-sol").map((option) => option.value)).toEqual([
+    expect(getEffortOptions("codex", codex, "gpt-6-sol").map((option) => option.value)).toEqual([
       "low", "medium", "high", "xhigh", "max", "ultra",
     ])
     expect(getEffortOptions("codex", codex, "gpt-5.6-luna").map((option) => option.value)).toEqual([

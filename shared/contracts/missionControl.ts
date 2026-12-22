@@ -72,6 +72,8 @@ export interface MissionControlPermission {
   /** Decisions the underlying provider accepts for this exact request. */
   availableDecisions?: ("allow" | "allow_always" | "deny")[]
   defaultToNo?: boolean
+  /** Auto mode's safety check did not run for this call. */
+  autoModeUnchecked?: boolean
   timestamp: number
 }
 
