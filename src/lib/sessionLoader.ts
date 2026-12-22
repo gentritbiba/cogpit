@@ -162,7 +162,7 @@ function startFlight(key: string, address: SessionAddress, parse: Parse, fresh: 
   flight.promise = (async () => {
     try {
       if (fresh) sessionCache.evict(dirName, fileName)
-      const res = await authFetch(tailUrl(address), { background, signal: abort.signal })
+      const res = await authFetch(tailUrl(address), { background, priority: background ? "low" : "high", signal: abort.signal })
       if (!res.ok) throw new Error(`Failed to load session (${res.status})`)
       const data: TailResponse = await res.json()
       flight.fetched = true
