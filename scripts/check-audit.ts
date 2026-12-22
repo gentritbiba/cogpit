@@ -34,8 +34,6 @@ const targets: AuditTarget[] = [
     label: "application",
     cwd: repoRoot,
     acceptedFindings: new Map<string, AcceptedSeverity>([
-      // glob is fixed only after 14.0.5; @electron/asar and rimraf 2, both under electron-builder, pin ^7 and only walk our own build output.
-      ["glob:1251594", "moderate"],
       // minimatch is fixed only in 11.0.1 and 11.0.8; electron-builder, typescript-eslint and filelist pin ^3, ^5, ^9 and ^10.
       ["minimatch:1244623", "moderate"],
       ["minimatch:1251034", "moderate"],
@@ -57,9 +55,11 @@ const targets: AuditTarget[] = [
       ["tar:1251118", "high"],
       ["tar:1251319", "high"],
       ["tar:1251320", "high"],
-      ["tar:1251643", "high"],
       ["tar:1251785", "high"],
       ["tar:1251786", "high"],
+      ["tar:1253684", "high"],
+      // plist is fixed only in 5.0.1; electron-builder pins 3.1.0 and only reads our own app's property lists with it.
+      ["plist:1253785", "high"],
     ]),
   },
   {
