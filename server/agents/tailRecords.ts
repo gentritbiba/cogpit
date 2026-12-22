@@ -61,6 +61,8 @@ const claudeTail: AgentTailFormat = {
       return reason ? { kind: "final", status: { status: "completed", terminalReason: reason } } : IGNORE
     }
 
+    if (record.type === "system" && (record as { subtype?: string }).subtype === "api_error") return ANSWER
+
     if (record.type === "progress") {
       const data = (record as {
         data?: {

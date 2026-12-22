@@ -36,6 +36,8 @@ export interface SessionStatusInfo {
   pendingQueue?: number
   /** Why the session terminated (from Claude Code's terminal_reason). Only set for non-normal endings. */
   terminalReason?: string
+  /** The API request that failed and is being tried again (status processing). */
+  retry?: { attempt: number; max: number; offline: boolean }
   /** Set when the last turn ended on an error the agent reported instead of a reply. */
   failure?: AgentFailure
   /** Number of background agents/workflows still running (status awaiting_agents) */
@@ -506,6 +508,12 @@ export interface ElidedResult {
 /** How Claude Code records a question that went unanswered. */
 export type QuestionUnansweredKind = "skipped" | "replied_in_chat" | "dismissed"
 
+export interface ToolOutcome {
+  label: string
+  /** The run failed although the call itself reported success. */
+  failed?: true
+}
+
 export interface ToolCall {
   id: string
   name: string
@@ -535,6 +543,8 @@ export interface ToolCall {
   asyncAnswer?: string
   /** Questions of an AskUserQuestion call the user skipped, dismissed or set aside with a chat message, by question text. */
   unansweredQuestions?: Record<string, QuestionUnansweredKind>
+  /** How the call ended when its CLI reported more than success or error, in the row's words. */
+  outcome?: ToolOutcome
   /** Set by parser when a PostToolUse hook replaced this tool's output */
   outputReplacedByHook?: boolean
   /** Total duration of PostToolUse hooks attached to this call, summed in ms */

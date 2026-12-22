@@ -257,11 +257,11 @@ export const AgentStatusIndicator = memo(function AgentStatusIndicator() {
     setReadyLatched(false)
   }
 
-  const derivedStatus = useMemo(() => {
+  const derivedStatus = useMemo((): SessionStatusInfo | null => {
     if (!session || sseState !== "connected") return null
 
     // In-progress compaction announced by the runtime over the watch stream
-    if (isCompacting) return { status: "compacting" as const }
+    if (isCompacting) return { status: "compacting" }
 
     return session.digest.status
   }, [session, sseState, isCompacting])
@@ -349,7 +349,10 @@ export const AgentStatusIndicator = memo(function AgentStatusIndicator() {
     return <AwaitingAgentsStatus status={agentStatus} startTimestamp={lastTurn?.timestamp} />
   }
 
-  const label = getStatusLabel(agentStatus.status, agentStatus.toolName, agentStatus.terminalReason)
+  const { retry } = agentStatus
+  const label = retry
+    ? `${retry.offline ? "Can't reach the API" : "The API request failed"}. Retrying, ${retry.attempt} of ${retry.max}`
+    : getStatusLabel(agentStatus.status, agentStatus.toolName, agentStatus.terminalReason)
   if (!label) return null
 
   return (

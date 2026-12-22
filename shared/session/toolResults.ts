@@ -1,4 +1,4 @@
-import type { QuestionUnansweredKind, ToolCall, ToolFileDiff } from "./types"
+import type { QuestionUnansweredKind, ToolCall, ToolFileDiff, ToolOutcome } from "./types"
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {}
@@ -16,8 +16,40 @@ function unansweredQuestions(result: Record<string, unknown>): Pick<ToolCall, "u
   return Object.keys(unanswered).length > 0 ? { unansweredQuestions: unanswered } : {}
 }
 
-export function toolResultMetadata(name: string, value: unknown): Pick<ToolCall, "awaitingReview" | "fileDiffs" | "additionalFileDiffs" | "unansweredQuestions"> {
+/** A wait at the precision a reader needs: "45s", "4m", "2h". */
+export function waitLength(ms: number): string {
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return `${seconds}s`
+  return seconds < 3600 ? `${Math.round(seconds / 60)}m` : `${Math.round(seconds / 3600)}h`
+}
+
+function bashOutcome(result: Record<string, unknown>): ToolOutcome | undefined {
+  // The exit code was lost, to a pipe for one, but the output shows a failed run.
+  if (typeof result.hiddenRunFailure === "string") {
+    return { label: result.hiddenRunFailure === "tests" ? "Tests failed" : "Failed", failed: true }
+  }
+  if (typeof result.backgroundTaskId === "string") {
+    return { label: typeof result.timedOutAfterMs === "number" ? `Background after ${waitLength(result.timedOutAfterMs)}` : "Background" }
+  }
+  return result.exitMeaning === "no_match" && result.stdout === "" ? { label: "No matches" } : undefined
+}
+
+function toolOutcome(name: string, result: Record<string, unknown>): ToolOutcome | undefined {
+  if (name === "Bash") return bashOutcome(result)
+  if (name === "Grep" || name === "Glob") return result.timedOut === true ? { label: "Partial results" } : undefined
+  if (name === "TaskUpdate" && Array.isArray(result.openBlockers) && result.openBlockers.length > 0) {
+    return { label: `Blocked by ${result.openBlockers.join(", ")}` }
+  }
+  return undefined
+}
+
+export function toolResultMetadata(name: string, value: unknown): Pick<ToolCall, "awaitingReview" | "fileDiffs" | "additionalFileDiffs" | "unansweredQuestions" | "outcome"> {
   const result = record(value)
+  const outcome = toolOutcome(name, result)
+  return { ...changeMetadata(name, result), ...(outcome && { outcome }) }
+}
+
+function changeMetadata(name: string, result: Record<string, unknown>): Omit<ReturnType<typeof toolResultMetadata>, "outcome"> {
   if (name === "Edit" || name === "Write") {
     return result.staged === true ? { awaitingReview: true } : {}
   }

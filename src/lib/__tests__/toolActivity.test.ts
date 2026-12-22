@@ -32,7 +32,20 @@ function partialShellFailure(name = "Bash", commandKey = "command"): ToolCall {
   })
 }
 
+describe("activitySentence", () => {
+  it("says waits and small operations as what was done", () => {
+    const calls = [call("a", "sleep"), call("b", "wait"), call("c", "PushNotification"), call("d", "TaskUpdate"), call("e", "TaskUpdate")]
+    expect(activitySentence(summarizeToolActivity(calls))).toBe("Waited 2 times, sent notification, updated task ×2")
+  })
+})
+
 describe("toolCallFailed", () => {
+  it("counts a run whose failure its exit code hid", () => {
+    const hidden = call("hidden", "Bash", { outcome: { label: "Tests failed", failed: true } })
+    expect(toolCallFailed(hidden)).toBe(true)
+    expect(summarizeToolActivity([hidden, call("bg", "Bash", { outcome: { label: "Background" } })])).toMatchObject({ failed: 1, completed: 1 })
+  })
+
   it("retains an explicit failure even without output", () => {
     expect(toolCallFailed(call("failed", "Read", { isError: true, result: null }))).toBe(true)
   })

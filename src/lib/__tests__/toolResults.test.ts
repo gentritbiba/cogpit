@@ -3,6 +3,24 @@ import { computeNetDiff } from "../../../shared/diff-utils"
 import { formatToolFileDiff, toolDiffEdits, toolResultMetadata } from "../../../shared/session/toolResults"
 
 describe("toolResultMetadata", () => {
+  it.each([
+    ["Bash", { hiddenRunFailure: "tests", stdout: "3 fail" }, { label: "Tests failed", failed: true }],
+    ["Bash", { hiddenRunFailure: "other" }, { label: "Failed", failed: true }],
+    ["Bash", { backgroundTaskId: "b1", timedOutAfterMs: 120_000 }, { label: "Background after 2m" }],
+    ["Bash", { backgroundTaskId: "b1" }, { label: "Background" }],
+    ["Bash", { exitMeaning: "no_match", stdout: "" }, { label: "No matches" }],
+    ["Bash", { exitMeaning: "no_match", stdout: "earlier output" }, undefined],
+    ["Bash", { exitMeaning: "files_differ", stdout: "" }, undefined],
+    ["Bash", { stdout: "ok", staleReadFileStateHint: "[Call Read before editing.]" }, undefined],
+    ["Grep", { timedOut: true, stoppedByMessage: true }, { label: "Partial results" }],
+    ["Glob", { timedOut: true }, { label: "Partial results" }],
+    ["TaskUpdate", { openBlockers: ["3", "4"] }, { label: "Blocked by 3, 4" }],
+    ["TaskUpdate", { openBlockers: [] }, undefined],
+    ["Read", { timedOut: true }, undefined],
+  ])("reads how a %s call ended from %j", (name, result, outcome) => {
+    expect(toolResultMetadata(name, result).outcome).toEqual(outcome)
+  })
+
   it("only treats an explicit staged flag on file-edit tools as awaiting review", () => {
     expect(toolResultMetadata("Edit", { staged: true })).toEqual({ awaitingReview: true })
     expect(toolResultMetadata("Write", { staged: true })).toEqual({ awaitingReview: true })

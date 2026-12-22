@@ -277,6 +277,18 @@ describe("AgentStatusIndicator failed turns", () => {
     message: { model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text }] },
   })
 
+  it.each([
+    [true, "Can't reach the API. Retrying, 2 of 10"],
+    [false, "The API request failed. Retrying, 2 of 10"],
+  ])("says a request is being retried (offline: %s)", (isNetworkDown, label) => {
+    const digest = computeSessionDigest([
+      { type: "user", message: { role: "user", content: "go" } },
+      { type: "system", subtype: "api_error", retryAttempt: 2, maxRetries: 10, error: { isNetworkDown } } as RawRecord,
+    ])
+    render(indicatorWithContext({ session: { digest, turns: [] } }))
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
   it("asks to sign in instead of thinking forever, even on a session opened later", () => {
     render(indicatorWithContext({ isLive: false, session: failedWith(apiError("authentication_failed", 401, "Not logged in · Please run /login")) }))
     expect(screen.getByRole("alert")).toHaveTextContent("Claude Code isn't signed in.")

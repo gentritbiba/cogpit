@@ -495,6 +495,13 @@ export function deriveClaudeSessionStatus(rawMessages: readonly RawRecord[]): Se
       return result("processing")
     }
 
+    // A failed request the CLI is about to send again; the next reply or the final error outdates it.
+    if (msg.type === "system" && (msg as { subtype?: string }).subtype === "api_error") {
+      const { retryAttempt, maxRetries, error } = msg as { retryAttempt?: unknown; maxRetries?: unknown; error?: { isNetworkDown?: boolean } }
+      if (typeof retryAttempt !== "number" || typeof maxRetries !== "number") continue
+      return { ...result("processing"), retry: { attempt: retryAttempt, max: maxRetries, offline: error?.isNetworkDown === true } }
+    }
+
     // terminal_reason system messages — the session ended for a non-normal reason
     if (msg.type === "system" && (msg as { subtype?: string }).subtype === "terminal_reason") {
       const reason = (msg as { reason?: string }).reason

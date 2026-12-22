@@ -5,6 +5,14 @@ import {
 } from "../../../shared/session/sessionStatus"
 
 describe("deriveSessionStatus", () => {
+  it("says an API request is being retried until the agent replies", () => {
+    const failed = { type: "system", subtype: "api_error", retryAttempt: 2, maxRetries: 10, retryInMs: 1009, error: { isNetworkDown: true } }
+    const records = [{ type: "user", message: { role: "user", content: "hello" } }, failed]
+    expect(deriveSessionStatus(records)).toEqual({ status: "processing", pendingQueue: 0, retry: { attempt: 2, max: 10, offline: true } })
+    const replied = [...records, { type: "assistant", message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", name: "Read" }] } }]
+    expect(deriveSessionStatus(replied)).not.toHaveProperty("retry")
+  })
+
   it("returns idle for empty messages", () => {
     expect(deriveSessionStatus([])).toEqual({ status: "idle" })
   })

@@ -30,6 +30,7 @@ const NATIVE_TOOL_NAMES = new Set([
   "view_image", "request_user_input", "request_user_input_async", "tool_search",
   "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
   "request_plugin_install", "create_goal", "get_goal", "update_goal", "wait",
+  "sleep", "list_agent_models", "send_message_to_user_async",
 ])
 
 /**
@@ -63,6 +64,11 @@ export function hasFailedExit(output: string | null): boolean {
  */
 export function isCodexQuestionTool(name: string): boolean {
   return name === "request_user_input" || name === "request_user_input_async"
+}
+
+/** The text of a message the agent sends the user while it keeps working; null for any other call. */
+export function codexMessageToUser(name: string, input: Record<string, unknown>): string | null {
+  return normalizeFunctionName(name) === "send_message_to_user_async" && typeof input.message === "string" ? input.message : null
 }
 
 /**

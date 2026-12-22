@@ -18,6 +18,7 @@ import {
   type CodexExecInvocation,
 } from "./codex-exec"
 import { normalizeFunctionName } from "./codex-tool-normalization"
+import { waitLength } from "./toolResults"
 
 /** Minimal shape needed to present a call — satisfied by a parsed ToolCall. */
 export interface SummarizableToolCall {
@@ -68,6 +69,16 @@ const TOOL_LABELS: Readonly<Record<string, { label: string; styleName: string }>
   EnterWorktree: { label: "Enter worktree", styleName: "EnterWorktree" },
   ExitWorktree: { label: "Exit worktree", styleName: "ExitWorktree" },
   Workflow: { label: "Run workflow", styleName: "Workflow" },
+  Monitor: { label: "Watch", styleName: "Monitor" },
+  PushNotification: { label: "Send notification", styleName: "SendMessage" },
+  ScheduleWakeup: { label: "Schedule wakeup", styleName: "Wait" },
+  CronCreate: { label: "Schedule task", styleName: "Wait" },
+  CronList: { label: "List schedules", styleName: "Wait" },
+  CronDelete: { label: "Delete schedule", styleName: "Wait" },
+  ReportFindings: { label: "Report findings", styleName: "ReportFindings" },
+  ListMcpResourcesTool: { label: "List MCP resources", styleName: "Mcp" },
+  ReadMcpResourceTool: { label: "Read MCP resource", styleName: "Mcp" },
+  ReadMcpResourceDirTool: { label: "List MCP resources", styleName: "Mcp" },
   SendFeedback: { label: "Draft feedback", styleName: "Mcp" },
   Artifact: { label: "Artifact", styleName: "Mcp" },
   exec_command: { label: "Run command", styleName: "Bash" },
@@ -76,9 +87,11 @@ const TOOL_LABELS: Readonly<Record<string, { label: string; styleName: string }>
   update_plan: { label: "Update plan", styleName: "TodoWrite" },
   request_user_input: { label: "Ask question", styleName: "AskUserQuestion" },
   request_user_input_async: { label: "Ask question", styleName: "AskUserQuestion" },
-  wait: { label: "Wait for tools", styleName: "Mcp" },
+  wait: { label: "Wait for tools", styleName: "Wait" },
+  sleep: { label: "Sleep", styleName: "Wait" },
+  list_agent_models: { label: "List agent models", styleName: "ListAgents" },
   spawn_agent: { label: "Spawn agent", styleName: "Task" },
-  wait_agent: { label: "Wait for agents", styleName: "TaskOutput" },
+  wait_agent: { label: "Wait for agents", styleName: "Wait" },
   send_message: { label: "Message agent", styleName: "SendMessage" },
   followup_task: { label: "Follow up", styleName: "Task" },
   list_agents: { label: "List agents", styleName: "ListAgents" },
@@ -562,9 +575,8 @@ function defaultToolSummary(tc: SummarizableToolCall): string {
       return firstString(question?.question, question?.title)
     }
     case "Monitor": {
-      const bashId = String(input.bash_id ?? "")
-      const filter = input.filter ? ` · filter=${input.filter}` : ""
-      return `${bashId}${filter}`
+      const socket = isObject(input.ws) ? input.ws.url : undefined
+      return firstString(input.description, input.command, socket)
     }
     case "CronCreate": {
       const sched = String(input.schedule ?? input.cron ?? "")
@@ -577,11 +589,9 @@ function defaultToolSummary(tc: SummarizableToolCall): string {
     case "CronDelete":
       return String(input.id ?? input.cron_id ?? "")
     case "ScheduleWakeup": {
-      const sec = Number(input.delaySeconds ?? 0)
-      const m = Math.round(sec / 60)
-      const human = sec >= 3600 ? `${Math.round(sec / 3600)}h` : sec >= 60 ? `${m}m` : `${sec}s`
+      if (input.stop === true) return "cancelled"
       const reason = input.reason ? ` · ${input.reason}` : ""
-      return `in ${human}${reason}`
+      return `in ${waitLength(Number(input.delaySeconds ?? 0) * 1000)}${reason}`
     }
     case "RemoteTrigger": {
       const action = String(input.action ?? "")
@@ -589,14 +599,14 @@ function defaultToolSummary(tc: SummarizableToolCall): string {
       return [action, id].filter(Boolean).join(" ")
     }
     case "PushNotification":
-      return String(input.title ?? input.body ?? "")
+      return firstString(input.message, input.title, input.body)
     case "EnterWorktree": {
       const name = String(input.name ?? input.branch ?? "")
       const path = input.path ? ` (${input.path})` : ""
       return `${name}${path}`
     }
     case "ExitWorktree":
-      return String(input.name ?? input.branch ?? "")
+      return input.action === "remove" ? "and removed it" : input.action === "keep" ? "and kept it" : firstString(input.name, input.branch)
     case "Skill":
       return String(input.skill ?? input.name ?? "")
     case "ToolSearch":
@@ -629,7 +639,7 @@ function defaultToolSummary(tc: SummarizableToolCall): string {
       return firstString(input.title, input.details)
     case "Artifact": {
       const uploads = Array.isArray(input.file_paths) ? `${input.file_paths.length} files` : undefined
-      return [firstString(input.action), firstString(input.title, input.file_path, uploads, input.url), firstString(input.asset_id)].filter(Boolean).join(" · ")
+      return [firstString(input.action), firstString(input.title, input.file_path, uploads, input.url, input.search), firstString(input.asset_id)].filter(Boolean).join(" · ")
     }
     case "StructuredOutput":
     case "ReportFindings":
@@ -640,19 +650,27 @@ function defaultToolSummary(tc: SummarizableToolCall): string {
       return readableToolText(input.task_name ?? input.message)
     case "wait_agent": {
       const targets = Array.isArray(input.ids) ? input.ids.filter((id): id is string => typeof id === "string") : []
-      return compactValues(targets)
+      return compactValues(targets, typeof input.timeout_ms === "number" ? `up to ${waitLength(input.timeout_ms)}` : "")
     }
     case "send_message":
     case "followup_task":
       return [input.target, readableToolText(input.message)].filter((value): value is string => typeof value === "string" && value.length > 0).join(" · ")
+    case "wait":
+    case "list_agent_models":
+      return ""
+    case "sleep":
+      return typeof input.duration_ms === "number" ? waitLength(input.duration_ms) : ""
     case "list_agents":
       return String(input.path_prefix ?? "")
     case "interrupt_agent":
       return String(input.target ?? "")
     case "list_mcp_resources":
     case "list_mcp_resource_templates":
+    case "ListMcpResourcesTool":
       return String(input.server ?? "")
     case "read_mcp_resource":
+    case "ReadMcpResourceTool":
+    case "ReadMcpResourceDirTool":
       return [input.server, input.uri].filter((value): value is string => typeof value === "string").join(" · ")
     case "request_plugin_install":
       return String(input.plugin_id ?? "")
