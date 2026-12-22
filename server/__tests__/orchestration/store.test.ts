@@ -460,6 +460,27 @@ describe("durable orchestration", () => {
     ])
   })
 
+  it("syncs messages to disk but not lease renewals or pruning", () => {
+    let time = 1000
+    const store = open(":memory:", () => time)
+    const db = (store as unknown as { db: { exec(sql: string): void; prepare(sql: string): { get(): Record<string, number> } } }).db
+    const modes: number[] = []
+    const exec = db.exec.bind(db)
+    db.exec = (sql) => { if (sql === "COMMIT") modes.push(db.prepare("PRAGMA synchronous").get().synchronous); exec(sql) }
+    const [normal, full] = [1, 2]
+    const lease = store.acquire("host")!
+    const conversation = store.ensureConversation(binding)
+    store.admit("owner", "message-one", conversation.id, { message: "keep me" })
+    expect(new Set(modes.splice(0))).toEqual(new Set([full]))
+    time += 10_000
+    expect(store.acquire("host")).toEqual(lease)
+    store.prunePayloads()
+    expect(modes.splice(0)).toEqual([normal, normal])
+    time += 60_000
+    expect(store.acquire("other-host")!.epoch).toBe(lease.epoch + 1)
+    expect(modes).toEqual([full])
+  })
+
   it("reads its busiest queries through an index", () => {
     const store = open()
     const db = (store as unknown as { db: { prepare(sql: string): { all(): Array<{ detail: string }> } } }).db

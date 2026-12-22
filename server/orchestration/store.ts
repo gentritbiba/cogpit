@@ -155,7 +155,8 @@ export class OrchestrationStore {
           this.db.exec("UPDATE transitions SET scope=(SELECT scope FROM operations WHERE id=transitions.operation_id) WHERE (SELECT COUNT(*) FROM operations WHERE id=transitions.operation_id)=1")
         }
         this.db.exec("UPDATE commands SET state='completed',receipt=json_remove(json_set(receipt,'$.state','completed'),'$.error') WHERE state='unknown'")
-        this.db.exec("PRAGMA user_version=5")
+        // Even an unchanged version is a synced write, which every start would wait for.
+        if (version !== 5) this.db.exec("PRAGMA user_version=5")
       })
       this.protectFiles()
     } catch (error) { this.db.close(); throw error }
@@ -169,6 +170,15 @@ export class OrchestrationStore {
     this.filesProtected = protectedCount === 3
   }
 
+  /**
+   * A transaction that does not wait for the disk, for records a power cut may take back without losing or repeating
+   * anyone's work. Every other commit syncs, which on a busy disk has held the server for seconds.
+   */
+  private relaxed<T>(operation: () => T): T {
+    if (this.pendingEvents) return operation()
+    this.db.exec("PRAGMA synchronous=NORMAL")
+    try { return this.transaction(operation) } finally { this.db.exec("PRAGMA synchronous=FULL") }
+  }
   private transaction<T>(operation: () => T): T {
     if (this.pendingEvents) return operation()
     this.db.exec("BEGIN IMMEDIATE")
@@ -259,12 +269,12 @@ export class OrchestrationStore {
   }
   /** Settles a pending delivery; false when another pass already settled it. */
   settleChatDelivery(delivery: CrewChatDelivery, state: "accepted" | "skipped" | "failed", error?: string): boolean {
-    return this.transaction(() => Number(this.db.prepare("UPDATE crew_chat_deliveries SET state=?,error=? WHERE sequence=? AND session_id=? AND state='pending'").run(state, error ?? null, delivery.sequence, delivery.sessionId).changes) > 0)
+    return this.relaxed(() => Number(this.db.prepare("UPDATE crew_chat_deliveries SET state=?,error=? WHERE sequence=? AND session_id=? AND state='pending'").run(state, error ?? null, delivery.sequence, delivery.sessionId).changes) > 0)
   }
   /** Settles many pending deliveries as skipped in one write: a notice skips every idle member of its crew. */
   skipChatDeliveries(deliveries: readonly CrewChatDelivery[]): void {
     if (!deliveries.length) return
-    this.transaction(() => { for (const delivery of deliveries) this.settleChatDelivery(delivery, "skipped") })
+    this.relaxed(() => { for (const delivery of deliveries) this.settleChatDelivery(delivery, "skipped") })
   }
   /**
    * Records failed attempts in one write each: the attempt count, when a busy streak began, a later attempt
@@ -273,7 +283,7 @@ export class OrchestrationStore {
    */
   deferChatDeliveries(deferrals: readonly { delivery: CrewChatDelivery; error: string; attempts: number; busySince: number; nextAttemptAt: number; giveUp: boolean }[]): void {
     if (!deferrals.length) return
-    this.transaction(() => {
+    this.relaxed(() => {
       const update = this.db.prepare("UPDATE crew_chat_deliveries SET attempts=?,busy_since=?,error=?,next_attempt_at=?,state=? WHERE sequence=? AND session_id=? AND state='pending' AND attempts=?")
       for (const { delivery, error, attempts, busySince, nextAttemptAt, giveUp } of deferrals) update.run(attempts, busySince, error, nextAttemptAt, giveUp ? "failed" : "pending", delivery.sequence, delivery.sessionId, delivery.attempts)
     })
@@ -419,6 +429,11 @@ export class OrchestrationStore {
     // the dispatcher ticks twice a second and would otherwise commit a renewal on every tick, forever.
     const held = this.db.prepare("SELECT epoch,expires_at FROM dispatcher WHERE id=1 AND owner=?").get(owner) as Row | undefined
     if (held && Number(held.expires_at) - this.now() > (ttl * 2) / 3) return { owner, epoch: Number(held.epoch) }
+    // Renewed every few seconds for as long as Cogpit runs, and losing a renewal only lets the lease lapse sooner.
+    if (held && Number(held.expires_at) > this.now()) {
+      const renewed = this.relaxed(() => this.db.prepare("UPDATE dispatcher SET expires_at=? WHERE id=1 AND owner=? AND epoch=?").run(this.now() + ttl, owner, Number(held.epoch)))
+      if (Number(renewed.changes) > 0) return { owner, epoch: Number(held.epoch) }
+    }
     return this.transaction(() => {
       const old = this.db.prepare("SELECT * FROM dispatcher WHERE id=1").get() as Row | undefined
       if (old && old.owner !== owner && Number(old.expires_at) > this.now()) return null
@@ -683,7 +698,7 @@ export class OrchestrationStore {
    * `limit` rows of each kind and answers whether more are left, so a server can spread a large store over many writes.
    */
   prunePayloads(retentionMs = 30 * 86400000, limit = -1): boolean {
-    return this.transaction(() => {
+    return this.relaxed(() => {
       const cutoff = this.now() - retentionMs
       let more = false
       const batch = (sql: string, ...values: (string | number)[]): Row[] => {
