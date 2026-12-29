@@ -1,6 +1,7 @@
 import type { ConnectorPreset, PresetService } from "../../shared/contracts/connections"
 import { GOOGLE_API, GOOGLE_SERVICE_SCOPES } from "../../shared/googleScopes"
 import { SLACK_SCOPES } from "../../shared/slackScopes"
+import { FIGMA_API } from "./vault/figma"
 
 /** The services an admin adds without typing an address. Any other is a custom address. */
 
@@ -110,10 +111,24 @@ export const PRESETS: readonly ConnectorPreset[] = [
     services: single("atlassian", "Jira and Confluence", "https://mcp.atlassian.com/v1/mcp"),
   },
   {
+    id: "figma-files",
+    name: "Figma Files",
+    group: "Design and code",
+    description: "Read designs, components and screenshots from Figma links with a personal access token.",
+    kind: "personal",
+    tools: READ_ONLY,
+    auth: {
+      type: "key", header: "X-Figma-Token", prefix: "",
+      help: "In Figma, open Settings → Security and generate a personal access token with current_user:read and file_content:read.",
+      helpUrl: "https://www.figma.com/settings",
+    },
+    services: single("figma", "Figma Files", FIGMA_API),
+  },
+  {
     id: "figma",
     name: "Figma",
     group: "Design and code",
-    description: "Designs, components and screenshots.",
+    description: "Remote MCP requires Figma approval for Cogpit. For read-only access, choose Figma Files.",
     kind: "personal",
     tools: EVERY_TOOL,
     auth: SELF_REGISTERING,
@@ -157,6 +172,7 @@ const IDENTIFY: Readonly<Record<string, { service: string; tool: string; args: R
   notion: { service: "notion", tool: "notion-get-users", args: { user_id: "self" } },
   linear: { service: "linear", tool: "get_user", args: { query: "me" } },
   atlassian: { service: "atlassian", tool: "atlassianUserInfo", args: {} },
+  "figma-files": { service: "figma", tool: "whoami", args: {} },
   figma: { service: "figma", tool: "whoami", args: {} },
   sentry: { service: "sentry", tool: "whoami", args: {} },
 }

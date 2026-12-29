@@ -20,6 +20,7 @@ export interface VaultConnector {
   id: string
   name: string
   services: VaultService[]
+  adapter?: "figma"
   auth: ConnectorAuth
   /** Set for a sign-in that needs a registered app's provider rules. */
   provider: "google" | "slack" | null
@@ -79,6 +80,50 @@ export interface CallbackParams {
   code?: string
   error?: string
   iss?: string
+}
+
+/** What a request carries to say whose it is. */
+export interface LoginHeader {
+  name: string
+  value: string
+  /** The part of `value` that must never come back in an answer. */
+  secret: string
+}
+
+/** The login behind a target, kept by whoever stores it. */
+export interface Login {
+  /** Null for a service that needs none. Throws when there is no login to use. */
+  current(): Promise<LoginHeader | null>
+  /** The service refused `refused`: another header worth one retry, or null. Throws when the login is over. */
+  renew(refused: LoginHeader | null): Promise<LoginHeader | null>
+  /** The service refuses this login for good, `said` being its own reason when it gave one. Resolves what to tell the person. */
+  end(said?: ServiceRefusal | null): Promise<VaultError>
+  /**
+   * Set for a login being tried, whose end() shows the service's reason: every
+   * secret behind it, none of which that reason may carry. Without it, no
+   * refusal is read for a reason.
+   */
+  readonly refusalSecrets?: readonly string[]
+  /** Told the moment the service refuses, before its reason is read, which a deadline may cut short. */
+  refusing?(): void
+}
+
+/** Why a service refused a login: its own sentence and the codes it gave, both cleaned for showing. */
+export interface ServiceRefusal {
+  said: string | null
+  codes: string[]
+}
+
+export interface UpstreamTarget {
+  /** The service, as the person knows it. */
+  name: string
+  url: URL
+  /** Asked the 2026-07-28 way from the start. */
+  stateless: boolean
+  adapter?: VaultConnector["adapter"]
+  /** Whose session this is: one per login and address. */
+  holder: string
+  login: Login
 }
 
 /** A tool as the service lists it, passed on untouched apart from `_meta`. */

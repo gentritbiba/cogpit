@@ -372,7 +372,7 @@ export function createOAuth({ fetch, request, now }: { fetch: Fetch; request: Sm
       const wanted = (["none", "client_secret_post", "client_secret_basic"] as const).find((method) => methods.includes(method))
       let body: Record<string, unknown>
       try {
-        body = answerBody(await post(server.registrationEndpoint, { "content-type": "application/json" }, JSON.stringify({
+        const response = await post(server.registrationEndpoint, { "content-type": "application/json" }, JSON.stringify({
           client_name: CLIENT_NAME,
           application_type: isLoopback(new URL(redirectUri)) ? "native" : "web",
           redirect_uris: [redirectUri],
@@ -380,7 +380,12 @@ export function createOAuth({ fetch, request, now }: { fetch: Fetch; request: Sm
           response_types: ["code"],
           token_endpoint_auth_method: wanted ?? "none",
           ...(scopes.length > 0 && { scope: scopes.join(" ") }),
-        }), configured))
+        }), configured)
+        if (response.status === 403) {
+          const help = server.issuer === "https://api.figma.com" ? " For read-only access, connect Figma Files with a personal access token." : ""
+          throw new VaultError("UPSTREAM", `${name} refused to register Cogpit (HTTP 403).${help}`)
+        }
+        body = answerBody(response)
       } catch (error) {
         if (error instanceof OAuthError) throw new VaultError("UPSTREAM", `${name} did not let Cogpit register${error.note}.`)
         throw error instanceof RequestError ? requestProblem(name, error) : error

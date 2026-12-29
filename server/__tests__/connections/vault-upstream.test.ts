@@ -4,7 +4,8 @@ import type { ServerResponse } from "node:http"
 
 import { createSseParser } from "../../connections/vault/sse"
 import { VaultError, type CallOptions, type UpstreamAnswer, type UpstreamInput } from "../../connections/vault/types"
-import { createUpstream, type Login, type UpstreamLimits, type UpstreamTarget } from "../../connections/vault/upstream"
+import type { Login, UpstreamTarget } from "../../connections/vault/types"
+import { createUpstream, type UpstreamLimits } from "../../connections/vault/upstream"
 import {
   answerMcp,
   ECHO_TOOL,

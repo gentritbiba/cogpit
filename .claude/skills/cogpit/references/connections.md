@@ -31,6 +31,16 @@ see a password or token, and you never need one.
   another session, or to another machine, runs like any other turn and can use
   them.
 
+## Figma Files
+
+The read-only `figma-files` connection accepts a Figma link or file key in
+`file`. Use `get_design_context` for layers and components (depth 1–10,
+default 2), and `get_screenshot` for a PNG of a node. Both use the link's
+`node-id` or an explicit `nodeId` like `1:2`. Use `whoami` to check the account.
+The user enters a personal access token with `current_user:read` and
+`file_content:read` in **Tools → Connections → Figma Files**. The separate
+`figma` remote server requires Figma to approve Cogpit as a client.
+
 ## When something is missing
 
 - No server for a service at all: it isn't set up in Connections, the session
@@ -42,7 +52,7 @@ see a password or token, and you never need one.
   the same computer as Cogpit the connection finishes by itself; from another
   computer, the sign-in page shows a short code the user enters in Cogpit, on
   the card's page or under Connections. Never ask for that code in the chat.
-  Other services register themselves. In a Slack workspace where Cogpit's own
+  Other OAuth services register themselves. In a Slack workspace where Cogpit's own
   app is not allowed to use Slack's MCP server, the user sets up an app of
   their own under Connections → Manage → Sign-in apps.
 - Read-only tools, or a chosen list of tools, are a setting of the

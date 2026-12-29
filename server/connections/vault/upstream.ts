@@ -1,4 +1,5 @@
 import { isRecord } from "../../../shared/objects"
+import { callFigma, FIGMA_TOOLS } from "./figma"
 import { inScope, type CallScope } from "./callScope"
 import {
   discard,
@@ -18,7 +19,7 @@ import { challengeParameter } from "./oauth"
 import { messageWithoutSecrets, MIN_SECRET_LENGTH, withoutSecrets } from "./redact"
 import { createSseParser } from "./sse"
 import { upstreamTool } from "./toolLists"
-import { VaultError, type CallOptions, type UpstreamAnswer, type UpstreamInput, type UpstreamResult, type UpstreamTool } from "./types"
+import { VaultError, type CallOptions, type LoginHeader, type ServiceRefusal, type UpstreamTarget, type UpstreamAnswer, type UpstreamInput, type UpstreamResult, type UpstreamTool } from "./types"
 
 /**
  * A small MCP client over Streamable HTTP. It speaks both eras: the sessions of
@@ -26,54 +27,11 @@ import { VaultError, type CallOptions, type UpstreamAnswer, type UpstreamInput, 
  * all Google has and what a service that refuses `initialize` is asked with.
  */
 
-/** What a request carries to say whose it is. */
-export interface LoginHeader {
-  name: string
-  value: string
-  /** The part of `value` that must never come back in an answer. */
-  secret: string
-}
-
-/** The login behind a target, kept by whoever stores it. */
-export interface Login {
-  /** Null for a service that needs none. Throws when there is no login to use. */
-  current(): Promise<LoginHeader | null>
-  /** The service refused `refused`: another header worth one retry, or null. Throws when the login is over. */
-  renew(refused: LoginHeader | null): Promise<LoginHeader | null>
-  /** The service refuses this login for good, `said` being its own reason when it gave one. Resolves what to tell the person. */
-  end(said?: ServiceRefusal | null): Promise<VaultError>
-  /**
-   * Set for a login being tried, whose end() shows the service's reason: every
-   * secret behind it, none of which that reason may carry. Without it, no
-   * refusal is read for a reason.
-   */
-  readonly refusalSecrets?: readonly string[]
-  /** Told the moment the service refuses, before its reason is read, which a deadline may cut short. */
-  refusing?(): void
-}
-
-/** Why a service refused a login: its own sentence and the codes it gave, both cleaned for showing. */
-export interface ServiceRefusal {
-  said: string | null
-  codes: string[]
-}
-
 /** What `who` said when it refused, for the person: its sentence and codes, already cleaned. */
 export function refusalDetail(who: string, { said, codes }: ServiceRefusal): string | null {
   const coded = codes.length === 0 ? "" : ` (${codes.join(", ")})`
   if (said !== null) return `${who} said: "${said}"${coded}`
   return coded === "" ? null : `${who} answered${coded}.`
-}
-
-export interface UpstreamTarget {
-  /** The service, as the person knows it. */
-  name: string
-  url: URL
-  /** Asked the 2026-07-28 way from the start. */
-  stateless: boolean
-  /** Whose session this is: one per login and address. */
-  holder: string
-  login: Login
 }
 
 export interface UpstreamLimits {
@@ -706,11 +664,13 @@ export function createUpstream(options: { fetch: Fetch; now: () => number; limit
   }
 
   return {
-    listTools: (target, signal) => within(target, signal, limits.listMs, (scope) => (
-      inSession(target, scope, (session) => listPages(target, session, scope))
-    )),
+    listTools: (target, signal) => within(target, signal, limits.listMs, async (scope) => {
+      if (target.adapter === "figma") return await target.login.current() ? FIGMA_TOOLS : []
+      return inSession(target, scope, (session) => listPages(target, session, scope))
+    }),
 
     callTool: (target, tool, { signal, ...asked }) => within(target, signal, limits.callMs, (scope) => {
+      if (target.adapter === "figma") return scope.race(callFigma(target, tool, fetch, scope.signal, limits.responseBytes))
       const hooks = withFormLimit(asked)
       return inSession(target, scope, (session) => callInSession(target, session, tool, hooks, scope))
     }),
