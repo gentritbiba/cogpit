@@ -33,6 +33,7 @@ const baseOptions = {
   defaultAgentKind: "claude" as AgentKind,
   pendingDirName: null as string | null,
   pendingCwd: null as string | null,
+  listedDefaultAccount: undefined as string | undefined,
   model: "",
   effort: "high",
   fastMode: false,
@@ -93,8 +94,9 @@ describe("useProjectSessionLaunch", () => {
   it("leaves the account to the server until it has said which is the default", async () => {
     mockAuthFetch.mockReturnValue(new Promise(() => {}))
     const accountSent = async (defaultAccountId?: string) => {
-      mocks.fetchProviderUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId }])
-      await refreshAgentAvailability()
+      _resetAgentAvailabilityForTests()
+      if (defaultAccountId) mocks.fetchProviderUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId }])
+      else mocks.fetchProviderUpdates.mockRejectedValue(new Error("unavailable"))
       const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
       await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
       act(() => { void result.current.createAndSend("hello") })
@@ -102,6 +104,23 @@ describe("useProjectSessionLaunch", () => {
     }
     expect(await accountSent()).toBeUndefined()
     expect(await accountSent("default")).toBe("default")
+  })
+
+  it("settles on the account list's default when availability could not say", async () => {
+    _resetAgentAvailabilityForTests()
+    mocks.fetchProviderUpdates.mockRejectedValue(new Error("unavailable"))
+    mockAuthFetch.mockReturnValue(new Promise(() => {}))
+    const { result, rerender } = renderHook((options) => useProjectSessionLaunch(options), { initialProps: baseOptions })
+    await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
+    const draft = { ...baseOptions, pendingDirName: "-repo", pendingCwd: "/repo" }
+    rerender(draft)
+    expect(result.current.pendingAccountUnknown).toBe(true)
+
+    rerender({ ...draft, listedDefaultAccount: "work" })
+    expect(result.current.pendingAccountUnknown).toBe(false)
+    expect(dispatch).toHaveBeenLastCalledWith(pending("instance__work__-repo", "/repo"))
+    act(() => { void result.current.createAndSend("hello") })
+    expect(JSON.parse(mockAuthFetch.mock.calls.at(-1)![1]!.body as string).instanceId).toBe("work")
   })
 
   it("starts a Claude project immediately", async () => {

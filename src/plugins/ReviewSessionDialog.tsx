@@ -4,10 +4,11 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { WorktreeStartupStatus } from "@/components/WorktreeStartupStatus"
 import { useOfferedAgents } from "@/components/ChatInput/settings/modelOptions"
+import { AccountSelect } from "@/components/AccountSelect"
+import { useAccountChoice } from "@/hooks/useAccountChoice"
 import { useModelOptions } from "@/hooks/useModelOptions"
-import { authFetch } from "@/lib/auth"
 import { AGENT_KINDS, descriptorFor, type AgentKind } from "@/lib/agents"
-import { defaultAccountFor, setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
+import { setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
 import type { ReviewSessionInput } from "./runtimeClient"
 
 const INPUT = "w-full rounded border bg-background px-2 py-1 text-sm"
@@ -34,21 +35,19 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
   const ready = setUpAgents(availability).filter((kind) => WORKTREE_AGENTS.includes(kind))
   const agent = chosenAgent ?? [...ready, ...WORKTREE_AGENTS][0]!
   const [chosenAccount, setInstanceId] = useState<string | null>(null)
-  const instanceId = chosenAccount ?? defaultAccountFor(availability, agent)
+  const account = useAccountChoice(agent, chosenAccount)
+  const { instanceId, instances } = account
   const [model, setModel] = useState("")
   const [instruction, setInstruction] = useState("")
-  const [instances, setInstances] = useState<Array<{ id: string; agent: AgentKind; label: string; retired?: boolean }>>([])
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
   const models = useModelOptions(agent, instanceId)
   const offeredAgents = useOfferedAgents(agent, instances)
-  useEffect(() => {
-    void authFetch("/api/provider-instances").then((response) => response.ok ? response.json() : { instances: [] }).then((body: { instances?: typeof instances }) => setInstances(body.instances ?? []), () => {})
-  }, [])
   useEffect(() => () => controller.current?.abort(), [])
 
   async function confirm() {
+    if (instanceId === undefined || !account.confirmed) return
     controller.current = new AbortController()
     setStarting(true)
     setError(null)
@@ -76,10 +75,7 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
             </select>
           </label>
           <label className="flex flex-col gap-1">Account
-            <select className={INPUT} value={instanceId} disabled={starting} onChange={(event) => setInstanceId(event.target.value)}>
-              <option value="default">System login</option>
-              {instances.filter((instance) => instance.agent === agent && !instance.retired).map((instance) => <option key={instance.id} value={instance.id}>{instance.label}</option>)}
-            </select>
+            <AccountSelect choice={account} className={INPUT} disabled={starting} onChoose={setInstanceId} />
           </label>
           <label className="col-span-2 flex flex-col gap-1">Model
             <select className={INPUT} value={model} disabled={starting} onChange={(event) => setModel(event.target.value)}>
@@ -97,7 +93,7 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
       </div>
       <DialogFooter>
         <Button variant="ghost" onClick={() => { controller.current?.abort(); onClose() }}>{starting ? "Cancel startup" : "Cancel"}</Button>
-        <Button disabled={starting} onClick={() => void confirm()}>{starting ? "Preparing worktree…" : guide ? "Generate guide" : "Start session"}</Button>
+        <Button disabled={starting || !account.confirmed} onClick={() => void confirm()}>{starting ? "Preparing worktree…" : guide ? "Generate guide" : "Start session"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

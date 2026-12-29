@@ -83,9 +83,14 @@ export function agentAvailability(
   return snapshot?.find((entry) => entry.provider === kind)
 }
 
-/** The account a new session of the agent gets unless another is chosen; "default" is the system login. */
-export function defaultAccountFor(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): string {
-  return agentAvailability(snapshot, kind)?.defaultAccountId ?? "default"
+/**
+ * The account a new session of the agent gets unless another is chosen, or
+ * undefined until the server has answered. "default" is the system login, the
+ * only account of a server too old to name one.
+ */
+export function knownDefaultAccount(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): string | undefined {
+  const info = agentAvailability(snapshot, kind)
+  return info && (info.defaultAccountId ?? "default")
 }
 
 /** False only when the server has answered and found nothing to run; unknown counts as installed. */
@@ -99,7 +104,7 @@ export function isAgentInstalled(snapshot: readonly ProviderUpdateInfo[] | null,
  */
 export function isAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
   const info = agentAvailability(snapshot, kind)
-  return isAgentInstalled(snapshot, kind) && (info?.signedIn !== false || defaultAccountFor(snapshot, kind) !== "default")
+  return isAgentInstalled(snapshot, kind) && (info?.signedIn !== false || knownDefaultAccount(snapshot, kind) !== "default")
 }
 
 /** The agents the server says are set up, in display order; none until it has answered. */

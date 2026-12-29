@@ -13,7 +13,7 @@ vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
 import {
   _resetAgentAvailabilityForTests,
   chooseAgent,
-  defaultAccountFor,
+  knownDefaultAccount,
   isAgentSetUp,
   loadAgentAvailability,
   readAgentAvailability,
@@ -186,6 +186,6 @@ describe("loadAgentAvailability", () => {
     mocks.fetchProviderUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
     await refreshAgentAvailability()
     replaceAgentAvailability(makeProviderUpdateInfo({ provider: "claude" }), agentAvailabilityScope())
-    expect(defaultAccountFor(readAgentAvailability(), "claude")).toBe("work")
+    expect(knownDefaultAccount(readAgentAvailability(), "claude")).toBe("work")
   })
 })

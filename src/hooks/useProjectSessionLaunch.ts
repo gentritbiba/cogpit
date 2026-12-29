@@ -2,7 +2,7 @@ import { instanceDirName, splitInstanceDirName } from "../../shared/session/inst
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react"
 import { toast } from "sonner"
 import { useNewSession } from "@/hooks/useNewSession"
-import { agentAvailability, chooseAgent, defaultAccountFor, isAgentSetUp, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
+import { chooseAgent, isAgentSetUp, knownDefaultAccount, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
 import { fetchStartFolder } from "@/lib/folders"
 import { dirNameToPath } from "@/lib/format"
 import { loadProjects } from "@/lib/projectsStore"
@@ -27,6 +27,8 @@ interface UseProjectSessionLaunchOptions {
   defaultAgentKind: AgentKind
   pendingDirName: string | null
   pendingCwd: string | null
+  /** The default account of the pending session's agent, as its account list says. */
+  listedDefaultAccount?: string
   model: string
   effort: string
   contextWindowTokens?: number | null
@@ -49,6 +51,7 @@ export function useProjectSessionLaunch({
   defaultAgentKind,
   pendingDirName,
   pendingCwd,
+  listedDefaultAccount,
   model,
   effort,
   contextWindowTokens,
@@ -133,14 +136,15 @@ export function useProjectSessionLaunch({
   /** The account and folder the pending session was begun in, to return to when its provider is switched back. */
   const [begunIn, setBegunIn] = useState<{ dirName: string; folder?: string; accountId?: string } | null>(null)
 
+  /** The pending session was begun before anything said which account its agent defaults to. */
+  const [accountUnknown, setAccountUnknown] = useState(false)
+
   /** Opens the draft under an account: the chosen one, else the agent's default as far as the server has said it. */
   const beginUnder = useCallback((nativeDirName: string, folder: string | undefined, accountId: string | undefined) => {
-    const agentKind = agentKindForDirName(nativeDirName)
-    const availability = readAgentAvailability()
-    const id = accountId ?? defaultAccountFor(availability, agentKind)
-    const settled = accountId !== undefined || agentAvailability(availability, agentKind)?.defaultAccountId !== undefined
-    const dirName = instanceDirName(id, nativeDirName)
-    beginNewSession(dirName, folder, settled && id === "default")
+    const id = accountId ?? knownDefaultAccount(readAgentAvailability(), agentKindForDirName(nativeDirName))
+    const dirName = instanceDirName(id ?? "default", nativeDirName)
+    beginNewSession(dirName, folder, id === "default")
+    setAccountUnknown(id === undefined)
     return dirName
   }, [beginNewSession])
 
@@ -172,7 +176,12 @@ export function useProjectSessionLaunch({
     return await handleStartNewSession(projectDirNameFor(defaultAgentKind, folder), folder) ? "started" : "moved-on"
   }, [claimStart, defaultAgentKind, handleStartNewSession])
 
-  const { creatingSession } = newSession
+  const { creatingSession, createError } = newSession
+  useEffect(() => {
+    if (!accountUnknown || !listedDefaultAccount || !pendingDirName || creatingSession || createError) return
+    beginUnder(splitInstanceDirName(pendingDirName).nativeDirName, pendingCwd ?? undefined, listedDefaultAccount)
+  }, [accountUnknown, listedDefaultAccount, pendingDirName, pendingCwd, creatingSession, createError, beginUnder])
+
   const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind, accountId?: string) => {
     if (!pendingDirName || creatingSession) return
     const isCurrent = claimStart()
@@ -229,6 +238,7 @@ export function useProjectSessionLaunch({
     liveSessionsRefreshRef,
     pendingSessionInfo,
     pendingAgentKindChange: handlePendingSessionAgentChange,
+    pendingAccountUnknown: pendingDirName !== null && accountUnknown,
     /** The agent whose own account the pending session was begun under, if any. */
     pendingAccountAgent: pendingDirName && begunIn && splitInstanceDirName(begunIn.dirName).instanceId !== "default"
       ? agentKindForDirName(begunIn.dirName)

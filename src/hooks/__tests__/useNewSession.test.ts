@@ -539,7 +539,7 @@ describe("useNewSession", () => {
     const { result } = renderHook(() => useNewSession(defaultOpts))
 
     act(() => {
-      result.current.handleNewSession("codex__L3RtcC9wcm9qZWN0", "/tmp/project")
+      result.current.handleNewSession("codex__L3RtcC9wcm9qZWN0", "/tmp/project", true)
     })
 
     mockedAuthFetch
@@ -595,7 +595,7 @@ describe("useNewSession", () => {
     })
     const { result } = renderHook(() => useNewSession(defaultOpts))
     act(() => {
-      result.current.handleNewSession("codex__L3RtcC9wcm9qZWN0", "/tmp/project")
+      result.current.handleNewSession("codex__L3RtcC9wcm9qZWN0", "/tmp/project", true)
     })
     const now = new Date().toISOString()
     mockedAuthFetch
@@ -640,10 +640,11 @@ describe("useNewSession", () => {
     async function recoverFrom(
       sessions: Array<{ sessionId: string; access?: ListedAccess }>,
       failure: { status: number; body: { error: string; code?: string } } = { status: 500, body: { error: "codex exited with code 0" } },
+      systemLogin = true,
     ) {
       const { result } = renderHook(() => useNewSession(defaultOpts))
       act(() => {
-        result.current.handleNewSession("codex__L3RtcC9wcm9qZWN0", "/tmp/project")
+        result.current.handleNewSession("codex__L3RtcC9wcm9qZWN0", "/tmp/project", systemLogin)
       })
       mockedAuthFetch
         .mockResolvedValueOnce({
@@ -691,6 +692,14 @@ describe("useNewSession", () => {
       expect(result.current.createError).toBe(refusal)
       expect(mockedAuthFetch).toHaveBeenCalledTimes(1)
       expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "FINALIZE_SESSION" }))
+      expect(renameSession).not.toHaveBeenCalled()
+    })
+
+    it("adopts nothing when the server picked the account, whose sessions are listed elsewhere", async () => {
+      const { sessionId } = await recoverFrom([{ sessionId: "system-login-session" }], undefined, false)
+
+      expect(sessionId).toBeNull()
+      expect(mockedAuthFetch).toHaveBeenCalledTimes(1)
       expect(renameSession).not.toHaveBeenCalled()
     })
 

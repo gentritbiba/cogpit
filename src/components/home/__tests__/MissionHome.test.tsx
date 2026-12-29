@@ -10,7 +10,9 @@ const state = vi.hoisted(() => ({
   agents: null as unknown[] | null, recheck: vi.fn(), loading: false,
   fetchProviderUpdates: vi.fn(async () => [] as unknown[]),
   fetchStartFolder: vi.fn(async (): Promise<string | null> => null),
+  accounts: undefined as { defaultId: string; accounts: Array<{ id: string; label: string }>; administer: boolean } | undefined,
 }))
+vi.mock("@/hooks/useAgentAccounts", () => ({ useAgentAccounts: () => ({ report: state.accounts }), fetchAccounts: vi.fn() }))
 vi.mock("@/lib/folders", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/folders")>()),
   fetchStartFolder: state.fetchStartFolder,
@@ -92,6 +94,7 @@ beforeEach(() => {
   state.loading = false
   state.processes = []
   state.agents = null
+  state.accounts = undefined
   state.sessions = [row("lead"), row("lane", { crew: { rootId: "lead", parentId: "lead", startedAt: 1 } })]
   state.canInteract = true
   state.input = {
@@ -109,6 +112,15 @@ afterEach(() => {
 })
 
 describe("MissionHome", () => {
+  it("starts under the account it shows, whatever the availability check last said", async () => {
+    state.accounts = { defaultId: "default", administer: false, accounts: [{ id: "default", label: "System login" }, { id: "work", label: "Work" }] }
+    const composer = start()
+    render(<MissionHome onOpenSession={vi.fn()} start={composer} />)
+    send("hello")
+    await waitFor(() => expect(composer.onStart).toHaveBeenCalled())
+    expect(composer.onStart.mock.calls[0]).toEqual(["-workspace", "/workspace", "hello", undefined, undefined, "default"])
+  })
+
   it("lists roots once and opens the coordinator, keeping members in its crew", () => {
     const onOpenSession = vi.fn()
     render(<MissionHome onOpenSession={onOpenSession} />)

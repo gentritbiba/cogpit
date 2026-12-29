@@ -488,6 +488,7 @@ export default function App() {
     pendingSessionInfo,
     pendingAgentKindChange,
     pendingAccountAgent,
+    pendingAccountUnknown,
     handleStartNewSession,
     handleStartNewFolder,
     handleStartInStartFolder,
@@ -499,6 +500,7 @@ export default function App() {
     defaultAgentKind: config.defaultAgentKind,
     pendingDirName: state.pendingDirName,
     pendingCwd: state.pendingCwd,
+    listedDefaultAccount: accountReport?.defaultId,
     onModelRejected: handleModelRejected,
     model: selectedModel,
     effort: effectiveEffort,
@@ -1204,7 +1206,7 @@ export default function App() {
 
   const goalSessionId = agentCapabilities.goals ? sessionId : null
 
-  const accountPicker = <AccountPicker kind={currentAgentKind} report={accountReport} value={currentAccount} handoff={!isNewSession}
+  const accountPicker = pendingAccountUnknown ? null : <AccountPicker kind={currentAgentKind} report={accountReport} value={currentAccount} handoff={!isNewSession}
     onChoose={isNewSession ? (id) => void pendingAgentKindChange(currentAgentKind, id) : canHandoff ? (id) => {
       setHandoffAccount(id === "default" ? currentAgentKind : id)
       setProviderHandoffSessionId(currentSessionId)

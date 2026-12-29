@@ -4,10 +4,11 @@ import { Button } from "@/components/ui/button"
 import { useAutomations, type RunAction } from "@/hooks/useAutomations"
 import { useCapability } from "@/hooks/useCapability"
 import { useOfferedAgents } from "@/components/ChatInput/settings/modelOptions"
+import { AccountSelect } from "@/components/AccountSelect"
+import { useAccountChoice } from "@/hooks/useAccountChoice"
 import { useModelOptions } from "@/hooks/useModelOptions"
-import { authFetch } from "@/lib/auth"
 import { DEFAULT_AGENT_KIND, descriptorFor, projectDirNameFor, type AgentKind } from "@/lib/agents"
-import { chooseAgent, defaultAccountFor, readAgentAvailability, useAgentAvailability } from "@/lib/agents/availability"
+import { chooseAgent, readAgentAvailability } from "@/lib/agents/availability"
 import { copyToClipboard } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import { WEEKDAYS, type AutomationDefinition, type AutomationRun, type AutomationSchedule, type AutomationTask, type Weekday } from "../../shared/contracts/automations"
@@ -110,15 +111,11 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
   const [draft, setDraft] = useState(() => draftOf(task, cwd))
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [instances, setInstances] = useState<Array<{ id: string; agent: AgentKind; label: string; retired?: boolean }>>([])
-  const availability = useAgentAvailability()
-  const instanceId = draft.instanceId ?? defaultAccountFor(availability, draft.agent)
+  const account = useAccountChoice(draft.agent, draft.instanceId)
+  const { instanceId, instances } = account
   const models = useModelOptions(draft.agent, instanceId)
   const offeredAgents = useOfferedAgents(draft.agent, instances)
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }))
-  useEffect(() => {
-    void authFetch("/api/provider-instances").then((response) => response.ok ? response.json() : { instances: [] }).then((body: { instances?: typeof instances }) => setInstances(body.instances ?? []), () => {})
-  }, [])
   const field = (name: string) => `${id}-${name}`
 
   return (
@@ -127,6 +124,7 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
       aria-label={task ? `Edit ${task.name}` : "New task"}
       onSubmit={(event) => {
         event.preventDefault()
+        if (instanceId === undefined || !account.confirmed) return
         setSaving(true)
         setError(null)
         void onSave(definitionOf(draft, instanceId), draft.paused ? "paused" : "active").catch((failure: unknown) => setError(failure instanceof Error ? failure.message : "Could not save")).finally(() => setSaving(false))
@@ -145,10 +143,7 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
           </select>
         </label>
         <label className="flex flex-col gap-1">Account
-          <select className={INPUT} value={instanceId} onChange={(event) => set("instanceId", event.target.value)}>
-            <option value="default">System login</option>
-            {instances.filter((instance) => instance.agent === draft.agent && !instance.retired).map((instance) => <option key={instance.id} value={instance.id}>{instance.label}</option>)}
-          </select>
+          <AccountSelect choice={account} className={INPUT} onChoose={(id) => set("instanceId", id)} />
         </label>
         <label className="flex flex-col gap-1">Model
           <select className={INPUT} value={draft.model} onChange={(event) => set("model", event.target.value)}>
@@ -220,7 +215,7 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
       {error && <p role="alert" className="text-destructive">{error}</p>}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving…" : task ? "Save changes" : "Create task"}</Button>
+        <Button type="submit" size="sm" disabled={saving || !account.confirmed}>{saving ? "Saving…" : task ? "Save changes" : "Create task"}</Button>
       </div>
     </form>
   )

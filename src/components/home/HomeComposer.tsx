@@ -120,7 +120,7 @@ export function HomeComposer({
     submitting.current = true
     setStarting(true)
     try {
-      const sent = await start.onStart(dirName, project.cwd, message, images.length > 0 ? images.map(({ data, mediaType }) => ({ data, mediaType })) : undefined, accessDraft[agentKind], ...(account?.kind === agentKind ? [instanceId] : []))
+      const sent = await start.onStart(dirName, project.cwd, message, images.length > 0 ? images.map(({ data, mediaType }) => ({ data, mediaType })) : undefined, accessDraft[agentKind], ...(account?.kind === agentKind || report ? [instanceId] : []))
       if (!sent) return
       setText("")
       clearImages()

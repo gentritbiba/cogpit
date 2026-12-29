@@ -1,14 +1,14 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { makeProviderUpdateInfo } from "@/__tests__/fixtures"
 
-const mocks = vi.hoisted(() => ({ providerUpdates: vi.fn(), instances: [] as Array<{ id: string; agent: string; label: string }> }))
+const mocks = vi.hoisted(() => ({ providerUpdates: vi.fn(), status: 200, instances: [] as Array<{ id: string; agent: string; label: string }> }))
 vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
   fetchProviderUpdates: mocks.providerUpdates,
 }))
-vi.mock("@/lib/auth", () => ({ authFetch: async () => new Response(JSON.stringify({ instances: mocks.instances })) }))
+vi.mock("@/lib/auth", () => ({ authFetch: async () => new Response(JSON.stringify({ instances: mocks.instances }), { status: mocks.status }) }))
 vi.mock("@/hooks/useModelOptions", () => ({ useModelOptions: () => [] }))
 
 import { _resetAgentAvailabilityForTests } from "@/lib/agents/availability"
@@ -33,6 +33,7 @@ async function providerSelect() {
 beforeEach(() => {
   _resetAgentAvailabilityForTests()
   mocks.instances = []
+  mocks.status = 200
 })
 
 describe("the review session's provider", () => {
@@ -60,5 +61,24 @@ describe("the review session's provider", () => {
     mocks.instances = [{ id: "work", agent: "claude", label: "Work" }]
     await providerSelect()
     expect(screen.getByLabelText<HTMLSelectElement>("Account").value).toBe("work")
+    expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled()
+  })
+
+  it("starts nothing under an account it cannot name", async () => {
+    mocks.providerUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
+    mocks.status = 502
+    await providerSelect()
+    const account = screen.getByLabelText<HTMLSelectElement>("Account")
+    expect(account.selectedOptions[0]).toHaveTextContent("Account unavailable")
+    expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
+    fireEvent.change(account, { target: { value: "default" } })
+    expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled()
+  })
+
+  it("asks for an account when nothing says which is the default", async () => {
+    mocks.providerUpdates.mockRejectedValue(new Error("unavailable"))
+    await providerSelect()
+    expect(screen.getByLabelText<HTMLSelectElement>("Account").selectedOptions[0]).toHaveTextContent("Choose an account")
+    expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
   })
 })

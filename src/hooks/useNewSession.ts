@@ -240,9 +240,10 @@ export function useNewSession({
         const descriptor = descriptorFor(agentKind)
         const { capabilities } = descriptor
         const { instanceId } = splitInstanceDirName(dirName)
+        const accountKnown = instanceId !== "default" || systemLoginRef.current
         const requestBody = {
           dirName,
-          instanceId: instanceId !== "default" || systemLoginRef.current ? instanceId : undefined,
+          instanceId: accountKnown ? instanceId : undefined,
           // A lossy dirName cannot be decoded back to the cwd, so the server
           // has to be told it.
           cwd: descriptor.dirName.lossy ? (cwd ?? undefined) : undefined,
@@ -275,8 +276,9 @@ export function useNewSession({
 
         if (!res.ok) {
           // An unconfirmed start is one the server refused to hand over, so a
-          // recent session of the caller's would be the wrong one.
-          if (agentKind === "codex" && !worktreeEnabled && errorCode !== "SESSION_UNCONFIRMED") {
+          // recent session of the caller's would be the wrong one. So would one
+          // listed for the system login when the server picked the account.
+          if (accountKnown && agentKind === "codex" && !worktreeEnabled && errorCode !== "SESSION_UNCONFIRMED") {
             const recovered = await recoverCodexSession(dirName, message, startedAt, controller)
             if (recovered) return await adoptCreatedSession(recovered)
           }
