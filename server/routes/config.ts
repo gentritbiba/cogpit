@@ -19,6 +19,7 @@ import {
 import { isRateLimited } from "../lib/rateLimit"
 import { serialQueue } from "../lib/serialQueue"
 import { installState } from "../lib/installState"
+import { directAccess } from "../directAccess"
 import { verifyRemotePassword } from "../password-verify"
 import { flushPersistentSessions, revokeAllShareTokens, type SessionPrincipal } from "../security"
 import { clearAllShares } from "../share/registry"
@@ -190,11 +191,13 @@ export function registerConfigRoutes(use: UseFn) {
     }
     const host = getLanIp()
     const port = (req.socket.address() as { port?: number })?.port || 19384
+    const direct = directAccess()
     sendJson(res, 200, {
       enabled: true,
       host,
       port,
       url: host ? `http://${host}:${port}` : null,
+      ...(direct && { direct }),
     })
   })
 
