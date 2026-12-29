@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { joinMultiSelect, submitUserQuestionAnswers } from "@/lib/askUserApi"
+import { __resetIdentityForTest, setActiveIdentity } from "@/lib/device"
 
 function ok(status = 200): Response {
   return new Response(null, { status })
@@ -56,6 +57,14 @@ describe("submitUserQuestionAnswers", () => {
     expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: true })
     history.pushState({}, "", "/shared/s")
     expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: true })
+  })
+
+  it("does not offer a 404 as a message once the browser is on another machine or account", async () => {
+    vi.mocked(fetch).mockImplementationOnce(async () => { history.pushState({}, "", "/d/dev_x/"); return ok(404) })
+    expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: false })
+    vi.mocked(fetch).mockImplementationOnce(async () => { setActiveIdentity("u_bob"); return ok(404) })
+    expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: false })
+    __resetIdentityForTest()
   })
 
   it("resolves rather than throwing when the request fails", async () => {

@@ -132,6 +132,19 @@ describe("ChatInput agent setup", () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["sends an answer as a message when its question is gone", { ok: false, gone: true }, 1],
+    ["keeps an answer that may have arrived instead of sending it again", { ok: false, gone: false }, 0],
+  ])("%s", async (_name, result, messages) => {
+    mocks.pendingInteraction = { type: "question", toolUseId: "toolu_1", questions: [{ question: "Pick a color?", options: [] }] }
+    mocks.submitUserQuestionAnswers.mockResolvedValue(result)
+    mocks.sendMessage.mockResolvedValue(true)
+    render(<ChatInput agentKind="claude" />)
+    send("make it teal")
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(messages))
+    if (messages === 0) await waitFor(() => expect(screen.getByLabelText("Message")).toHaveValue("make it teal"))
+  })
+
   it("answers the first question with the typed text for an agent that cannot take a chat reply", async () => {
     mocks.pendingInteraction = { type: "question", toolUseId: "q-1", questions: [{ question: "Pick a color?", options: [] }] }
     mocks.submitUserQuestionAnswers.mockResolvedValue({ ok: true, gone: false })

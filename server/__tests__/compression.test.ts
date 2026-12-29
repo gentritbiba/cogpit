@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest"
+import { randomBytes } from "node:crypto"
 import { createGunzip, gunzipSync } from "node:zlib"
 import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { compressionMiddleware } from "../compression"
+import { drained } from "../lib/drained"
 
 interface MockRes extends ServerResponse {
   _headers: Map<string, string | number>
@@ -282,6 +284,41 @@ describe("compressionMiddleware with event streams", () => {
     response.destroy()
     await left
     expect(() => stream.write("data: two\n\n")).not.toThrow()
+    close()
+  })
+
+  it.each(["gzip", "identity"])("holds the writer back while a %s reader takes nothing, then lets it finish", async (encoding) => {
+    const chunk = randomBytes(192 * 1024).toString("base64")
+    const total = 80
+    let written = 0
+    const { response, close } = await open(async (_req, res) => {
+      res.writeHead(200, HEADERS)
+      for (; written < total; written += 1) if (!res.write(chunk)) await drained(res)
+      res.end()
+    }, encoding)
+    response.pause()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(written).toBeLessThan(total / 2)
+
+    let received = 0
+    const events = encoding === "gzip" ? response.pipe(createGunzip()) : response
+    for await (const part of events) received += (part as Buffer).length
+    expect(received).toBe(total * chunk.length)
+    close()
+  })
+
+  it("lets go of a writer whose reader leaves", async () => {
+    let finished!: () => void
+    const done = new Promise<void>((resolve) => { finished = resolve })
+    const { response, close } = await open(async (_req, res) => {
+      res.writeHead(200, HEADERS)
+      const chunk = randomBytes(192 * 1024).toString("base64")
+      while (!res.destroyed) if (!res.write(chunk)) await drained(res)
+      finished()
+    })
+    response.pause()
+    setTimeout(() => response.destroy(), 50)
+    await done
     close()
   })
 

@@ -12,6 +12,7 @@ vi.mock("@/lib/conversationState", async (importOriginal) => ({
 
 import { authFetch } from "@/lib/auth"
 import { admitReceipt } from "@/lib/conversationState"
+import { __resetDeliveriesForTest } from "@/lib/commandDelivery"
 import { usePtyChat } from "../usePtyChat"
 
 const mockedAuthFetch = vi.mocked(authFetch)
@@ -23,6 +24,7 @@ function reply(body: unknown, status = 200, headers?: HeadersInit): Response {
 describe("usePtyChat", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    __resetDeliveriesForTest()
   })
 
   it("starts with idle status and empty pending queue", () => {
@@ -373,6 +375,24 @@ describe("usePtyChat", () => {
     expect(result.current.waitingDelivery).toBeNull()
     expect(result.current.status).toBe("idle")
     expect(mockedAuthFetch).not.toHaveBeenCalledWith("/api/interrupt-session", expect.anything())
+  })
+
+  it("removes the message that failed, not the one sent after it", async () => {
+    let refuse!: (response: Response) => void
+    mockedAuthFetch.mockImplementationOnce(() => new Promise((resolve) => { refuse = resolve })).mockImplementation(() => new Promise(() => {}))
+    const { result } = renderHook(() =>
+      usePtyChat({
+        sessionSource: { dirName: "proj", fileName: "sess.jsonl", watchOffset: 0, loadId: 1 },
+      })
+    )
+    let first!: Promise<boolean>
+    act(() => { first = result.current.sendMessage("first") })
+    act(() => { void result.current.sendMessage("second") })
+    await act(async () => {
+      refuse(reply({ error: "nope" }, 500, { "Content-Type": "application/json" }))
+      expect(await first).toBe(false)
+    })
+    expect(result.current.pendingMessages).toEqual(["second"])
   })
 
   it("interrupt does nothing without sessionId", () => {

@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ authFetch: vi.fn(), current: true }))
 vi.mock("@/lib/auth", () => ({ authFetch: mocks.authFetch }))
 vi.mock("@/lib/device", () => ({ pinActiveDevice: () => ({ deviceId: "dev_a", revision: 1, account: null, current: () => mocks.current }) }))
 
-import { DELIVERY_PATIENCE_MS, deliverCommand } from "@/lib/commandDelivery"
+import { DELIVERY_PATIENCE_MS, __resetDeliveriesForTest, deliverCommand, deliveriesSettled } from "@/lib/commandDelivery"
 
 const offline = () => Promise.reject(new TypeError("Failed to fetch"))
 const accepted = () => Promise.resolve(Response.json({ success: true }, { status: 202 }))
@@ -17,6 +17,7 @@ describe("deliverCommand", () => {
     vi.useFakeTimers()
     mocks.authFetch.mockReset()
     mocks.current = true
+    __resetDeliveriesForTest()
   })
   afterEach(() => vi.useRealTimers())
 
@@ -79,6 +80,48 @@ describe("deliverCommand", () => {
     await vi.advanceTimersByTimeAsync(10_000)
     await Promise.all([first, second, third])
     expect(sent().map((body) => body.message)).toEqual(["first", "second", "third"])
+  })
+
+  it("keeps the order when a message is sent before the one ahead of it has failed", async () => {
+    let fail!: (error: Error) => void
+    mocks.authFetch.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject })).mockImplementation(accepted)
+    const first = send("first")
+    const second = send("second")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent().map((body) => body.message)).toEqual(["first"])
+    fail(new TypeError("Failed to fetch"))
+    await vi.advanceTimersByTimeAsync(1_000)
+    await Promise.all([first, second])
+    expect(sent().map((body) => body.message)).toEqual(["first", "first", "second"])
+  })
+
+  it("does not hold another session's message", async () => {
+    mocks.authFetch.mockImplementationOnce(() => new Promise(() => {})).mockImplementation(accepted)
+    const stuck = new AbortController()
+    void send("first", { signal: stuck.signal })
+    expect((await deliverCommand("/api/send-message", { sessionId: "another", message: "other" })).ok).toBe(true)
+  })
+
+  it("gives up on a message whose turn never comes, and never sends it", async () => {
+    mocks.authFetch.mockImplementation(() => new Promise(() => {}))
+    void send("first")
+    const late = expect(send("second")).rejects.toThrow("This was not sent")
+    await vi.advanceTimersByTimeAsync(DELIVERY_PATIENCE_MS)
+    await late
+    expect(sent().map((body) => body.message)).toEqual(["first"])
+  })
+
+  it("tries a machine's waiting message at once when it is reachable again, and says when it is through", async () => {
+    mocks.authFetch.mockImplementationOnce(offline).mockImplementation(accepted)
+    const delivery = send("hi")
+    await vi.advanceTimersByTimeAsync(0)
+    const settled = vi.fn()
+    void deliveriesSettled("dev_a").then(settled)
+    expect((await delivery).ok).toBe(true)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toHaveBeenCalled()
+    await expect(deliveriesSettled("dev_b")).resolves.toBeUndefined()
   })
 
   it("stops when cancelled, and lets the next message go", async () => {

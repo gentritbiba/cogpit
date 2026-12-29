@@ -204,8 +204,8 @@ function requestWithAuth(
   headers.delete("Authorization")
   headers.set("X-Cogpit-Client", "1")
   if (pin && pin.deviceId !== LOCAL_DEVICE_ID) headers.set(EXPECTED_DEVICE_REVISION_HEADER, String(pin.revision))
-  // Through the hub the device answers as the hub's own account there; here the session cookie decides, which another tab may change.
-  if (pin && pin.deviceId === LOCAL_DEVICE_ID && pin.account !== null) headers.set(EXPECTED_ACCOUNT_HEADER, pin.account)
+  // The session cookie decides who is asking, and another tab may change it.
+  if (pin && pin.account !== null) headers.set(EXPECTED_ACCOUNT_HEADER, pin.account)
 
   const priority = requestInit.priority ?? (isRead(requestInit.method) ? "low" : "auto")
   return fetch(input, { ...requestInit, priority, headers, credentials: "same-origin" }).then((res) => {

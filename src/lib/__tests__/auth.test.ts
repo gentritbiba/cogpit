@@ -261,7 +261,7 @@ describe("auth", () => {
       expect(fetchSpy.mock.calls[1][0]).toBe("/api/hub/devices")
     })
 
-    it("sends a pinned request to its machine, with the hub revision or the account it was pinned at", async () => {
+    it("sends a pinned request to its machine, with the hub revision and the account it was pinned at", async () => {
       setLocation("example.com", "/d/dev_x/")
       recordDeviceConnectionRevision("dev_y", 3)
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"))
@@ -273,9 +273,9 @@ describe("auth", () => {
 
       expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(["/hub/dev_y/api/connections/x/key", "/api/connections/x/key", "/api/connections/x/key"])
       const sent = (name: string) => fetchSpy.mock.calls.map(([, init]) => (init?.headers as Headers).get(name))
-      // The hub checks the revision; this machine's own server checks the account its session cookie is now.
+      // The hub checks both before it forwards; this machine's own server checks the account its session cookie is now.
       expect(sent(EXPECTED_DEVICE_REVISION_HEADER)).toEqual(["3", null, null])
-      expect(sent(EXPECTED_ACCOUNT_HEADER)).toEqual([null, "u_alice", null])
+      expect(sent(EXPECTED_ACCOUNT_HEADER)).toEqual(["u_alice", "u_alice", null])
       __resetDeviceRevisionsForTest()
     })
 

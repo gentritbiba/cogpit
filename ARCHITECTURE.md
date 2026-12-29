@@ -284,13 +284,17 @@ A browser may reach its machine over a tunnel or a phone's signal, so:
 - `server/compression.ts` gzips JSON, text and event streams. Each event is flushed as it
   is written. The hub proxy forwards the browser's `Accept-Encoding` and pipes the
   device's compressed bytes through.
+  A stream that replays a file waits for a slow reader with `drained`
+  (`server/lib/drained.ts`).
 - Every event stream writes `STREAM_HEARTBEAT_FRAME` on connect and every
   `STREAM_HEARTBEAT_MS` (`shared/contracts/streamHeartbeat.ts`). A client follows its
   `EventSource` with `StreamHeartbeat` (`src/lib/streamHeartbeat.ts`) and reconnects when
   the beats stop, which is how it notices a connection that died without an error.
 - `deliverCommand` (`src/lib/commandDelivery.ts`) keeps a message until the connection is
   back, under one durable command id and in the order it was written, for up to
-  `DELIVERY_PATIENCE_MS`.
+  `DELIVERY_PATIENCE_MS`. It is pinned to the machine and account it was written on: the
+  hub and the command routes refuse it for another account (`server/lib/expectedAccount.ts`).
+  `DeviceRoot` remounts a recovered machine's app only after `deliveriesSettled`.
 
 ## Screen control
 

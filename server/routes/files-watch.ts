@@ -21,6 +21,7 @@ import { authorizeStreamSession, visibilityFor } from "../edition"
 import { authorizeTranscript } from "../edition/transcript"
 import { StringDecoder } from "node:string_decoder"
 import { sendJson, type UseFn } from "../http"
+import { drained } from "../lib/drained"
 import * as streamBus from "../lib/streamBus"
 import { beginActivity, recordActivity } from "../lib/activityMonitor"
 import { RESULT_PROJECTION } from "../../shared/contracts/toolResults"
@@ -110,6 +111,7 @@ export function registerFileWatchRoutes(use: UseFn) {
       readInFlight = (async () => {
         while (!closed) {
           recordActivity("Task output checks")
+          let behind = false
           try {
             const currentPath = await resolveOutput()
             if (!currentPath) return
@@ -139,7 +141,7 @@ export function registerFileWatchRoutes(use: UseFn) {
               while (omittedBytes > 0 && start < bytesRead && (buf[start]! & 0xc0) === 0x80) start++
               const text = decoder.write(buf.subarray(start, bytesRead))
               if (text || omittedBytes > 0) {
-                res.write(`data: ${JSON.stringify({ type: "output", text, ...(omittedBytes > 0 ? { omittedBytes: omittedBytes + start } : {}) })}\n\n`)
+                behind = res.write(`data: ${JSON.stringify({ type: "output", text, ...(omittedBytes > 0 ? { omittedBytes: omittedBytes + start } : {}) })}\n\n`) === false
               }
             } finally {
               await fh.close()
@@ -148,6 +150,7 @@ export function registerFileWatchRoutes(use: UseFn) {
             // file may not exist yet or be temporarily unavailable
             return
           }
+          if (behind) await drained(res)
         }
       })().finally(() => {
         readInFlight = null
@@ -223,9 +226,9 @@ export function registerFileWatchRoutes(use: UseFn) {
      * sent. v2 states the range itself; v1 clients advance their resume offset
      * by the bytes of the lines they receive, so v1 states the bytes it left
      * out, or, for a projected stream whose lines are lighter, every native
-     * byte the event accounts for as `bytes`.
+     * byte the event accounts for as `bytes`. True when the reader is behind.
      */
-    const writeLines = (rawLines: readonly { line: string; offset: number }[], start: number, end: number) => {
+    const writeLines = (rawLines: readonly { line: string; offset: number }[], start: number, end: number): boolean => {
       const lines: string[] = []
       let skippedBytes = 0
       let bytes = 0
@@ -236,11 +239,11 @@ export function registerFileWatchRoutes(use: UseFn) {
         if (isNoiseLine(line)) skippedBytes += lineBytes
         else lines.push(projected ? projectLine(format, line, { dirName, fileName }, offset) : line)
       }
-      if (lines.length === 0 && skippedBytes === 0) return
+      if (lines.length === 0 && skippedBytes === 0) return false
       const event = v2
         ? { type: "lines", lines, start, end } satisfies WatchLinesEvent
         : projected ? { type: "lines", lines, bytes } : { type: "lines", lines, ...(skippedBytes > 0 ? { skippedBytes } : {}) }
-      res.write(`data: ${JSON.stringify(event)}\n\n`)
+      return res.write(`data: ${JSON.stringify(event)}\n\n`) === false
     }
 
     // SSE headers
@@ -283,6 +286,7 @@ export function registerFileWatchRoutes(use: UseFn) {
       flushInFlight = (async () => {
         while (!closed) {
           recordActivity("Session file checks")
+          let behind = false
           try {
             const s = await statTranscript(sessionFilePath)
             if (s.size < offset) {
@@ -342,7 +346,7 @@ export function registerFileWatchRoutes(use: UseFn) {
                 lineStart += Buffer.byteLength(line, "utf8") + 1
                 return { line, offset: at }
               })
-              writeLines(located, start, lineStart)
+              behind = writeLines(located, start, lineStart)
             } finally {
               await fh.close()
             }
@@ -351,6 +355,7 @@ export function registerFileWatchRoutes(use: UseFn) {
             // File temporarily unavailable during writes.
             return
           }
+          if (behind) await drained(res)
         }
       })().finally(() => {
         flushInFlight = null

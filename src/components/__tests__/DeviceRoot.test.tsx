@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest"
 import { render, screen, act, waitFor } from "@testing-library/react"
 import { DeviceRoot, nextPanes } from "@/components/DeviceRoot"
+import { deliverCommand } from "@/lib/commandDelivery"
 import {
   __resetDeviceRevisionsForTest,
   __resetIdentityForTest,
@@ -185,6 +186,28 @@ describe("DeviceRoot offline banner", () => {
       await vi.advanceTimersByTimeAsync(10_000)
     })
     await waitFor(() => expect(screen.queryByText(/retrying/i)).not.toBeInTheDocument())
+  })
+
+  it("remounts the app for a recovered device only once the message that waited for it is through", async () => {
+    window.history.replaceState(null, "", "/d/dev_1/")
+    mocks.testDevice.mockResolvedValue({ ok: true, reachable: true, authState: "ok" })
+    let accept!: (response: Response) => void
+    const sends = vi.fn<() => Promise<Response>>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockImplementationOnce(() => new Promise((resolve) => { accept = resolve }))
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).endsWith("/api/send-message") ? sends() : new Response("{}"))
+    render(<DeviceRoot />)
+    const delivery = deliverCommand("/api/send-message", { sessionId: "s1", message: "hi" })
+    fireUnreachable()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await waitFor(() => expect(sends).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText(/retrying/i)).not.toBeInTheDocument()
+    expect(mocks.onAppMount).toHaveBeenCalledTimes(1)
+
+    await act(async () => { accept(new Response("{}", { status: 202 })) })
+    expect((await delivery).status).toBe(202)
+    await waitFor(() => expect(mocks.onAppMount).toHaveBeenCalledTimes(2))
+    fetchSpy.mockRestore()
   })
 
   describe("a retry still in flight when the target changes", () => {

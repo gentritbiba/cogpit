@@ -4,6 +4,7 @@ import { registerAskUserRoutes, type QuestionRuntimes } from "../../routes/ask-u
 import { normalizeCopilotQuestion } from "../../agents/copilotRuntime"
 import { AgentRuntimeError, type AgentRuntime } from "../../agents/runtimeTypes"
 import type { CopilotPendingUserInput } from "../../agents/copilotTransport"
+import { EXPECTED_ACCOUNT_HEADER } from "../../../shared/contracts/identity"
 import { descriptorFor, type AgentKind } from "../../../shared/session/agent-descriptors"
 import type { UseFn, Middleware } from "../../helpers"
 import type { IncomingMessage } from "node:http"
@@ -95,6 +96,7 @@ function makeReqRes(body: string, method = "POST") {
   const req = {
     method,
     url: "/api/ask-user-answer",
+    headers: {} as Record<string, string>,
     on: (event: string, cb: (chunk: string) => void) => {
       if (!listeners[event]) listeners[event] = []
       listeners[event].push(cb)
@@ -124,11 +126,12 @@ function makeReqRes(body: string, method = "POST") {
   return { req, res, next, simulate }
 }
 
-async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string) {
+async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string, headers: Record<string, string> = {}) {
   const handler = buildHandler("/api/ask-user-answer", runtimes)
   const { req, res, next, simulate } = makeReqRes(
     typeof body === "string" ? body : JSON.stringify(body),
   )
+  Object.assign(req.headers, headers)
   if (guestOf) markShareGuestRequest(req as unknown as IncomingMessage, guestOf)
   handler(
     req as Parameters<Middleware>[0],
@@ -142,6 +145,14 @@ async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string)
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe("POST /api/ask-user-answer", () => {
+  it("answers nothing for another account than the one it was meant to come from", async () => {
+    const runtime = fakeRuntime("claude", { answerQuestion: vi.fn(async () => TAKEN_BY_TURN) })
+    const { res } = await post(registryOf({ claude: runtime }), { sessionId: "s", toolUseId: "t", answers: "Yes" }, undefined, { [EXPECTED_ACCOUNT_HEADER]: "u_alice" })
+    expect(res._getStatus()).toBe(409)
+    expect(res._getData()).toMatchObject({ code: "ACCOUNT_CHANGED" })
+    expect(runtime.answerQuestion).not.toHaveBeenCalled()
+  })
+
   it.each<AgentKind>(["claude", "codex", "copilot"])(
     "answers through the %s runtime that owns the session",
     async (kind) => {

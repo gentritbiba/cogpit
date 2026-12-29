@@ -43,7 +43,11 @@ function compressEventStream(res: ServerResponse): void {
   // A proxy that re-encoded the stream would hold events back to do it.
   res.setHeader("Cache-Control", "no-cache, no-transform")
 
-  encoder.on("data", (chunk: Buffer) => write(chunk))
+  // A slow reader holds the encoder back, and the encoder whoever writes to it.
+  encoder.on("data", (chunk: Buffer) => { if (!write(chunk)) encoder.pause() })
+  res.on("drain", () => encoder.resume())
+  encoder.on("drain", () => res.emit("drain"))
+  Object.defineProperty(res, "writableNeedDrain", { get: () => encoder.writableNeedDrain })
   encoder.on("end", () => end())
   encoder.on("error", () => res.destroy())
   res.once("close", () => {
@@ -52,8 +56,7 @@ function compressEventStream(res: ServerResponse): void {
   })
 
   res.write = ((...args: Parameters<typeof encoder.write>) => {
-    if (!ended) encoder.write(...args)
-    return !res.writableNeedDrain
+    return !ended && encoder.write(...args)
   }) as typeof res.write
   res.end = ((chunk?: unknown, encoding?: unknown, callback?: unknown) => {
     if (ended) return res

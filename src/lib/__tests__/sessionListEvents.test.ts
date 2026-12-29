@@ -176,6 +176,22 @@ describe("subscribeSessionListEvents", () => {
     expect(FakeEventSource.instances).toHaveLength(2)
   })
 
+  it("opens one stream after a failure, though its heartbeats had gone silent too", async () => {
+    vi.useFakeTimers()
+    let answer!: (response: Response) => void
+    mocks.authFetch.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    subscribeSessionListEvents(handlers())
+    FakeEventSource.instances[0].dispatchEvent(new Event(STREAM_HEARTBEAT_EVENT))
+    await vi.advanceTimersByTimeAsync(STREAM_SILENCE_MS - 500)
+    FakeEventSource.instances[0].giveUp()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(FakeEventSource.instances).toHaveLength(1)
+    answer(new Response("", { status: 503 }))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(FakeEventSource.instances[1].closed).toBe(false)
+  })
+
   it("leaves a dropped connection to the browser's own reconnect", () => {
     subscribeSessionListEvents(handlers())
     const source = FakeEventSource.instances[0]

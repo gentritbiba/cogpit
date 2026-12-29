@@ -25,6 +25,7 @@ import { signInTargetFor, startAgentSignIn } from "@/lib/agents/signIn"
 import { AgentInstallHelp, AgentSignInCard, AgentSignInEndingNotice, NoAgentReady } from "@/components/AgentSetupHelp"
 import { findFileMention, replaceFileMention } from "@/lib/fileMentions"
 import { useProjectFileSuggestions } from "@/hooks/useProjectFileSuggestions"
+import { toast } from "sonner"
 import { submitUserQuestionAnswers } from "@/lib/askUserApi"
 import { submitCopilotPlanResponse } from "@/lib/copilotPlanApi"
 import { useCapability } from "@/hooks/useCapability"
@@ -337,8 +338,11 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
 
     // The question may no longer be answerable server-side (tool already
     // errored, session restarted, …). Never swallow the user's text — deliver
-    // it as a regular message instead so the input can't appear frozen.
-    return result.ok || await onSend(answer)
+    // it as a regular message instead so the input can't appear frozen. An
+    // answer that may have arrived goes back into the composer instead.
+    if (result.gone) return onSend(answer)
+    if (!result.ok) toast.error("Your answer could not be confirmed. Check the conversation before sending it again.")
+    return result.ok
   }, [pendingInteraction, sessionId, onSend, agentKind])
 
   const submitPlanResponse = useCallback(async (

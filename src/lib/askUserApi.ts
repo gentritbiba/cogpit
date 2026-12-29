@@ -12,6 +12,7 @@ import { answerShareQuestion } from "@/lib/shareApi"
 import type { QuestionUnanswered, UserQuestionAnswers } from "../../shared/contracts/pendingInput"
 import { isSharedPath } from "@/lib/sharePath"
 import { deliverCommand } from "./commandDelivery"
+import { pinActiveDevice } from "./device"
 
 /** Answers keyed by the exact question text the agent asked. */
 export type UserQuestionAnswerMap = Record<string, string>
@@ -23,7 +24,11 @@ export function joinMultiSelect(labels: Iterable<string>): string {
 
 export interface AnswerResult {
   ok: boolean
-  /** True when the server no longer knows about this question. */
+  /**
+   * True when the server no longer knows about this question, so its answer
+   * may go as a message instead. Never when the browser has moved to another
+   * machine or account since, which would get that message.
+   */
   gone: boolean
   /** Why the server refused the answer, when it said. */
   error?: string
@@ -60,6 +65,7 @@ export function submitUserQuestionAnswers(
   if (isSharedPath(window.location.pathname)) {
     return answerShareQuestion(toolUseId, answers, unanswered)
   }
-  return deliverCommand("/api/ask-user-answer", { sessionId, toolUseId, answers, ...(unanswered && { unanswered }) })
-    .then((res) => ({ ok: res.ok, gone: res.status === 404 }), () => ({ ok: false, gone: false }))
+  const pin = pinActiveDevice()
+  return deliverCommand("/api/ask-user-answer", { sessionId, toolUseId, answers, ...(unanswered && { unanswered }) }, { pin })
+    .then((res) => ({ ok: res.ok, gone: res.status === 404 && pin.current() }), () => ({ ok: false, gone: false }))
 }

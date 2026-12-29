@@ -63,6 +63,8 @@ class ListEventsOwner {
 
   private connect(): void {
     if (this.stopped) return
+    clearTimeout(this.timer)
+    this.probe?.abort()
     this.source?.close()
     const source = new EventSource(this.url)
     this.source = source
@@ -81,6 +83,7 @@ class ListEventsOwner {
     source.addEventListener("error", () => {
       // While CONNECTING the browser reconnects on its own; CLOSED means it gave up.
       if (source !== this.source || source.readyState !== EventSource.CLOSED) return
+      this.heartbeat.stop()
       void this.recover(source)
     })
   }
@@ -110,7 +113,6 @@ class ListEventsOwner {
       return
     }
     source.close()
-    this.heartbeat.stop()
     this.source = null
     const wasAvailable = this.availability === "available"
     this.availability = outcome

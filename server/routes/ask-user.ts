@@ -10,6 +10,7 @@ import type { AgentKind } from "../../shared/session/agent-descriptors"
 import { sendJson, type UseFn, withJsonBody } from "../http"
 import { answeringTurn } from "../connections/actors"
 import { authorizeSession, reportSessionEvent, sendTurn, type ActivitySessionRef } from "../edition"
+import { ACCOUNT_CHANGED, accountChanged } from "../lib/expectedAccount"
 import { ErrorCodes, RouteError, sendError } from "../lib/routeError"
 import { sendAgentError } from "./agentErrors"
 import { visibleBySession } from "./visibleBySession"
@@ -87,6 +88,8 @@ export function registerAskUserRoutes(
         sendJson(res, 400, { error: "commandId must be a string" })
         return
       }
+
+      if (accountChanged(req)) return sendError(res, ACCOUNT_CHANGED)
 
       const authorized = await authorizeSession(req, res, { sessionId }, "interact")
       if (authorized === null) return

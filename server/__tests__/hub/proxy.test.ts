@@ -24,6 +24,7 @@ import { handleSessionListEvents } from "../../sessionList/events"
 import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
+import { EXPECTED_ACCOUNT_HEADER } from "../../../shared/contracts/identity"
 import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
 import { screenActorFrom, screenActorHeader } from "../../screen/actorHeader"
 import { screenCallerFrom } from "../../screen/caller"
@@ -506,6 +507,25 @@ describe("createHubProxyHandler — routing guards", () => {
     await updateDevice(device.id, { password: "another-secret-123" })
     expect((await send(seen)).status).toBe(409)
     expect(target.requests).toHaveLength(1)
+  })
+
+  it("refuses a request that another account's session carries before forwarding any of it", async () => {
+    const target = track(await makeTarget((_req, res, r) => res.end(r.body)))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub({ userId: "u_bob", username: "bob", role: "member" }))
+    const send = (account: string) => fetch(base(hub.port, device.id, "/api/send-message"), {
+      method: "POST",
+      headers: { "x-cogpit-client": "1", [EXPECTED_ACCOUNT_HEADER]: account },
+      body: "from alice",
+    })
+
+    const refused = await send("u_alice")
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: "ACCOUNT_CHANGED" })
+    expect(target.requests).toHaveLength(0)
+
+    expect((await send("u_bob")).status).toBe(200)
+    expect(target.requests.at(-1)!.headers[EXPECTED_ACCOUNT_HEADER]).toBeUndefined()
   })
 
   it("rejects a non-GET/HEAD request without X-Cogpit-Client (403, no proxy, no mint)", async () => {
