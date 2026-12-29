@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const mocks = vi.hoisted(() => ({ authFetch: vi.fn(), current: true }))
+vi.mock("@/lib/auth", () => ({ authFetch: mocks.authFetch }))
+vi.mock("@/lib/device", () => ({ pinActiveDevice: () => ({ deviceId: "dev_a", revision: 1, account: null, current: () => mocks.current }) }))
+
+import { DELIVERY_PATIENCE_MS, deliverCommand } from "@/lib/commandDelivery"
+
+const offline = () => Promise.reject(new TypeError("Failed to fetch"))
+const accepted = () => Promise.resolve(Response.json({ success: true }, { status: 202 }))
+const gateway = (headers: HeadersInit) => Promise.resolve(new Response("{}", { status: 502, headers }))
+const sent = () => mocks.authFetch.mock.calls.map(([, init]) => JSON.parse(init.body) as { commandId: string; message: string })
+const send = (message: string, options?: Parameters<typeof deliverCommand>[2]) => deliverCommand("/api/send-message", { sessionId: "s1", message }, options)
+
+describe("deliverCommand", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mocks.authFetch.mockReset()
+    mocks.current = true
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it("sends once and reports no wait when the connection is fine", async () => {
+    mocks.authFetch.mockImplementation(accepted)
+    const onWaiting = vi.fn()
+    expect((await send("hi", { onWaiting })).status).toBe(202)
+    expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+    expect(onWaiting).not.toHaveBeenCalled()
+  })
+
+  it("keeps trying one command, to the machine it was sent from, until the connection is back", async () => {
+    mocks.authFetch.mockImplementationOnce(offline).mockImplementationOnce(offline).mockImplementation(accepted)
+    const onWaiting = vi.fn()
+    const delivery = send("hi", { onWaiting })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect((await delivery).status).toBe(202)
+    expect(new Set(sent().map((body) => body.commandId)).size).toBe(1)
+    expect(mocks.authFetch.mock.calls.map(([, init]) => init.pin.deviceId)).toEqual(["dev_a", "dev_a", "dev_a"])
+    expect(onWaiting.mock.calls).toEqual([[true], [false]])
+  })
+
+  it("tries again at once when the browser comes back online", async () => {
+    mocks.authFetch.mockImplementationOnce(offline).mockImplementation(accepted)
+    const delivery = send("hi")
+    await vi.advanceTimersByTimeAsync(0)
+    window.dispatchEvent(new Event("online"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect((await delivery).ok).toBe(true)
+  })
+
+  it.each([
+    ["the hub cannot reach the machine", { "Content-Type": "application/json", "X-Cogpit-Hub-Error": "DEVICE_UNREACHABLE" }],
+    ["a gateway answers with its own page", { "Content-Type": "text/html" }],
+  ])("waits when %s", async (_name, headers) => {
+    mocks.authFetch.mockImplementationOnce(() => gateway(headers)).mockImplementation(accepted)
+    const delivery = send("hi")
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect((await delivery).status).toBe(202)
+  })
+
+  it("returns the server's own refusal, and passes on an error that is not the connection's", async () => {
+    mocks.authFetch.mockImplementationOnce(() => gateway({ "Content-Type": "application/json" }))
+    expect((await send("hi")).status).toBe(502)
+    mocks.authFetch.mockRejectedValueOnce(new Error("Authentication required"))
+    await expect(send("hi")).rejects.toThrow("Authentication required")
+    expect(mocks.authFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("sends messages written while waiting in the order they were written", async () => {
+    mocks.authFetch.mockImplementation(offline)
+    const first = send("first")
+    await vi.advanceTimersByTimeAsync(0)
+    const second = send("second")
+    const third = send("third")
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(new Set(sent().map((body) => body.message))).toEqual(new Set(["first"]))
+    mocks.authFetch.mockClear()
+    mocks.authFetch.mockImplementation(accepted)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await Promise.all([first, second, third])
+    expect(sent().map((body) => body.message)).toEqual(["first", "second", "third"])
+  })
+
+  it("stops when cancelled, and lets the next message go", async () => {
+    mocks.authFetch.mockImplementation(offline)
+    const cancel = new AbortController()
+    const first = send("first", { signal: cancel.signal })
+    const refused = expect(first).rejects.toMatchObject({ name: "AbortError" })
+    await vi.advanceTimersByTimeAsync(0)
+    const second = send("second")
+    cancel.abort()
+    await refused
+    mocks.authFetch.mockClear()
+    mocks.authFetch.mockImplementation(accepted)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect((await second).ok).toBe(true)
+    expect(sent().map((body) => body.message)).toEqual(["second"])
+  })
+
+  it("gives up after its patience, or once another account is signed in", async () => {
+    mocks.authFetch.mockImplementation(offline)
+    const late = expect(send("hi")).rejects.toThrow("Delivery could not be confirmed")
+    await vi.advanceTimersByTimeAsync(DELIVERY_PATIENCE_MS + 10_000)
+    await late
+
+    mocks.authFetch.mockClear()
+    const switched = expect(send("hi")).rejects.toThrow("Delivery could not be confirmed")
+    await vi.advanceTimersByTimeAsync(0)
+    mocks.current = false
+    await vi.advanceTimersByTimeAsync(1_000)
+    await switched
+    expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+  })
+})

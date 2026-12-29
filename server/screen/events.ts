@@ -1,9 +1,8 @@
+import { STREAM_HEARTBEAT_FRAME, STREAM_HEARTBEAT_MS } from "../../shared/contracts/streamHeartbeat"
 import type { IncomingMessage, ServerResponse } from "node:http"
 
 import type { ScreenHostState, ScreenStateEvent } from "../../shared/screen/types"
 import { onScreenState, screenHostState } from "./state"
-
-const SCREEN_EVENTS_HEARTBEAT_MS = 25_000
 
 function frame(state: ScreenHostState): string {
   const event: ScreenStateEvent = { type: "state", state }
@@ -12,7 +11,7 @@ function frame(state: ScreenHostState): string {
 
 /**
  * `GET /api/screen/events`: unnamed server-sent events carrying the host
- * state, the first on connect and one on every change; heartbeats are comments.
+ * state, the first on connect and one on every change, among named heartbeats.
  */
 export function streamScreenEvents(req: IncomingMessage, res: ServerResponse): void {
   if (req.destroyed || res.destroyed || res.writableEnded) return
@@ -25,7 +24,8 @@ export function streamScreenEvents(req: IncomingMessage, res: ServerResponse): v
   res.flushHeaders()
   res.write(frame(screenHostState()))
   const unsubscribe = onScreenState((state) => res.write(frame(state)))
-  const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), SCREEN_EVENTS_HEARTBEAT_MS)
+  res.write(STREAM_HEARTBEAT_FRAME)
+  const heartbeat = setInterval(() => res.write(STREAM_HEARTBEAT_FRAME), STREAM_HEARTBEAT_MS)
   heartbeat.unref?.()
   res.once("close", () => {
     unsubscribe()

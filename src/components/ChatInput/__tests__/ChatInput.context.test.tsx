@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
+  waitingDelivery: null as { cancel: () => void } | null,
   source: null as { dirName: string; fileName: string; rawText: string } | null,
 }))
 
@@ -23,7 +24,7 @@ vi.mock("@/contexts/SessionContext", async () => (await import("@/__tests__/sess
     promptSuggestion: null,
   }),
   useSessionChatContext: () => ({
-    chat: { status: "idle", error: null, isConnected: false, sendMessage: mocks.sendMessage, interrupt: vi.fn() },
+    chat: { status: "idle", error: null, waitingDelivery: mocks.waitingDelivery, isConnected: false, sendMessage: mocks.sendMessage, interrupt: vi.fn() },
   }),
 }))
 vi.mock("@/hooks/useCapability", () => ({ useCapability: () => true }))
@@ -49,9 +50,20 @@ function mount(props: Parameters<typeof ChatInput>[0] = {}) {
 }
 
 beforeEach(() => {
-  localStorage.clear(); resetUnsentRecoveriesForTest(); mocks.source = null
+  localStorage.clear(); resetUnsentRecoveriesForTest(); mocks.source = null; mocks.waitingDelivery = null
   mocks.sendMessage.mockReset().mockResolvedValue(true)
   showSession({ sessionId: crypto.randomUUID() })
+})
+
+describe("ChatInput waiting for a connection", () => {
+  it("says the message will send later and offers to cancel it", () => {
+    const cancel = vi.fn()
+    mocks.waitingDelivery = { cancel }
+    mount()
+    expect(screen.getByRole("status")).toHaveTextContent("Your message will send when the connection is back")
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(cancel).toHaveBeenCalledOnce()
+  })
 })
 
 describe("ChatInput context", () => {

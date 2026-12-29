@@ -12,7 +12,6 @@ import { PERSONAL_EDITION, __resetEditionForTest } from "../../edition"
 import { catalogVersion, markCatalogChanged } from "../../sessionCatalog"
 import { hasCatalogListeners } from "../../sessionCatalog/changes"
 import {
-  HEARTBEAT_MS,
   TOUCH_GAP_MS,
   VISIBLE_GAP_MS,
   __resetSessionListEventsForTest,
@@ -20,6 +19,7 @@ import {
 } from "../../sessionList/events"
 import { installFakeEdition } from "../edition/fakeEdition"
 import { LIST_EPOCH } from "../../sessionList/revalidate"
+import { STREAM_HEARTBEAT_FRAME, STREAM_HEARTBEAT_MS } from "../../../shared/contracts/streamHeartbeat"
 import { asIncomingMessage, asServerResponse } from "../http-fixtures"
 
 class StreamResponse extends EventEmitter {
@@ -123,11 +123,12 @@ describe("GET /api/session-list/events", () => {
     expect(res.versions()).toEqual([catalogVersion()])
   })
 
-  it("sends a heartbeat comment every 25 s", () => {
+  it("sends a heartbeat on connect and at every interval", () => {
     const { res } = connect()
+    expect(res.chunks.at(-1)).toBe(STREAM_HEARTBEAT_FRAME)
     res.chunks = []
-    vi.advanceTimersByTime(HEARTBEAT_MS)
-    expect(res.chunks).toEqual([": heartbeat\n\n"])
+    vi.advanceTimersByTime(STREAM_HEARTBEAT_MS)
+    expect(res.chunks).toEqual([STREAM_HEARTBEAT_FRAME])
   })
 
   it("follows the catalog and the eventless inputs only while a client is connected", () => {
@@ -169,7 +170,7 @@ describe("GET /api/session-list/events", () => {
     const { res } = connect()
     res.versions()
     seesNothing = false
-    vi.advanceTimersByTime(HEARTBEAT_MS)
+    vi.advanceTimersByTime(STREAM_HEARTBEAT_MS)
     expect(res.versions()).toEqual([catalogVersion()])
   })
 

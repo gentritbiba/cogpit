@@ -1,3 +1,4 @@
+import { STREAM_HEARTBEAT_FRAME, STREAM_HEARTBEAT_MS } from "../../shared/contracts/streamHeartbeat"
 import {
   stat,
   open,
@@ -175,9 +176,8 @@ export function registerFileWatchRoutes(use: UseFn) {
     // Also poll every 2s in case fs.watch misses events
     const poller = setInterval(readAndSend, 2000)
 
-    const heartbeat = setInterval(() => {
-      res.write(": heartbeat\n\n")
-    }, 15000)
+    res.write(STREAM_HEARTBEAT_FRAME)
+    const heartbeat = setInterval(() => res.write(STREAM_HEARTBEAT_FRAME), STREAM_HEARTBEAT_MS)
 
     req.on("close", () => {
       closed = true
@@ -385,12 +385,8 @@ export function registerFileWatchRoutes(use: UseFn) {
         sendCompacting(true)
       } else if (runtimeTurnActive()) {
         res.write(`data: ${JSON.stringify({ type: "runtime_activity" })}\n\n`)
-      } else if (v2) {
-        // A data event, so a client's freshness clock sees an idle stream as alive.
-        res.write(`data: ${JSON.stringify({ type: "heartbeat" })}\n\n`)
-      } else {
-        res.write(": heartbeat\n\n")
       }
+      res.write(STREAM_HEARTBEAT_FRAME)
     }
     // Agents a session started can work long after its turn ends without
     // writing to its transcript, and the client's stale timer would then show
@@ -494,7 +490,7 @@ export function registerFileWatchRoutes(use: UseFn) {
           ? { type: "init", offset: lineStart, size: s.size, recentlyActive } satisfies WatchInitEvent
           : { type: "init", offset, recentlyActive }
         res.write(`data: ${JSON.stringify(init)}\n\n`)
-        if (runtimeTurnActive()) sendHeartbeat()
+        sendHeartbeat()
         void announceRunningAgents()
         void flushNewLines()
       })
@@ -565,7 +561,7 @@ export function registerFileWatchRoutes(use: UseFn) {
     // Heartbeat to keep connection alive
     heartbeat = setInterval(() => {
       if (!closed) sendHeartbeat()
-    }, 15000)
+    }, STREAM_HEARTBEAT_MS)
 
     // Cleanup on disconnect
     req.on("close", cleanup)

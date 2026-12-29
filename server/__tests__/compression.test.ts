@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest"
-import { gunzipSync } from "node:zlib"
-import type { IncomingMessage, ServerResponse } from "node:http"
+import { createGunzip, gunzipSync } from "node:zlib"
+import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http"
+import type { AddressInfo } from "node:net"
 import { compressionMiddleware } from "../compression"
 
 interface MockRes extends ServerResponse {
@@ -30,6 +31,7 @@ function createRes(): MockRes {
     removeHeader(name: string) {
       headers.delete(name.toLowerCase())
     },
+    writeHead: () => res,
     write(chunk: unknown) {
       writes.push(chunk)
       return true
@@ -136,11 +138,11 @@ describe("compressionMiddleware", () => {
     expect(body!.toString()).toBe(LARGE_JSON)
   })
 
-  it("bypasses streaming responses that used res.write (SSE)", async () => {
+  it("bypasses other streaming responses that used res.write", async () => {
     const res = createRes()
     runMiddleware(res)
 
-    res.setHeader("Content-Type", "text/event-stream")
+    res.setHeader("Content-Type", "text/plain")
     res.write("data: hello\n\n")
     res.end()
 
@@ -199,5 +201,97 @@ describe("compressionMiddleware", () => {
     const { body } = await res._ended
     expect(res._headers.get("content-encoding")).toBeUndefined()
     expect(body!.toString()).toBe(LARGE_JSON)
+  })
+})
+
+describe("compressionMiddleware with event streams", () => {
+  type Handler = (req: IncomingMessage, res: ServerResponse) => void
+  const HEADERS = { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" }
+
+  /** Serves `handler` behind the middleware and hands over the raw response. */
+  async function open(handler: Handler, encoding = "gzip"): Promise<{ response: IncomingMessage; close: () => void }> {
+    const server = createServer((req, res) => compressionMiddleware(req, res, () => handler(req, res)))
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      get({ port: (server.address() as AddressInfo).port, headers: { "accept-encoding": encoding } }, resolve).on("error", reject)
+    })
+    return { response, close: () => { response.destroy(); server.close() } }
+  }
+
+  const nextText = (stream: NodeJS.ReadableStream) =>
+    new Promise<string>((resolve) => stream.once("data", (chunk: Buffer) => resolve(chunk.toString())))
+
+  it("sends each event whole, without waiting for the next", async () => {
+    let send!: (event: string) => void
+    const { response, close } = await open((_req, res) => {
+      res.writeHead(200, HEADERS)
+      send = (event) => res.write(event)
+      send("data: one\n\n")
+    })
+    expect(response.headers).toMatchObject({
+      "content-encoding": "gzip",
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      vary: "Accept-Encoding",
+    })
+    const events = response.pipe(createGunzip())
+    expect(await nextText(events)).toBe("data: one\n\n")
+    send("data: two\n\n")
+    expect(await nextText(events)).toBe("data: two\n\n")
+    close()
+  })
+
+  it("makes repetitive token events several times smaller", async () => {
+    const events = Array.from({ length: 200 }, (_, i) => `data: {"type":"stream_delta","events":[{"messageId":"msg_01ABCDEF","blockIndex":1,"delta":"word ${i}"}]}\n\n`)
+    const { response, close } = await open((_req, res) => {
+      res.writeHead(200, HEADERS)
+      for (const event of events) res.write(event)
+      res.end()
+    })
+    const chunks: Buffer[] = []
+    for await (const chunk of response) chunks.push(chunk as Buffer)
+    const wire = Buffer.concat(chunks)
+    expect(gunzipSync(wire).toString()).toBe(events.join(""))
+    expect(wire.length * 4).toBeLessThan(events.join("").length)
+    close()
+  })
+
+  it("delivers the frame a stream ends with, and drops writes after it", async () => {
+    const { response, close } = await open((_req, res) => {
+      res.writeHead(200, HEADERS)
+      res.end("event: access\ndata: {}\n\n")
+      res.write("data: late\n\n")
+      res.end()
+    })
+    const chunks: Buffer[] = []
+    for await (const chunk of response) chunks.push(chunk as Buffer)
+    expect(gunzipSync(Buffer.concat(chunks)).toString()).toBe("event: access\ndata: {}\n\n")
+    close()
+  })
+
+  it("survives a client that leaves while the server still writes", async () => {
+    let gone!: () => void
+    const left = new Promise<void>((resolve) => { gone = resolve })
+    let stream!: ServerResponse
+    const { response, close } = await open((_req, res) => {
+      stream = res
+      res.once("close", gone)
+      res.writeHead(200, HEADERS)
+      res.write("data: one\n\n")
+    })
+    response.destroy()
+    await left
+    expect(() => stream.write("data: two\n\n")).not.toThrow()
+    close()
+  })
+
+  it("leaves the stream plain for a client that does not accept gzip", async () => {
+    const { response, close } = await open((_req, res) => {
+      res.writeHead(200, HEADERS)
+      res.write("data: one\n\n")
+    }, "identity")
+    expect(response.headers["content-encoding"]).toBeUndefined()
+    expect(await nextText(response)).toBe("data: one\n\n")
+    close()
   })
 })

@@ -1,3 +1,4 @@
+import { STREAM_HEARTBEAT_FRAME, STREAM_HEARTBEAT_MS } from "../../shared/contracts/streamHeartbeat"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import {
   SESSION_LIST_VERSION_EVENT,
@@ -13,7 +14,6 @@ import { followVersionInputs, stopFollowingVersionInputs } from "./versionInputs
 export const VISIBLE_GAP_MS = 500
 /** Size and mtime alone move with every write; they ride along this rarely. */
 export const TOUCH_GAP_MS = 15_000
-export const HEARTBEAT_MS = 25_000
 
 interface Client {
   req: IncomingMessage
@@ -70,10 +70,10 @@ function follow(): void {
   followVersionInputs()
   heartbeat = setInterval(() => {
     for (const client of clients) {
-      client.res.write(": heartbeat\n\n")
+      client.res.write(STREAM_HEARTBEAT_FRAME)
       noticeAccess(client)
     }
-  }, HEARTBEAT_MS)
+  }, STREAM_HEARTBEAT_MS)
   heartbeat.unref?.()
   sentVersion = catalogVersion()
   stopFollowing = () => {
@@ -118,6 +118,7 @@ export function handleSessionListEvents(req: IncomingMessage, res: ServerRespons
   if (clients.size === 0) follow()
   clients.add(client)
   res.write(versionFrame(catalogVersion()))
+  res.write(STREAM_HEARTBEAT_FRAME)
 }
 
 export function __resetSessionListEventsForTest(): void {

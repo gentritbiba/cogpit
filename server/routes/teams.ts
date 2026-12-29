@@ -1,3 +1,4 @@
+import { STREAM_HEARTBEAT_FRAME, STREAM_HEARTBEAT_MS } from "../../shared/contracts/streamHeartbeat"
 import { soleDescriptorWhere } from "../../shared/session/agent-descriptors"
 import {
   authorizeSession,
@@ -268,9 +269,8 @@ export function registerTeamRoutes(use: UseFn) {
     const unsubscribe = subscribeToTeam(teamName, () => {
       res.write(`data: ${JSON.stringify({ type: "update" })}\n\n`)
     })
-    const heartbeat = setInterval(() => {
-      res.write(": heartbeat\n\n")
-    }, 15000)
+    res.write(STREAM_HEARTBEAT_FRAME)
+    const heartbeat = setInterval(() => res.write(STREAM_HEARTBEAT_FRAME), STREAM_HEARTBEAT_MS)
 
     req.on("close", () => {
       unsubscribe()

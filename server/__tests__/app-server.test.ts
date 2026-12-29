@@ -306,7 +306,11 @@ describe("app-server shutdown", () => {
     expect(stream.status).toBe(200)
     const reader = stream.body!.getReader()
     await reader.read()
-    const ended = reader.read().then(({ done }) => done, () => true)
+    // Resolves once the stream ends, whatever it still had to say.
+    const ended = (async () => {
+      while (!(await reader.read()).done) { /* a heartbeat */ }
+      return true
+    })().catch(() => true)
 
     await dispose()
 

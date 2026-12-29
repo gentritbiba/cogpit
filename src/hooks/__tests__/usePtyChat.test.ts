@@ -223,7 +223,7 @@ describe("usePtyChat", () => {
     expect(body.sessionId).toBe("e6ab6cc7-cd47-4056-9c5d-52ff33fdabb3")
   })
 
-  it("sets error status on network error", async () => {
+  it("sets error status when a send fails", async () => {
     mockedAuthFetch.mockRejectedValueOnce(new Error("Network failure"))
 
     const { result } = renderHook(() =>
@@ -237,7 +237,7 @@ describe("usePtyChat", () => {
     })
 
     expect(result.current.status).toBe("error")
-    expect(result.current.error).toContain("Delivery could not be confirmed")
+    expect(result.current.error).toBe("Network failure")
   })
 
   it("ignores AbortError without setting error state", async () => {
@@ -354,6 +354,27 @@ describe("usePtyChat", () => {
     }))
   })
 
+  it("holds a message while the connection is down, and hands it back when cancelled", async () => {
+    mockedAuthFetch.mockRejectedValue(new TypeError("Failed to fetch"))
+    const { result } = renderHook(() =>
+      usePtyChat({
+        sessionSource: { dirName: "proj", fileName: "sess.jsonl", watchOffset: 0, loadId: 1 },
+      })
+    )
+
+    let delivery!: Promise<boolean>
+    await act(async () => { delivery = result.current.sendMessage("hello") })
+    expect(result.current.waitingDelivery).not.toBeNull()
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.pendingMessages).toEqual(["hello"])
+
+    await act(async () => { result.current.waitingDelivery!.cancel() })
+    expect(await delivery).toBe(false)
+    expect(result.current.waitingDelivery).toBeNull()
+    expect(result.current.status).toBe("idle")
+    expect(mockedAuthFetch).not.toHaveBeenCalledWith("/api/interrupt-session", expect.anything())
+  })
+
   it("interrupt does nothing without sessionId", () => {
     const { result } = renderHook(() =>
       usePtyChat({ sessionSource: null })
@@ -436,7 +457,7 @@ describe("usePtyChat", () => {
     })
 
     expect(result.current.status).toBe("error")
-    expect(result.current.error).toContain("Delivery could not be confirmed")
+    expect(result.current.error).toBe("Unknown error")
   })
 
   it("uses default error message when response has no error field", async () => {

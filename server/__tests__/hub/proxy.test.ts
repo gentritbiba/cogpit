@@ -9,6 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { WebSocketServer, WebSocket } from "ws"
 
+import { compressionMiddleware } from "../../compression"
 import { createHubProxyHandler, handleHubUpgrade } from "../../hub/proxy"
 import { initDeviceRegistry, addDevice, listDevices, updateDevice, type HubDevice } from "../../hub/registry"
 import { invalidateDeviceToken } from "../../hub/device-client"
@@ -229,6 +230,21 @@ describe("createHubProxyHandler — request rewriting", () => {
     expect(oldTarget.requests).toHaveLength(0)
     expect(newTarget.mintCredentials).toEqual(["Bearer new-user:new-password-456"])
     expect(newTarget.requests).toHaveLength(1)
+  })
+
+  it("lets the device compress for the browser and passes the compressed body on", async () => {
+    const answer = JSON.stringify({ lines: Array.from({ length: 200 }, () => "a transcript line") })
+    const target = track(await makeTarget((req, res) => compressionMiddleware(req, res, () => {
+      res.setHeader("Content-Type", "application/json")
+      res.end(answer)
+    })))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub())
+
+    const response = await fetch(base(hub.port, device.id, "/api/sessions"), { headers: { "accept-encoding": "gzip" } })
+    expect(response.headers.get("content-encoding")).toBe("gzip")
+    expect(Number(response.headers.get("content-length"))).toBeLessThan(answer.length / 4)
+    expect(await response.text()).toBe(answer)
   })
 
   it("strips the hub token query param, injects the device Bearer token, and drops the client Authorization", async () => {

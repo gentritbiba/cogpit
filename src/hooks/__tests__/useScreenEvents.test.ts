@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import { SCREEN_EVENTS_PROBE_MS, SCREEN_EVENTS_RETRY_MS, useScreenEvents } from "@/hooks/useScreenEvents"
+import { STREAM_SILENCE_MS } from "@/lib/streamHeartbeat"
+import { STREAM_HEARTBEAT_EVENT } from "../../../shared/contracts/streamHeartbeat"
 import type { ScreenHostState } from "../../../shared/screen/types"
 
-class MockEventSource {
+class MockEventSource extends EventTarget {
   static CONNECTING = 0
   static CLOSED = 2
   static instances: MockEventSource[] = []
@@ -12,6 +14,7 @@ class MockEventSource {
   onmessage: null | ((event: MessageEvent) => void) = null
   onerror: null | (() => void) = null
   constructor(readonly url: string) {
+    super()
     MockEventSource.instances.push(this)
   }
   close() {
@@ -54,6 +57,20 @@ describe("useScreenEvents", () => {
     expect(latest().url).toBe("/api/screen/events")
     renderHook(() => useScreenEvents("dev_x"))
     expect(latest().url).toBe("/hub/dev_x/api/screen/events")
+  })
+
+  it("reopens a stream whose heartbeats stopped", () => {
+    vi.useFakeTimers()
+    const { unmount } = renderHook(() => useScreenEvents("local"))
+    const dead = latest()
+    dead.dispatchEvent(new MessageEvent(STREAM_HEARTBEAT_EVENT, { data: "{}" }))
+    act(() => vi.advanceTimersByTime(STREAM_SILENCE_MS))
+    expect(dead.closed).toBe(true)
+    expect(MockEventSource.instances).toHaveLength(2)
+    latest().dispatchEvent(new MessageEvent(STREAM_HEARTBEAT_EVENT, { data: "{}" }))
+    unmount()
+    act(() => vi.advanceTimersByTime(STREAM_SILENCE_MS * 4))
+    expect(MockEventSource.instances).toHaveLength(2)
   })
 
   it("follows state events and ignores anything else", () => {

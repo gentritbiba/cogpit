@@ -1,5 +1,5 @@
 import type { ComposerCreated } from "@/lib/composerDraftIdentity"
-import { useState, useCallback, useRef, useEffect } from "react"
+import { useState, useCallback, useMemo, useRef, useEffect } from "react"
 import type { SessionSource } from "@/lib/sessionSource"
 import type { PermissionsConfig } from "@/lib/permissions"
 import { authFetch } from "@/lib/auth"
@@ -47,6 +47,8 @@ export function usePtyChat({ sessionSource, parsedSessionId, cwd, permissions, o
   const [status, setStatus] = useState<PtyChatStatus>("idle")
   const [error, setError] = useState<string | undefined>()
   const [pendingMessages, setPendingMessages] = useState<string[]>([])
+  /** Messages waiting for the connection to come back. */
+  const [waitingCount, setWaitingCount] = useState(0)
 
   // Track active requests per session so concurrent sessions work
   const activeAbortRef = useRef<AbortController | null>(null)
@@ -174,7 +176,10 @@ export function usePtyChat({ sessionSource, parsedSessionId, cwd, permissions, o
         }
 
         const { res, errorMessage, receipt } = await fetchWithModelFallback(
-          (modelOverride) => deliverCommand("/api/send-message", { ...requestBody, model: modelOverride }, abortController.signal),
+          (modelOverride) => deliverCommand("/api/send-message", { ...requestBody, model: modelOverride }, {
+            signal: abortController.signal,
+            onWaiting: (waiting) => setWaitingCount((count) => count + (waiting ? 1 : -1)),
+          }),
           {
             model,
             agentKind,
@@ -237,7 +242,7 @@ export function usePtyChat({ sessionSource, parsedSessionId, cwd, permissions, o
   }, [sessionId, readOnly])
 
   const interrupt = useCallback(() => {
-    activeAbortRef.current?.abort()
+    for (const controller of deliveryControllers.current) controller.abort()
     activeAbortRef.current = null
     sendStopRequest()
     setStatus("idle")
@@ -253,10 +258,13 @@ export function usePtyChat({ sessionSource, parsedSessionId, cwd, permissions, o
     setPendingMessages(prev => prev.slice(count))
   }, [])
 
+  const waitingDelivery = useMemo(() => waitingCount > 0 ? { cancel: disconnect } : null, [waitingCount, disconnect])
+
   return {
     status,
     error,
     pendingMessages,
+    waitingDelivery,
     sendMessage,
     disconnect,
     interrupt,

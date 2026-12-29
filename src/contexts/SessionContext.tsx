@@ -22,6 +22,8 @@ export interface ChatState {
   status: PtyChatStatus
   error: string | undefined
   pendingMessages: string[]
+  /** Set while a message waits for the connection to come back; `cancel` returns it to the composer. */
+  waitingDelivery: { cancel: () => void } | null
   isConnected: boolean
   /** Resolves false when the message was not sent because the session may not be driven here. */
   sendMessage: (

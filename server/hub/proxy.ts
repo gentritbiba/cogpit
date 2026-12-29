@@ -68,7 +68,6 @@ const OUTBOUND_STRIP = new Set([
   "connection",
   "upgrade",
   "keep-alive",
-  "accept-encoding",
   "content-length",
   // Body is fully buffered and re-sent with an explicit content-length; a
   // leftover chunked framing header would contradict it.
@@ -472,8 +471,8 @@ function dispatch(
       const headers = filterResponseHeaders(proxyRes.headers)
       headers["X-Cogpit-Device"] = device.id
       res.writeHead(proxyRes.statusCode || 502, headers)
-      // Raw pipe — no buffering, no compression anywhere in the chain, so SSE
-      // chunks flush straight through.
+      // Raw pipe, no buffering: the device compressed the body for the browser
+      // and flushes each event of a stream, so both go straight through.
       proxyRes.pipe(res)
       proxyRes.on("close", () => {
         if (!res.writableEnded) res.end()

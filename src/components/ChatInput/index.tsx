@@ -171,7 +171,7 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
     promptSuggestion,
     signInEndsAt,
   } = useSessionControls()
-  const { chat: { status, error, isConnected, sendMessage: onSend, interrupt: onInterrupt } } = useSessionChatContext()
+  const { chat: { status, error, waitingDelivery, isConnected, sendMessage: onSend, interrupt: onInterrupt } } = useSessionChatContext()
   const canInterrupt = isConnected || isLive
 
   const [text, setText] = useState(initial.text)
@@ -622,6 +622,12 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
         {signInHelp && <AgentSignInCard target={signInTarget} className="mb-2" onDismiss={() => setSignInHelp(false)} />}
         {signInEndsAt && signInEndsAt !== dismissedSignInEnd && !signInHelp && (
           <AgentSignInEndingNotice target={signInTarget} endsAt={signInEndsAt} className="mb-2" onDismiss={() => setDismissedSignInEnd(signInEndsAt)} />
+        )}
+        {waitingDelivery && (
+          <div role="status" className="motion-enter mb-2 flex items-center gap-2 px-2 text-xs text-muted-foreground">
+            <span className="flex-1">Can’t connect right now. Your message will send when the connection is back.</span>
+            <Button type="button" variant="ghost" size="xs" onClick={waitingDelivery.cancel}>Cancel</Button>
+          </div>
         )}
         <ContextChips items={context} attachments={images} onRemove={removeContext} onOpenQuoteSource={openQuoteSource} className="mb-2" />
         {contextError && (
