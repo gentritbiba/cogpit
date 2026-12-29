@@ -1,3 +1,4 @@
+import { splitInstanceDirName } from "../../shared/session/instances"
 import { useState } from "react"
 import { TerminalSquare } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -60,7 +61,7 @@ export function AppDock({
     <>
       {/* The scan sees every agent process on the machine; before any session it can only be another app's. */}
       {(!inventory || inventory.sessions.length > 0) && <LeakIndicator onReview={() => setMonitorOpen(true)} />}
-      <TokenUsageIndicator agentKind={activeAgentKind} />
+      <TokenUsageIndicator agentKind={activeAgentKind} instanceId={splitInstanceDirName(sessionSource?.dirName).instanceId} />
       <DeviceSwitcher />
       <UpdatesMenu />
       {onToggleTerminal && (

@@ -53,7 +53,7 @@ export function refreshAgentAvailability(): Promise<void> {
 export function replaceAgentAvailability(info: ProviderUpdateInfo, scope: string): void {
   const current = snapshots.get(scope)
   if (!current) return
-  snapshots.set(scope, current.map((entry) => (entry.provider === info.provider ? info : entry)))
+  snapshots.set(scope, current.map((entry) => (entry.provider === info.provider ? { ...info, defaultAccountId: info.defaultAccountId ?? entry.defaultAccountId } : entry)))
   notify()
 }
 
@@ -83,6 +83,16 @@ export function agentAvailability(
   return snapshot?.find((entry) => entry.provider === kind)
 }
 
+/**
+ * The account a new session of the agent gets unless another is chosen, or
+ * undefined until the server has answered. "default" is the system login, the
+ * only account of a server too old to name one.
+ */
+export function knownDefaultAccount(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): string | undefined {
+  const info = agentAvailability(snapshot, kind)
+  return info && (info.defaultAccountId ?? "default")
+}
+
 /** False only when the server has answered and found nothing to run; unknown counts as installed. */
 export function isAgentInstalled(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
   return agentAvailability(snapshot, kind)?.installed ?? true
@@ -93,7 +103,8 @@ export function isAgentInstalled(snapshot: readonly ProviderUpdateInfo[] | null,
  * answered that nothing can run it, or that its account is signed out.
  */
 export function isAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
-  return isAgentInstalled(snapshot, kind) && agentAvailability(snapshot, kind)?.signedIn !== false
+  const info = agentAvailability(snapshot, kind)
+  return isAgentInstalled(snapshot, kind) && (info?.signedIn !== false || knownDefaultAccount(snapshot, kind) !== "default")
 }
 
 /** The agents the server says are set up, in display order; none until it has answered. */

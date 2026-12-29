@@ -1,169 +1,107 @@
 import { useState } from "react"
-import { Loader2, Users } from "lucide-react"
-
+import { Archive, LogIn, Plus, RefreshCw, Users } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
-import { Field, FieldDescription } from "@/components/ui/field"
-import { useAgentAccounts, type AccountSwitchOutcome } from "@/hooks/useAgentAccounts"
-import { cn } from "@/lib/utils"
-import type { AccountUsageWindow, AgentAccount } from "../../../shared/contracts/agentAccounts"
-import { descriptorFor } from "../../../shared/session/agent-descriptors"
-import type { AgentKind } from "../../../shared/session/types"
+import { FieldDescription } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { updateAccount, useAgentAccounts } from "@/hooks/useAgentAccounts"
+import { startAgentSignIn, useCanRunSignIn, useSignInCommand } from "@/lib/agents/signIn"
+import { AccountDetails, AccountLimits } from "../AccountDetails"
+import { descriptorFor, type AgentKind } from "../../../shared/session/agent-descriptors"
 import { SectionTrigger } from "./SectionTrigger"
 
-interface AccountSectionProps {
+export function AccountSection({ kind, disabled, onSignInStarted }: {
   kind: AgentKind
-  /** Read-only view: the list still shows, switching does not. */
   disabled: boolean
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  token_expired: "Token expired",
-  relogin_required: "Login needed",
-  no_credentials: "No credentials",
-  keychain_unavailable: "Keychain locked",
-  foreign_credential: "Credential mismatch",
-  api_key: "API key",
-  unavailable: "Usage unavailable",
-}
-
-function accountName(account: AgentAccount): string {
-  return account.alias ?? account.email
-}
-
-function UsageMeter({ label, window }: { label: string; window: AccountUsageWindow | null }) {
-  if (!window) return null
-  const heavy = window.pct >= 80
-  return (
-    <span
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
-      title={window.resetsIn ? `${label} window resets in ${window.resetsIn}` : undefined}
-    >
-      <span className="w-5">{label}</span>
-      <span className="relative h-1 w-16 overflow-hidden rounded-full bg-muted">
-        <span
-          className={cn("absolute inset-y-0 left-0 rounded-full", heavy ? "bg-destructive" : "bg-primary")}
-          style={{ width: `${window.pct}%` }}
-        />
-      </span>
-      <span className="tabular-nums">{Math.round(window.pct)}%</span>
-    </span>
-  )
-}
-
-function sentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`
-}
-
-function outcomeText(outcome: AccountSwitchOutcome, displayName: string): string {
-  if (outcome.kind === "failed") return `Switch failed: ${outcome.error}`
-  const { result } = outcome
-  const parts = [sentence(result.message)]
-  if (result.switched) {
-    parts.push(result.credentialStore === "keychain"
-      ? `Running ${displayName} sessions pick it up within about 30 seconds; restart one to apply it immediately.`
-      : `New messages in ${displayName} use it from now on.`)
-  }
-  return [...parts, ...result.warnings.map(sentence)].join(" ")
-}
-
-/**
- * The logins an agent's account switcher manages, with a one-click switch.
- * Renders nothing when no switcher is installed — an empty picker would only
- * advertise a tool the user does not have.
- */
-export function AccountSection({ kind, disabled }: AccountSectionProps) {
+  onSignInStarted?: () => void
+}) {
   const { displayName } = descriptorFor(kind)
-  const { report, switchingSlot, outcome, switchTo } = useAgentAccounts(kind)
   const [open, setOpen] = useState(false)
+  const { report, error, refresh } = useAgentAccounts(kind, open)
+  const [label, setLabel] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState("")
+  const [manual, setManual] = useState<string | null>(null)
+  const canRun = useCanRunSignIn()
+  const command = useSignInCommand({ kind, instanceId: manual === "default" ? null : manual })
+  const accounts = report?.accounts ?? []
+  const active = accounts.find((item) => item.id === report?.defaultId)
+  const count = accounts.filter((item) => !item.retired).length
+  const editable = report?.administer && !disabled
 
-  if (report === null || report.status === "missing") return null
+  function signIn(id: string) {
+    if (canRun && startAgentSignIn({ kind, instanceId: id === "default" ? null : id })) onSignInStarted?.()
+    else setManual(id)
+  }
 
-  const accounts = report.status === "ok" ? report.accounts : []
-  const active = accounts.find((account) => account.active) ?? null
-  const summary = report.status === "error"
-    ? "Unavailable"
-    : active
-      ? `${accountName(active)} · ${accounts.length} account${accounts.length === 1 ? "" : "s"}`
-      : `${accounts.length} account${accounts.length === 1 ? "" : "s"}`
+  async function change(action: Parameters<typeof updateAccount>[1], value: string) {
+    setBusy(true)
+    setProblem("")
+    setManual(null)
+    try {
+      if (action === "create" && accounts.some((item) => item.label.toLowerCase() === value.toLowerCase())) {
+        throw new Error("Choose a different account name.")
+      }
+      const result = await updateAccount(kind, action, value)
+      if (result.instance) {
+        setLabel("")
+        signIn(result.instance.id)
+      }
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : "Unable to update account")
+    } finally {
+      setBusy(false)
+    }
+  }
 
+  if (!report && !error) return null
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-2">
-      <SectionTrigger icon={Users} title={`${displayName} accounts`} summary={summary} open={open} />
-
-      <CollapsibleContent>
-        <Field>
-          <FieldDescription>
-            {report.status === "ok" && `Logins managed by ${report.tool}${report.version ? ` ${report.version}` : ""}. `}
-            Switching changes which login {displayName} sessions authenticate with.
-          </FieldDescription>
-
-          {report.status === "error" ? (
-            <p className="text-xs text-destructive" role="alert">{report.error}</p>
-          ) : (
-            <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
-              {accounts.map((account) => {
-                const switching = switchingSlot === account.slot
-                const status = STATUS_LABELS[account.usageStatus]
-                return (
-                  <li key={account.slot} className="flex items-center gap-3 px-3 py-2">
-                    <span className="w-5 shrink-0 text-xs tabular-nums text-muted-foreground">{account.slot}</span>
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="truncate text-sm font-medium">{accountName(account)}</span>
-                        {account.alias && (
-                          <span className="truncate text-xs text-muted-foreground">{account.email}</span>
-                        )}
-                        {account.active && <Badge>Active</Badge>}
-                        {account.disabled && <Badge variant="outline">Disabled</Badge>}
-                        {status && <Badge variant="destructive">{status}</Badge>}
-                      </div>
-                      {account.organization && (
-                        <span className="truncate text-xs text-muted-foreground">{account.organization}</span>
-                      )}
-                      {account.usage && (
-                        <div className="flex flex-wrap gap-x-4 gap-y-1">
-                          <UsageMeter label="5h" window={account.usage.fiveHour} />
-                          <UsageMeter label="7d" window={account.usage.sevenDay} />
-                        </div>
-                      )}
-                    </div>
-                    {!disabled && !account.active && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={switchingSlot !== null}
-                        onClick={() => switchTo(account.slot)}
-                        aria-label={`Switch to ${accountName(account)}`}
-                      >
-                        {switching ? (
-                          <>
-                            <Loader2 data-icon="inline-start" className="size-3.5 animate-spin" />
-                            Switching…
-                          </>
-                        ) : (
-                          "Switch"
-                        )}
-                      </Button>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-
-          {outcome && (
-            <p
-              className={cn("text-xs", outcome.kind === "failed" ? "text-destructive" : "text-muted-foreground")}
-              aria-live="polite"
-              role={outcome.kind === "failed" ? "alert" : "status"}
-            >
-              {outcomeText(outcome, displayName)}
-            </p>
-          )}
-        </Field>
+      <SectionTrigger icon={Users} title={`${displayName} accounts`} open={open}
+        summary={active ? `${active.label} · ${count} account${count === 1 ? "" : "s"}` : "Unavailable"} />
+      <CollapsibleContent className="flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <FieldDescription>New sessions use the default unless you choose another account. Open sessions keep their login.</FieldDescription>
+          <Button variant="ghost" size="icon-xs" type="button" aria-label="Refresh accounts" onClick={refresh}><RefreshCw /></Button>
+        </div>
+        {report && <ul className="divide-y rounded-lg border">
+          {accounts.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+              <div className="flex min-w-32 flex-1 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="truncate text-sm font-medium" title={item.label}>{item.label}</span>
+                  <AccountLimits usage={item.usage} />
+                  {item === active && <Badge>Default</Badge>}
+                  {item.retired && <Badge variant="outline">Archived</Badge>}
+                </div>
+                <AccountDetails account={item} />
+              </div>
+              {editable && (item.retired
+                ? <Button type="button" variant="outline" size="xs" disabled={busy} onClick={() => void change("restore", item.id)}>Restore</Button>
+                : <div className="flex items-center gap-1">
+                  {item !== active && <Button type="button" size="xs" variant="outline" disabled={busy} aria-label={`Make ${item.label} default`} onClick={() => void change("switch", item.id)}>Make default</Button>}
+                  <Button type="button" variant="ghost" size="xs" disabled={busy} aria-label={`Sign in to ${item.label}`} onClick={() => signIn(item.id)}><LogIn /> Sign in</Button>
+                  {item !== active && item.id !== "default" && <Button type="button" variant="ghost" size="icon-xs" disabled={busy} aria-label={`Archive ${item.label}`} title="Archive account and keep history" onClick={() => void change("remove", item.id)}><Archive /></Button>}
+                </div>)}
+            </li>
+          ))}
+        </ul>}
+        {editable && <div className="flex gap-2">
+          <Input aria-label="Account name" placeholder="Account name, e.g. Work" maxLength={80} value={label}
+            onChange={(event) => setLabel(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault()
+                if (!busy && label.trim()) void change("create", label.trim())
+              }
+            }} />
+          <Button type="button" size="sm" disabled={busy || !label.trim()} onClick={() => void change("create", label.trim())}>
+            <Plus /> Add account
+          </Button>
+        </div>}
+        {manual && <FieldDescription>Run this in a terminal on this computer to sign in.<code className="block select-all break-all">{command ?? "Loading sign-in command…"}</code></FieldDescription>}
+        {(problem || error) && <p role="alert" className="text-xs text-destructive">{problem || error}</p>}
       </CollapsibleContent>
     </Collapsible>
   )

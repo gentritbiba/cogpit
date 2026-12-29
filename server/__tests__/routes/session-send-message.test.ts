@@ -158,6 +158,7 @@ vi.mock("../../lib/durableSend", async (importOriginal) => ({
 import type { UseFn, Middleware } from "../../helpers"
 import { dirs } from "../../dirs"
 import { readSessionConfig, sessionConfigKey, updateSessionConfig } from "../../lib/sessionConfigStore"
+import { EXPECTED_ACCOUNT_HEADER } from "../../../shared/contracts/identity"
 import { registerSessionSendRoutes } from "../../routes/session-send"
 import { codexRuntime } from "../../agents/codexRuntime"
 import { subscribe, type StreamBusEvent } from "../../lib/streamBus"
@@ -532,6 +533,17 @@ describe("/api/send-message SDK resume cwd", () => {
     await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
     expect(res._getData()).toMatchObject({ receipt: { id: "command-0001", intent: expected } })
     expect(res.statusCode).toBe(202)
+  })
+
+  it("sends nothing for another account than the one it was meant to come from", async () => {
+    const { req, res, next, sendBody } = createMockReqRes("POST", JSON.stringify({ sessionId: "sess-1", message: "hi", commandId: "command-0001" }))
+    Object.assign(req, { headers: { [EXPECTED_ACCOUNT_HEADER]: "u_alice" } })
+    mockAdmitSessionCommand.mockClear()
+    getHandler("/api/send-message")(req as never, res as never, next)
+    sendBody()
+    await vi.waitFor(() => expect(res.end).toHaveBeenCalled())
+    expect(res.statusCode).toBe(409)
+    expect(mockAdmitSessionCommand).not.toHaveBeenCalled()
   })
 
   it("derives cwd from session metadata when the request omits cwd", async () => {

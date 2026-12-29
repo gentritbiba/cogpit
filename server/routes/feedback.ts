@@ -1,20 +1,13 @@
-import type { IncomingMessage } from "node:http"
 import { arch, release, type } from "node:os"
 import { MAX_FEEDBACK_BYTES, parseFeedback } from "../../packages/telemetry-ingest/src/feedbackContract"
-import { EXPECTED_ACCOUNT_HEADER } from "../../shared/contracts/identity"
 import { isFeedbackChoice } from "../../shared/contracts/telemetry"
 import { isRecord } from "../../shared/objects"
-import { getRequestPrincipal } from "../edition"
 import { sendJson, withJsonBody, type UseFn } from "../http"
+import { accountChanged } from "../lib/expectedAccount"
 import { recordTelemetry, usageDataEnabled } from "../telemetry"
 import { getAppVersion } from "./hello"
 
 const endpoint = "https://telemetry.cogpit.dev/v1/feedback"
-
-function accountChanged(req: IncomingMessage) {
-  const expected = req.headers[EXPECTED_ACCOUNT_HEADER]
-  return expected !== undefined && expected !== getRequestPrincipal(req)?.userId
-}
 
 function systemLabel() {
   const version = release().match(/^\d+(?:\.\d+)?/)?.[0]

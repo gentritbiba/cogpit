@@ -277,6 +277,32 @@ session MCP tools use the same dispatcher and SessionHost authorization. Native
 transcripts stay in the agent stores; account instances qualify their identities
 and execute their runtimes in separate workers.
 
+## Weak connections
+
+A browser may reach its machine over a tunnel or a phone's signal, so:
+
+- `server/compression.ts` gzips JSON, text and event streams. Each event is flushed as it
+  is written. The hub proxy forwards the browser's `Accept-Encoding` and pipes the
+  device's compressed bytes through, except between a browser on the hub's own machine
+  and a device it reaches directly.
+- `server/hub/directLink.ts` finds the direct route to a tunnelled device on the same
+  network, over the TLS that `server/directAccess.ts` adds to the server's port. A device
+  running on Bun offers none and keeps its registered address.
+- A stream that replays a file waits for a slow reader with `drained`
+  (`server/lib/drained.ts`).
+- Every event stream writes `STREAM_HEARTBEAT_FRAME` on connect and every
+  `STREAM_HEARTBEAT_MS` (`shared/contracts/streamHeartbeat.ts`). A client follows its
+  `EventSource` with `StreamHeartbeat` (`src/lib/streamHeartbeat.ts`) and reconnects when
+  the beats stop, which is how it notices a connection that died without an error.
+- `deliverCommand` (`src/lib/commandDelivery.ts`) keeps a command until the connection is
+  back, under one durable command id, for up to `DELIVERY_PATIENCE_MS`. Before it
+  repeats one, it reads from a remote machine's `/api/hello` that repeats are taken once
+  (`sessionApi` 2 for messages, `answerReceipts` for answers). `sendInOrder` keeps a
+  session's messages in the order they were written; an answer to a question does not wait
+  for them. Both are pinned to the machine and account they started on: the hub and the
+  command routes refuse them for another account (`server/lib/expectedAccount.ts`).
+  `DeviceRoot` remounts a recovered machine's app only after `deliveriesSettled`.
+
 ## Screen control
 
 A person or an agent can see a computer's screen and drive its mouse and keyboard

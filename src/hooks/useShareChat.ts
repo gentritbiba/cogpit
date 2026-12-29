@@ -56,6 +56,7 @@ export function useShareChat(): ChatState {
     status,
     error,
     pendingMessages,
+    waitingDelivery: null,
     isConnected: status === "connected",
     sendMessage,
     interrupt,

@@ -246,6 +246,20 @@ describe("new", () => {
     expect(out(output)).toEqual({ sessionId: "child-1", dirName: "-work-app", next: "cogpit-session wait child-1" })
   })
 
+  it("lists local accounts and defaults for a child without exposing paths", async () => {
+    const store = orchestrationStore()
+    store.putInstance({ agent: "codex", id: "work", label: "Work", homeDir: "/private", createdAt: 1 })
+    store.setDefaultAccount("codex", "work")
+    const result = await run(["accounts", "--agent", "codex"])
+    expect(out(result)).toEqual([{ agent: "codex", administer: true, defaultId: "work", accounts: [
+      { id: "default", label: "System login" }, { id: "work", label: "Work" },
+    ] }])
+    await run(["new", "review", "--agent", "codex", "--account", "work"])
+    expect(mocks.local.create).toHaveBeenCalledWith(expect.objectContaining({ instanceId: "work" }))
+    expect((await run(["new", "review", "--agent", "codex", "--account", "missing"])).exitCode).toBe(EXIT.error)
+    expect((await run(["accounts", "--usage"], { admin: false })).exitCode).toBe(EXIT.error)
+  })
+
   it("runs a configured instance in bypass mode too, and only ACP supervised", async () => {
     await run(["new", "hi", "--instance", "account-2"])
     expect(mocks.local.create).toHaveBeenLastCalledWith(expect.objectContaining({ instanceId: "account-2", mode: "bypassPermissions" }))

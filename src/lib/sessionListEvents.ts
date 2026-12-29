@@ -6,6 +6,7 @@
 
 import { authFetch } from "@/lib/auth"
 import { getActiveDeviceScope, getActiveIdentity, withBase } from "@/lib/device"
+import { StreamHeartbeat } from "@/lib/streamHeartbeat"
 import {
   SESSION_LIST_EVENTS_PATH,
   SESSION_LIST_VERSION_EVENT,
@@ -38,6 +39,7 @@ class ListEventsOwner {
   private attempts = 0
   private timer: ReturnType<typeof setTimeout> | undefined
   private probe: AbortController | null = null
+  private readonly heartbeat = new StreamHeartbeat(() => this.connect())
 
   constructor(private readonly key: string, private readonly url: string) {
     if (typeof EventSource === "undefined") this.availability = "missing"
@@ -61,9 +63,12 @@ class ListEventsOwner {
 
   private connect(): void {
     if (this.stopped) return
+    clearTimeout(this.timer)
+    this.probe?.abort()
     this.source?.close()
     const source = new EventSource(this.url)
     this.source = source
+    this.heartbeat.follow(source)
     source.addEventListener("open", () => {
       this.attempts = 0
       if (source !== this.source || this.availability !== "refused") return
@@ -78,6 +83,7 @@ class ListEventsOwner {
     source.addEventListener("error", () => {
       // While CONNECTING the browser reconnects on its own; CLOSED means it gave up.
       if (source !== this.source || source.readyState !== EventSource.CLOSED) return
+      this.heartbeat.stop()
       void this.recover(source)
     })
   }
@@ -118,6 +124,7 @@ class ListEventsOwner {
     this.stopped = true
     clearTimeout(this.timer)
     this.probe?.abort()
+    this.heartbeat.stop()
     this.source?.close()
     this.source = null
     if (owners.get(this.key) === this) owners.delete(this.key)

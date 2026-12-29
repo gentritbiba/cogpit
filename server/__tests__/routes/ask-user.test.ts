@@ -4,6 +4,7 @@ import { registerAskUserRoutes, type QuestionRuntimes } from "../../routes/ask-u
 import { normalizeCopilotQuestion } from "../../agents/copilotRuntime"
 import { AgentRuntimeError, type AgentRuntime } from "../../agents/runtimeTypes"
 import type { CopilotPendingUserInput } from "../../agents/copilotTransport"
+import { EXPECTED_ACCOUNT_HEADER } from "../../../shared/contracts/identity"
 import { descriptorFor, type AgentKind } from "../../../shared/session/agent-descriptors"
 import type { UseFn, Middleware } from "../../helpers"
 import type { IncomingMessage } from "node:http"
@@ -95,6 +96,7 @@ function makeReqRes(body: string, method = "POST") {
   const req = {
     method,
     url: "/api/ask-user-answer",
+    headers: {} as Record<string, string>,
     on: (event: string, cb: (chunk: string) => void) => {
       if (!listeners[event]) listeners[event] = []
       listeners[event].push(cb)
@@ -124,11 +126,11 @@ function makeReqRes(body: string, method = "POST") {
   return { req, res, next, simulate }
 }
 
-async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string) {
-  const handler = buildHandler("/api/ask-user-answer", runtimes)
+async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string, headers: Record<string, string> = {}, handler = buildHandler("/api/ask-user-answer", runtimes)) {
   const { req, res, next, simulate } = makeReqRes(
     typeof body === "string" ? body : JSON.stringify(body),
   )
+  Object.assign(req.headers, headers)
   if (guestOf) markShareGuestRequest(req as unknown as IncomingMessage, guestOf)
   handler(
     req as Parameters<Middleware>[0],
@@ -142,6 +144,37 @@ async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string)
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe("POST /api/ask-user-answer", () => {
+  it("gives a running turn a repeated answer once, though it has asked its next question", async () => {
+    const answerQuestion = vi.fn(async () => TAKEN_BY_TURN)
+    const runtimes = registryOf({ copilot: fakeRuntime("copilot", { answerQuestion }) }, "copilot")
+    const handler = buildHandler("/api/ask-user-answer", runtimes)
+    const answer = (commandId: string, answers: string) => post(runtimes, { sessionId: "s", toolUseId: "q1", answers, commandId }, undefined, {}, handler)
+
+    for (const { res } of await Promise.all([answer("command-1", "Yes"), answer("command-1", "Yes")])) expect(res._getStatus()).toBe(200)
+    expect((await answer("command-1", "Yes")).res._getData()).toEqual({ ok: true })
+    expect(answerQuestion).toHaveBeenCalledTimes(1)
+
+    expect((await answer("command-1", "No")).res._getStatus()).toBe(409)
+    await answer("command-2", "Yes")
+    expect(answerQuestion).toHaveBeenCalledTimes(2)
+  })
+
+  it("gives a repeated answer that never arrived before only to the question it names", async () => {
+    const answerQuestion = vi.fn(async () => null)
+    const runtimes = registryOf({ copilot: fakeRuntime("copilot", { answerQuestion }) }, "copilot")
+    const { res } = await post(runtimes, { sessionId: "copilot-1", toolUseId: "q1", answers: "Yes", commandId: "c1", repeated: true })
+    expect(answerQuestion).toHaveBeenCalledWith("copilot-1", "q1", "Yes", undefined, true)
+    expect(res._getStatus()).toBe(404)
+  })
+
+  it("answers nothing for another account than the one it was meant to come from", async () => {
+    const runtime = fakeRuntime("claude", { answerQuestion: vi.fn(async () => TAKEN_BY_TURN) })
+    const { res } = await post(registryOf({ claude: runtime }), { sessionId: "s", toolUseId: "t", answers: "Yes" }, undefined, { [EXPECTED_ACCOUNT_HEADER]: "u_alice" })
+    expect(res._getStatus()).toBe(409)
+    expect(res._getData()).toMatchObject({ code: "ACCOUNT_CHANGED" })
+    expect(runtime.answerQuestion).not.toHaveBeenCalled()
+  })
+
   it.each<AgentKind>(["claude", "codex", "copilot"])(
     "answers through the %s runtime that owns the session",
     async (kind) => {

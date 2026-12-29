@@ -13,10 +13,13 @@ vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
 import {
   _resetAgentAvailabilityForTests,
   chooseAgent,
+  knownDefaultAccount,
   isAgentSetUp,
   loadAgentAvailability,
   readAgentAvailability,
+  agentAvailabilityScope,
   refreshAgentAvailability,
+  replaceAgentAvailability,
   setUpAgents,
   useAgentAvailability,
 } from "@/lib/agents/availability"
@@ -177,5 +180,12 @@ describe("loadAgentAvailability", () => {
     expect(settled).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(settled).toHaveBeenCalledExactlyOnceWith(null)
+  })
+
+  it("keeps the default account when an update's result does not name it", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
+    await refreshAgentAvailability()
+    replaceAgentAvailability(makeProviderUpdateInfo({ provider: "claude" }), agentAvailabilityScope())
+    expect(knownDefaultAccount(readAgentAvailability(), "claude")).toBe("work")
   })
 })

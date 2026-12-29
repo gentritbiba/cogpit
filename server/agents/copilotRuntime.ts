@@ -269,9 +269,10 @@ function matchingInput(
   pending: CopilotPendingUserInput[],
   questionId: string,
   answers: UserQuestionAnswers,
+  exact = false,
 ): CopilotPendingUserInput | undefined {
-  const exact = pending.find((input) => input.requestId === questionId)
-  if (exact) return exact
+  const named = pending.find((input) => input.requestId === questionId)
+  if (named || exact) return named
   if (typeof answers === "object" && !Array.isArray(answers)) {
     const byQuestion = pending.find((input) => Object.hasOwn(answers, input.question))
     if (byQuestion) return byQuestion
@@ -508,11 +509,12 @@ export const copilotRuntime: AgentRuntime = {
     return true
   },
 
-  async answerQuestion(sessionId, questionId, answers) {
+  async answerQuestion(sessionId, questionId, answers, _unanswered, exact) {
     const pending = matchingInput(
       transport.getPendingUserInputs(sessionId),
       questionId,
       answers,
+      exact,
     )
     if (!pending) {
       if (transport.isSessionActive(sessionId)) return null

@@ -43,7 +43,7 @@ const task: AutomationTask = {
 
 beforeEach(() => {
   mocks.allowed = true; mocks.tasks = []; mocks.runs = []; mocks.instances = []
-  mocks.providerUpdates.mockReset().mockResolvedValue([])
+  mocks.providerUpdates.mockReset().mockResolvedValue([makeProviderUpdateInfo({ provider: "claude" })])
   _resetAgentAvailabilityForTests()
   mocks.fetchRuns.mockReset().mockImplementation(async () => mocks.runs)
   mocks.save.mockReset().mockResolvedValue({ task, webhookSecret: "whsec_abc" })
@@ -56,6 +56,33 @@ describe("scheduled tasks panel", () => {
     render(<AutomationsPanel {...props} />)
     expect(screen.getByRole("status").textContent).toMatch(/host-file and terminal access/)
     expect(screen.queryByRole("button", { name: /New task/ })).toBeNull()
+  })
+
+  it("binds a new task to the default account and leaves a saved one with its own", async () => {
+    mocks.providerUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
+    mocks.instances = [{ id: "work", agent: "claude", label: "Work" }]
+    mocks.tasks = [task]
+    const user = userEvent.setup()
+    render(<AutomationsPanel {...props} />)
+    await user.click(screen.getByRole("button", { name: /New task/ }))
+    await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("Account").value).toBe("work"))
+    await user.type(screen.getByLabelText("Name"), "Nightly")
+    await user.type(screen.getByLabelText("What the session should do"), "Triage.")
+    await user.click(screen.getByRole("button", { name: "Create task" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+    expect(mocks.save.mock.calls[0]![0]).toMatchObject({ provider: { agent: "claude", instanceId: "work" } })
+  })
+
+  it("does not save under an account it cannot name", async () => {
+    mocks.providerUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
+    const user = userEvent.setup()
+    render(<AutomationsPanel {...props} />)
+    await user.click(screen.getByRole("button", { name: /New task/ }))
+    const account = screen.getByLabelText<HTMLSelectElement>("Account")
+    await waitFor(() => expect(account.selectedOptions[0]).toHaveTextContent("Checking account…"))
+    expect(screen.getByRole("button", { name: "Create task" })).toBeDisabled()
+    await user.selectOptions(account, "System login")
+    expect(screen.getByRole("button", { name: "Create task" })).toBeEnabled()
   })
 
   it("creates a task with a project-derived folder and shows its webhook secret once", async () => {

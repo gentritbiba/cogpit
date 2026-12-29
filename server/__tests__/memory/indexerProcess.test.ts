@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { EventEmitter } from "node:events"
 import { fork, type ChildProcess } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -47,6 +48,17 @@ describe("the indexing process", { timeout: 30_000 }, () => {
     expect(index.counts()).toEqual({ pendingFiles: 0, pendingEmbeddings: 0 })
     await index.reloadEmbeddings()
     expect(index.embedder()).toBeNull()
+  })
+
+  it("starts where a child's channel cannot be unreferenced, as under Bun", async () => {
+    const child = Object.assign(new EventEmitter(), { channel: {}, connected: false, unref: vi.fn(), send: vi.fn(), kill: vi.fn() })
+    expect(() => startIndexerProcess({
+      dir: "/unused",
+      answers: { listFiles: async () => [], title: async () => null },
+      onSynced: () => {},
+      spawn: () => child as unknown as ChildProcess,
+    })).not.toThrow()
+    expect(child.unref).toHaveBeenCalledOnce()
   })
 
   it("starts again after a crash, and not after it was stopped", async () => {

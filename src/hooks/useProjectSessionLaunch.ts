@@ -1,8 +1,8 @@
-import { splitInstanceDirName } from "../../shared/session/instances"
+import { instanceDirName, splitInstanceDirName } from "../../shared/session/instances"
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react"
 import { toast } from "sonner"
 import { useNewSession } from "@/hooks/useNewSession"
-import { chooseAgent, isAgentSetUp, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
+import { chooseAgent, isAgentSetUp, knownDefaultAccount, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
 import { fetchStartFolder } from "@/lib/folders"
 import { dirNameToPath } from "@/lib/format"
 import { loadProjects } from "@/lib/projectsStore"
@@ -27,6 +27,8 @@ interface UseProjectSessionLaunchOptions {
   defaultAgentKind: AgentKind
   pendingDirName: string | null
   pendingCwd: string | null
+  /** The default account of the pending session's agent, as its account list says. */
+  listedDefaultAccount?: string
   model: string
   effort: string
   contextWindowTokens?: number | null
@@ -49,6 +51,7 @@ export function useProjectSessionLaunch({
   defaultAgentKind,
   pendingDirName,
   pendingCwd,
+  listedDefaultAccount,
   model,
   effort,
   contextWindowTokens,
@@ -131,20 +134,35 @@ export function useProjectSessionLaunch({
   }, [sessions])
 
   /** The account and folder the pending session was begun in, to return to when its provider is switched back. */
-  const [begunIn, setBegunIn] = useState<{ dirName: string; folder?: string } | null>(null)
+  const [begunIn, setBegunIn] = useState<{ dirName: string; folder?: string; accountId?: string } | null>(null)
+
+  /** The pending session was begun before anything said which account its agent defaults to. */
+  const [accountUnknown, setAccountUnknown] = useState(false)
+
+  /** Opens the draft under an account: the chosen one, else the agent's default as far as the server has said it. */
+  const beginUnder = useCallback((nativeDirName: string, folder: string | undefined, accountId: string | undefined) => {
+    const id = accountId ?? knownDefaultAccount(readAgentAvailability(), agentKindForDirName(nativeDirName))
+    const dirName = instanceDirName(id ?? "default", nativeDirName)
+    beginNewSession(dirName, folder, id === "default")
+    setAccountUnknown(id === undefined)
+    return dirName
+  }, [beginNewSession])
 
   /**
    * Resolves whether it started: not when the user moved on while it was
    * worked out, nor, with `needsAgent`, when no agent could take its message.
    */
-  const handleStartNewSession = useCallback(async (dirName: string, cwd?: string, needsAgent = false): Promise<boolean> => {
+  const handleStartNewSession = useCallback(async (dirName: string, cwd?: string, needsAgent = false, accountId?: string): Promise<boolean> => {
     const isCurrent = claimStart()
     const resolved = await resolveStart(dirName, cwd, needsAgent)
     if (!isCurrent() || (needsAgent && !resolved.ready)) return false
-    setBegunIn(resolved)
-    beginNewSession(resolved.dirName, resolved.folder)
+    const { instanceId, nativeDirName } = splitInstanceDirName(resolved.dirName)
+    // An account belongs to its agent: one that fell back to another agent starts under that one's default.
+    const sameAgent = agentKindForDirName(resolved.dirName) === agentKindForDirName(dirName)
+    const chosen = instanceId !== "default" ? instanceId : sameAgent ? accountId : undefined
+    setBegunIn({ dirName: beginUnder(nativeDirName, resolved.folder, chosen), folder: resolved.folder, accountId: chosen })
     return true
-  }, [beginNewSession, claimStart, resolveStart])
+  }, [beginUnder, claimStart, resolveStart])
 
   const handleStartNewFolder = useCallback((cwd: string) => {
     const dirName = projectDirNameFor(defaultAgentKind, cwd)
@@ -160,10 +178,20 @@ export function useProjectSessionLaunch({
     return await handleStartNewSession(projectDirNameFor(defaultAgentKind, folder), folder) ? "started" : "moved-on"
   }, [claimStart, defaultAgentKind, handleStartNewSession])
 
-  const { creatingSession } = newSession
-  const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind) => {
+  const { creatingSession, createError } = newSession
+  useEffect(() => {
+    if (!accountUnknown || !listedDefaultAccount || !pendingDirName || creatingSession || createError) return
+    beginUnder(splitInstanceDirName(pendingDirName).nativeDirName, pendingCwd ?? undefined, listedDefaultAccount)
+  }, [accountUnknown, listedDefaultAccount, pendingDirName, pendingCwd, creatingSession, createError, beginUnder])
+
+  const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind, accountId?: string) => {
     if (!pendingDirName || creatingSession) return
     const isCurrent = claimStart()
+    // Another account of the same agent needs nothing looked up, so a message sent right after already goes under it.
+    if (accountId !== undefined && pendingCwd !== null && agentKindForDirName(pendingDirName) === agentKind) {
+      beginUnder(splitInstanceDirName(pendingDirName).nativeDirName, pendingCwd, accountId)
+      return
+    }
     const folder = pendingCwd
       ?? await projectPathOf(pendingDirName)
       ?? (descriptorForDirName(pendingDirName).dirName.lossy ? null : dirNameToPath(pendingDirName))
@@ -173,11 +201,10 @@ export function useProjectSessionLaunch({
       return
     }
     const origin = begunIn
-    const dirName = origin?.folder === folder && agentKindForDirName(origin.dirName) === agentKind
-      ? origin.dirName
-      : await dirNameFor(agentKind, folder)
-    if (isCurrent()) beginNewSession(dirName, folder)
-  }, [pendingDirName, pendingCwd, creatingSession, begunIn, claimStart, projectPathOf, dirNameFor, beginNewSession])
+    const original = origin?.folder === folder && agentKindForDirName(origin.dirName) === agentKind
+    const dirName = original && !accountId ? origin.dirName : await dirNameFor(agentKind, folder)
+    if (isCurrent()) beginUnder(splitInstanceDirName(dirName).nativeDirName, folder, accountId ?? (original ? origin.accountId : undefined))
+  }, [pendingDirName, pendingCwd, creatingSession, begunIn, claimStart, projectPathOf, dirNameFor, beginUnder])
 
   /** A message on its way settles the provider: a switch still being worked out is dropped. */
   const createSession = newSession.createAndSend
@@ -213,6 +240,7 @@ export function useProjectSessionLaunch({
     liveSessionsRefreshRef,
     pendingSessionInfo,
     pendingAgentKindChange: handlePendingSessionAgentChange,
+    pendingAccountUnknown: pendingDirName !== null && accountUnknown,
     /** The agent whose own account the pending session was begun under, if any. */
     pendingAccountAgent: pendingDirName && begunIn && splitInstanceDirName(begunIn.dirName).instanceId !== "default"
       ? agentKindForDirName(begunIn.dirName)

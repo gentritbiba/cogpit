@@ -1,3 +1,4 @@
+import { orchestrationStore } from "../orchestration/storage"
 import { AGENT_KINDS } from "../../shared/session/agent-descriptors"
 import { sendJson, withJsonBody, type UseFn } from "../http"
 import {
@@ -26,7 +27,8 @@ export function registerProviderUpdateRoutes(use: UseFn) {
     if (url.pathname !== "/") return next()
 
     try {
-      sendJson(res, 200, { providers: await getProviderUpdates() })
+      const providers = (await getProviderUpdates()).map((info) => ({ ...info, defaultAccountId: orchestrationStore().defaultAccount(info.provider) }))
+      sendJson(res, 200, { providers })
     } catch (err) {
       sendJson(res, 500, { error: String(err) })
     }

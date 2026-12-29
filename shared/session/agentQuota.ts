@@ -5,7 +5,7 @@
  * reset instant and an optional label. The per-agent readers only locate those
  * three values; clamping and shaping happen once.
  */
-import type { AgentKind } from "../../../shared/session/agent-descriptors"
+import type { AgentKind } from "./agent-descriptors"
 
 export interface UsageBucket {
   utilization: number
@@ -179,7 +179,8 @@ export function mapCodexRuntimeResponse(data: Record<string, unknown>): UsageDat
   const account = asObject(asObject(data.account)?.account)
   const summary = asObject(asObject(data.usage)?.summary)
   const credits = asObject(snapshot?.credits)
-  const primary = codexBucket(asObject(snapshot?.primary), "Primary")
+  const primaryWindow = asObject(snapshot?.primary)
+  const primary = codexBucket(primaryWindow, "Primary")
   const secondary = codexBucket(asObject(snapshot?.secondary), "Secondary")
   const lifetime = summary?.lifetimeTokens
   const lifetimeTokens = num(lifetime)
@@ -190,9 +191,10 @@ export function mapCodexRuntimeResponse(data: Record<string, unknown>): UsageDat
   const planType = str(snapshot?.planType) ?? str(account?.planType)
 
   if (!primary && !secondary && lifetimeTokens === undefined) return null
+  const weeklyOnly = primaryWindow?.windowDurationMins === 10_080 && !secondary
   return {
-    fiveHour: primary,
-    sevenDay: secondary,
+    fiveHour: weeklyOnly ? undefined : primary,
+    sevenDay: weeklyOnly ? primary : secondary,
     subscriptionType: planType ? CODEX_PLAN_NAMES[planType] ?? planType : undefined,
     workspaceName: str(account?.workspaceName),
     lifetimeTokens,

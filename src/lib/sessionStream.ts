@@ -2,6 +2,8 @@ import { authFetch, authUrl } from "@/lib/auth"
 import { getActiveDeviceScope, getActiveIdentity } from "@/lib/device"
 import { announceAccessFrames, isLossRefusal } from "@/lib/sessionAccessEvents"
 import { announceConfigFrames } from "@/lib/sessionConfigEvents"
+import { StreamHeartbeat } from "@/lib/streamHeartbeat"
+import { STREAM_HEARTBEAT_EVENT } from "../../shared/contracts/streamHeartbeat"
 
 export interface ConnectionState {
   transport: "connecting" | "open" | "retrying" | "denied" | "closed"
@@ -53,7 +55,7 @@ class StreamOwner {
   source: EventSource | null = null
   health: ConnectionState = { transport: "connecting", freshness: "waiting", lastEventAt: null }
   private readonly subscribers = new Set<Subscriber>()
-  private readonly types = new Set(["open", "error", "message", "access", "session-config"])
+  private readonly types = new Set(["open", "error", "message", "access", "session-config", STREAM_HEARTBEAT_EVENT])
   private readonly linked = new Set<string>()
   private asking: AbortController | null = null
   private timer?: ReturnType<typeof setTimeout>
@@ -63,6 +65,11 @@ class StreamOwner {
   private stopped = false
   private suspended = false
   private stopFrames: (() => void)[] = []
+  private readonly heartbeat = new StreamHeartbeat(() => {
+    this.setHealth({ ...this.health, transport: "retrying", freshness: "stale" })
+    for (const subscriber of this.subscribers) subscriber.emit(new Event("error"))
+    this.connect()
+  })
   private readonly foreground = () => {
     if (document.visibilityState === "hidden" || this.stopped || this.health.transport === "denied") return
     if (!this.source || this.health.transport !== "open" || (this.health.lastEventAt !== null && Date.now() - this.health.lastEventAt > 45000)) this.connect()
@@ -114,6 +121,7 @@ class StreamOwner {
         if (this.retryingGeneration === generation) return
         this.retryingGeneration = generation
         this.setHealth({ ...this.health, transport: "retrying", freshness: "stale" })
+        this.heartbeat.stop()
         const closed = source.readyState === EventSource.CLOSED
         source.close()
         void this.retry(generation, closed)
@@ -124,6 +132,7 @@ class StreamOwner {
   private setHealth(state: ConnectionState): void { this.health = state; for (const subscriber of this.subscribers) subscriber.options.onState?.(state) }
   private release(): void {
     clearTimeout(this.timer)
+    this.heartbeat.stop()
     this.asking?.abort()
     for (const stop of this.stopFrames) stop()
     this.stopFrames = []
@@ -140,6 +149,7 @@ class StreamOwner {
     this.source = new EventSource(this.connectUrl ? authUrl(this.connectUrl()) : this.url)
     this.stopFrames = [announceAccessFrames(this.source), announceConfigFrames(this.source)]
     for (const type of this.types) this.link(type)
+    this.heartbeat.follow(this.source)
   }
   private async retry(generation: number, closed: boolean): Promise<void> {
     const asking = new AbortController()

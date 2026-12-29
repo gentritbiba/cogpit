@@ -149,8 +149,8 @@ function TooltipBody({ usage }: { usage: UsageData }) {
  * what gets sampled. It only takes on colour under real quota pressure.
  * Renders nothing if usage is unavailable.
  */
-export function TokenUsageIndicator({ agentKind = DEFAULT_AGENT_KIND }: { agentKind?: AgentKind }) {
-  const { usage, loading, available, refresh } = useTokenUsage(agentKind)
+export function TokenUsageIndicator({ agentKind = DEFAULT_AGENT_KIND, instanceId }: { agentKind?: AgentKind; instanceId?: string }) {
+  const { usage, loading, available, refresh } = useTokenUsage(agentKind, instanceId)
 
   if (!available || !usage) return null
 

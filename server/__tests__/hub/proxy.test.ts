@@ -9,6 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { WebSocketServer, WebSocket } from "ws"
 
+import { compressionMiddleware } from "../../compression"
 import { createHubProxyHandler, handleHubUpgrade } from "../../hub/proxy"
 import { initDeviceRegistry, addDevice, listDevices, updateDevice, type HubDevice } from "../../hub/registry"
 import { invalidateDeviceToken } from "../../hub/device-client"
@@ -23,6 +24,7 @@ import { handleSessionListEvents } from "../../sessionList/events"
 import { LIST_EPOCH, sendListResponse } from "../../sessionList/revalidate"
 import { SESSION_LIST_EVENTS_PATH } from "../../../shared/contracts/sessionList"
 import { EXPECTED_DEVICE_REVISION_HEADER, HUB_FORWARDED_HEADER } from "../../../shared/contracts/hub"
+import { EXPECTED_ACCOUNT_HEADER } from "../../../shared/contracts/identity"
 import { SCREEN_ACTOR_HEADER } from "../../../shared/screen/types"
 import { screenActorFrom, screenActorHeader } from "../../screen/actorHeader"
 import { screenCallerFrom } from "../../screen/caller"
@@ -229,6 +231,21 @@ describe("createHubProxyHandler — request rewriting", () => {
     expect(oldTarget.requests).toHaveLength(0)
     expect(newTarget.mintCredentials).toEqual(["Bearer new-user:new-password-456"])
     expect(newTarget.requests).toHaveLength(1)
+  })
+
+  it("lets the device compress for the browser and passes the compressed body on", async () => {
+    const answer = JSON.stringify({ lines: Array.from({ length: 200 }, () => "a transcript line") })
+    const target = track(await makeTarget((req, res) => compressionMiddleware(req, res, () => {
+      res.setHeader("Content-Type", "application/json")
+      res.end(answer)
+    })))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub())
+
+    const response = await fetch(base(hub.port, device.id, "/api/sessions"), { headers: { "accept-encoding": "gzip" } })
+    expect(response.headers.get("content-encoding")).toBe("gzip")
+    expect(Number(response.headers.get("content-length"))).toBeLessThan(answer.length / 4)
+    expect(await response.text()).toBe(answer)
   })
 
   it("strips the hub token query param, injects the device Bearer token, and drops the client Authorization", async () => {
@@ -490,6 +507,25 @@ describe("createHubProxyHandler — routing guards", () => {
     await updateDevice(device.id, { password: "another-secret-123" })
     expect((await send(seen)).status).toBe(409)
     expect(target.requests).toHaveLength(1)
+  })
+
+  it("refuses a request that another account's session carries before forwarding any of it", async () => {
+    const target = track(await makeTarget((_req, res, r) => res.end(r.body)))
+    const device = await passwordDevice(target.port)
+    const hub = track(await makeHub({ userId: "u_bob", username: "bob", role: "member" }))
+    const send = (account: string) => fetch(base(hub.port, device.id, "/api/send-message"), {
+      method: "POST",
+      headers: { "x-cogpit-client": "1", [EXPECTED_ACCOUNT_HEADER]: account },
+      body: "from alice",
+    })
+
+    const refused = await send("u_alice")
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: "ACCOUNT_CHANGED" })
+    expect(target.requests).toHaveLength(0)
+
+    expect((await send("u_bob")).status).toBe(200)
+    expect(target.requests.at(-1)!.headers[EXPECTED_ACCOUNT_HEADER]).toBeUndefined()
   })
 
   it("rejects a non-GET/HEAD request without X-Cogpit-Client (403, no proxy, no mint)", async () => {

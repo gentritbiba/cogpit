@@ -1,3 +1,4 @@
+import { splitInstanceDirName } from "../../shared/session/instances"
 import type { ComposerCreated } from "@/lib/composerDraftIdentity"
 import { useState, useCallback, useRef, type Dispatch } from "react"
 import type { PermissionsConfig } from "@/lib/permissions"
@@ -170,11 +171,14 @@ export function useNewSession({
   const pendingDirNameRef = useRef<string | null>(null)
   /** The exact cwd selected for the pending session, when known. */
   const pendingCwdRef = useRef<string | null>(null)
+  /** The system login is meant, rather than an account nobody has settled, which the server picks. */
+  const systemLoginRef = useRef(false)
 
   /** Instantly show the empty chat view for a new session (no backend call). */
   const handleNewSession = useCallback(
-    (dirName: string, cwd?: string) => {
+    (dirName: string, cwd?: string, systemLogin = false) => {
       pendingDirNameRef.current = dirName
+      systemLoginRef.current = systemLogin
       pendingCwdRef.current = cwd ?? null
       setCreateError(null)
       setCreatingSession(false)
@@ -235,8 +239,11 @@ export function useNewSession({
       try {
         const descriptor = descriptorFor(agentKind)
         const { capabilities } = descriptor
+        const { instanceId } = splitInstanceDirName(dirName)
+        const accountKnown = instanceId !== "default" || systemLoginRef.current
         const requestBody = {
           dirName,
+          instanceId: accountKnown ? instanceId : undefined,
           // A lossy dirName cannot be decoded back to the cwd, so the server
           // has to be told it.
           cwd: descriptor.dirName.lossy ? (cwd ?? undefined) : undefined,
@@ -269,8 +276,9 @@ export function useNewSession({
 
         if (!res.ok) {
           // An unconfirmed start is one the server refused to hand over, so a
-          // recent session of the caller's would be the wrong one.
-          if (agentKind === "codex" && !worktreeEnabled && errorCode !== "SESSION_UNCONFIRMED") {
+          // recent session of the caller's would be the wrong one. So would one
+          // listed for the system login when the server picked the account.
+          if (accountKnown && agentKind === "codex" && !worktreeEnabled && errorCode !== "SESSION_UNCONFIRMED") {
             const recovered = await recoverCodexSession(dirName, message, startedAt, controller)
             if (recovered) return await adoptCreatedSession(recovered)
           }

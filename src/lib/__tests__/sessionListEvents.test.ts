@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({ authFetch: vi.fn() }))
 vi.mock("@/lib/auth", () => ({ authFetch: mocks.authFetch }))
 
 import { REFUSED_RETRY_MS, __resetSessionListEventsForTest, subscribeSessionListEvents } from "@/lib/sessionListEvents"
+import { STREAM_SILENCE_MS } from "@/lib/streamHeartbeat"
+import { STREAM_HEARTBEAT_EVENT } from "../../../shared/contracts/streamHeartbeat"
 import type { SessionListVersionEvent } from "../../../shared/contracts/sessionList"
 
 class FakeEventSource extends EventTarget {
@@ -59,6 +61,20 @@ describe("subscribeSessionListEvents", () => {
     __resetSessionListEventsForTest()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it("reopens a stream whose heartbeats stopped, and hears the version it missed", () => {
+    vi.useFakeTimers()
+    const subscriber = handlers()
+    subscribeSessionListEvents(subscriber)
+    const [dead] = FakeEventSource.instances
+    dead!.dispatchEvent(new MessageEvent(STREAM_HEARTBEAT_EVENT, { data: "{}" }))
+    vi.advanceTimersByTime(STREAM_SILENCE_MS)
+    expect(dead!.closed).toBe(true)
+    expect(FakeEventSource.instances).toHaveLength(2)
+    FakeEventSource.instances[1]!.version(9)
+    expect(subscriber.onVersion).toHaveBeenCalledWith({ version: 9 })
+    expect(subscriber.onUnsupported).not.toHaveBeenCalled()
   })
 
   it("shares one stream between subscribers and closes it with the last one", () => {
@@ -158,6 +174,22 @@ describe("subscribeSessionListEvents", () => {
     expect(FakeEventSource.instances).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1000)
     expect(FakeEventSource.instances).toHaveLength(2)
+  })
+
+  it("opens one stream after a failure, though its heartbeats had gone silent too", async () => {
+    vi.useFakeTimers()
+    let answer!: (response: Response) => void
+    mocks.authFetch.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    subscribeSessionListEvents(handlers())
+    FakeEventSource.instances[0].dispatchEvent(new Event(STREAM_HEARTBEAT_EVENT))
+    await vi.advanceTimersByTimeAsync(STREAM_SILENCE_MS - 500)
+    FakeEventSource.instances[0].giveUp()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(FakeEventSource.instances).toHaveLength(1)
+    answer(new Response("", { status: 503 }))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(FakeEventSource.instances[1].closed).toBe(false)
   })
 
   it("leaves a dropped connection to the browser's own reconnect", () => {

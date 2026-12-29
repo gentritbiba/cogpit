@@ -267,13 +267,15 @@ export interface AgentRuntime {
   respondToPlan?(sessionId: string, requestId: string, response: PlanResponse): Promise<boolean>
   /**
    * Null when the question is not pending. `unanswered` reaches only a runtime
-   * whose descriptor sets `capabilities.skipQuestions`.
+   * whose descriptor sets `capabilities.skipQuestions`. With `exact`, a runtime
+   * that would also match by the words asks for the very `questionId`.
    */
   answerQuestion(
     sessionId: string,
     questionId: string,
     answers: UserQuestionAnswers,
     unanswered?: QuestionUnanswered,
+    exact?: boolean,
   ): Promise<AcceptedAnswer | null>
   /** Account, usage and capability snapshot, in this agent's own wire shape. */
   describeRuntime(force?: boolean): Promise<unknown>

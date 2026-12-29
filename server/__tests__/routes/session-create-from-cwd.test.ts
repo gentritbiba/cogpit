@@ -29,6 +29,21 @@ beforeEach(() => {
 })
 
 describe("createSession", () => {
+  it("applies the account default to children and allows an explicit system login", async () => {
+    const store = orchestrationStore()
+    store.putInstance({ id: "other", label: "Other", homeDir: "/tmp/other", agent: defaultKind, createdAt: 1 })
+    store.setDefaultAccount(defaultKind, "other")
+    try {
+      const input = { cwd: "/work/my-app", message: "hi", parentSessionId: "parent" }
+      const dir = descriptorFor(defaultKind).dirName.encode(input.cwd)
+      expect((await createSession(input)).dirName).toBe(`instance__other__${dir}`)
+      expect((await createSession({ ...input, instanceId: "default" })).dirName).toBe(dir)
+      await expect(createSession({ ...input, instanceId: "bad_id" })).rejects.toMatchObject({ status: 400 })
+    } finally {
+      store.deleteInstance("other")
+    }
+  })
+
   it("derives the project from cwd alone for the default agent", async () => {
     await createSession({ cwd: "/work/my-app", message: "hi" })
     expect(start).toHaveBeenCalledWith(expect.objectContaining({

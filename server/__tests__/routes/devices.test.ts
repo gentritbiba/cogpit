@@ -59,6 +59,7 @@ vi.mock("../../hub/device-client", () => {
 
 vi.mock("../../hub/connection-invalidation", () => ({
   invalidateDeviceConnections: vi.fn(),
+  onDeviceConnectionsInvalidated: vi.fn(),
 }))
 
 import {

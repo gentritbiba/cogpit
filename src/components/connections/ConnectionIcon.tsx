@@ -26,6 +26,7 @@ const ICONS: Readonly<Record<string, LucideIcon>> = {
   linear: Waypoints,
   atlassian: SquareKanban,
   figma: PenTool,
+  "figma-files": PenTool,
   sentry: Bug,
   dataslayer: ChartNoAxesCombined,
   keywordtool: TextSearch,

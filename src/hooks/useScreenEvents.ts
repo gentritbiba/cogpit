@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { usePageShown } from "@/hooks/usePageShown"
 import { isScreenHostState, screenEventsUrl } from "@/lib/screenApi"
+import { StreamHeartbeat } from "@/lib/streamHeartbeat"
 import type { ScreenHostState } from "../../shared/screen/types"
 
 /** A machine that lacks the stream, or could not be reached, is asked again this often. */
@@ -48,10 +49,15 @@ export function useScreenEvents(deviceId: string, enabled = true): ScreenHostSta
     let timer: ReturnType<typeof setTimeout> | null = null
     let live = true
     let probe: AbortController | null = null
+    const heartbeat = new StreamHeartbeat(() => {
+      source?.close()
+      connect()
+    })
 
     function connect(): void {
       const current = new EventSource(screenEventsUrl(deviceId))
       source = current
+      heartbeat.follow(current)
       current.onmessage = (event: MessageEvent) => {
         const next = parseState(event.data)
         if (next) setState(next)
@@ -60,6 +66,7 @@ export function useScreenEvents(deviceId: string, enabled = true): ScreenHostSta
         // While CONNECTING the browser retries on its own; CLOSED means it gave up.
         if (current.readyState !== EventSource.CLOSED) return
         current.close()
+        heartbeat.stop()
         setState(null)
         const controller = new AbortController()
         probe = controller
@@ -76,6 +83,7 @@ export function useScreenEvents(deviceId: string, enabled = true): ScreenHostSta
     connect()
     return () => {
       live = false
+      heartbeat.stop()
       probe?.abort()
       if (timer) clearTimeout(timer)
       source?.close()

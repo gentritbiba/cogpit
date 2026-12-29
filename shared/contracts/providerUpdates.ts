@@ -39,6 +39,8 @@ export type ProviderUpdateStatus =
   | "unknown"
 
 export interface ProviderUpdateInfo {
+  /** The account new sessions get; "default" is the system login. Missing from servers without accounts. */
+  defaultAccountId?: string
   provider: ProviderUpdateId
   displayName: string
   /** npm package the version check reads, for display and support. */

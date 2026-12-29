@@ -80,6 +80,8 @@ export function registerHelloRoutes(use: UseFn, opts: { mode: HubMode }) {
       // The session endpoints a hub drives remote sessions through.
       sessionApi: 2,
       crewChat: 1,
+      // A repeated answer to a question is taken once, by its command id.
+      answerReceipts: 1,
       workspaceEnvironment: 1,
       // The /api/screen routes and the /__screen socket.
       screenApi: 1,

@@ -99,7 +99,7 @@ export interface AgentCapabilities {
    * is view-only.
    */
   readonly externalProcesses: boolean
-  /** Several logins are managed by a switcher tool Cogpit can drive. */
+  /** Cogpit offers isolated accounts and a default for new sessions. */
   readonly accountSwitching: boolean
   /** The transcript records model substitutions the composer surfaces. */
   readonly modelFallbackNotices: boolean
@@ -973,7 +973,7 @@ const codex: AgentDescriptor = {
     ultracode: false,
     contextWindow: false,
     externalProcesses: false,
-    accountSwitching: false,
+    accountSwitching: true,
     modelFallbackNotices: false,
     autoPermissionMode: "always",
     toolPermissionRules: true,

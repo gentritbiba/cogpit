@@ -12,7 +12,7 @@ service and choose **Connect**. Your browser opens the service's own sign-in
 page, then comes back to Cogpit, and the service shows as connected. Google
 and Slack send you to a page that says you're signed in instead: go back to
 Cogpit, which connects it within a few seconds or says why it couldn't.
-Keyword Tool asks for its API key.
+Keyword Tool asks for its API key and Figma Files asks for a personal access token.
 
 A service can accept the sign-in and still refuse to work with Cogpit, as
 Slack does for an app it does not let use its MCP server. The connection then
@@ -30,14 +30,29 @@ agent carries on by itself. **Not now** tells the agent to stop and say so.
 | Google | Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts | Cogpit's sign-in service, or your own Google app |
 | Google Analytics, Google Search Console | reports, read only | Cogpit's sign-in service, or your own Google app |
 | Slack | messages, channels, canvases, lists | Cogpit's sign-in service, or your own Slack app |
-| ClickUp, Notion, Linear, Jira and Confluence, Figma, Sentry, Dataslayer | the service's own tools | registers by itself |
+| ClickUp, Notion, Linear, Jira and Confluence, Sentry, Dataslayer | the service's own tools | registers by itself |
+| Figma Files | read layers, components and screenshots | a personal access token |
+| Figma | Figma's remote MCP tools | requires Figma to approve the client |
 | Keyword Tool | keyword ideas and search volume | an API key |
 
 Under **Manage**, **Add connection** takes any other service that speaks MCP:
 its address, and a sign-in or an API key.
 
-The other services register Cogpit by themselves, except Google and Slack,
-which sign in through Cogpit's sign-in service.
+## Figma Files
+
+Choose **Figma Files** for read-only access. In Figma, open **Settings →
+Security → Personal access tokens** and [generate a token](https://developers.figma.com/docs/rest-api/personal-access-tokens/)
+with `current_user:read` and `file_content:read`. Paste it into the **API key**
+field in Cogpit. Cogpit checks your identity before saving the token in the
+vault. File permissions are checked when you request a design.
+
+Paste a design link in chat to inspect pages, layers and components. For
+a screenshot, copy a link to the selected frame or layer in Figma. Agents
+can read the design and render that node as a PNG. They cannot edit the file.
+
+The separate **Figma** connection uses [Figma’s remote MCP server](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/).
+Figma restricts registration to approved clients. If it refuses Cogpit,
+use **Figma Files** for reads. Existing remote connections stay as they are.
 
 ## Google sign-in
 

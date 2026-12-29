@@ -17,11 +17,14 @@ export function registerAgentRuntimeRoutes(use: UseFn): void {
   for (const runtime of allRuntimes().filter((runtime) => !runtime.instanceId && !runtime.descriptor.cli.requiresConfiguration)) {
     use(`/api/${runtime.descriptor.binName}/runtime`, (req, res, next) => {
       if (req.method !== "GET") return next()
-      const url = new URL(req.url ?? "/", "http://localhost")
-      if (url.pathname !== "/" && url.pathname !== "") return next()
+      const { pathname, searchParams } = new URL(req.url ?? "/", "http://localhost")
+      if (pathname !== "/") return next()
 
-      void runtime.describeRuntime(url.searchParams.get("refresh") === "1").then(
-        (snapshot) => { sendJson(res, 200, snapshot as Record<string, unknown>) },
+      const id = searchParams.get("instanceId")
+      const target = !id || id === "default" ? runtime : allRuntimes().find((item) => item.kind === runtime.kind && item.instanceId === id)
+      if (!target) return sendJson(res, 404, { error: "Account not found" })
+      void target.describeRuntime(searchParams.get("refresh") === "1").then(
+        (snapshot) => { sendJson(res, 200, { ...snapshot as Record<string, unknown>, ...(target.instanceId && { instanceId: target.instanceId }) }) },
         (error) => {
           sendJson(res, 502, {
             available: false,

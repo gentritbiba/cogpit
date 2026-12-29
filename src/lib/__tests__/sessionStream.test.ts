@@ -7,6 +7,8 @@ import { __resetCapabilitiesForTest, setMe } from "@/lib/capabilities"
 import { SESSION_ACCESS_CHANGED_EVENT, SESSION_ACCESS_LOST_EVENT } from "@/lib/sessionAccessEvents"
 import { onSessionConfigChanged } from "@/lib/sessionConfigEvents"
 import { openSessionStream, __resetStreamsForTest } from "@/lib/sessionStream"
+import { STREAM_SILENCE_MS } from "@/lib/streamHeartbeat"
+import { STREAM_HEARTBEAT_EVENT } from "../../../shared/contracts/streamHeartbeat"
 import { NO_CAPABILITIES } from "../../../shared/contracts/identity"
 import { SESSION_ACCESS_HEADER } from "../../../shared/contracts/sessionAccess"
 
@@ -107,6 +109,26 @@ describe("openSessionStream", () => {
 
     expect(changed).toHaveBeenCalledTimes(2)
     expect(other).not.toHaveBeenCalled()
+  })
+
+  it("reopens a stream whose heartbeats stopped, telling its watcher it was lost", () => {
+    vi.useFakeTimers()
+    try {
+      let offset = 0
+      const { source } = openSessionStream(URL_PATH, { connectUrl: () => `${URL_PATH}?offset=${offset}` })
+      source.onerror = vi.fn()
+      const dead = FakeEventSource.last
+      dead.dispatchEvent(new MessageEvent(STREAM_HEARTBEAT_EVENT, { data: "{}" }))
+      offset = 40
+      vi.advanceTimersByTime(STREAM_SILENCE_MS)
+      expect(source.onerror).toHaveBeenCalledOnce()
+      expect(dead.closed).toBe(true)
+      expect(FakeEventSource.last).not.toBe(dead)
+      expect(FakeEventSource.last.url).toBe(`/hub/dev${URL_PATH}?offset=40`)
+    } finally {
+      __resetStreamsForTest()
+      vi.useRealTimers()
+    }
   })
 
   it("asks once more why a team stream gave up, and lets go of the answer", async () => {

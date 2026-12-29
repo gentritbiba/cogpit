@@ -345,7 +345,7 @@ export function ConfigDialog({ open, theme, currentPath, onClose, onSaved }: Con
         <AgentsSection active={open && tab === "Agents"} onSignInStarted={dirty.length ? undefined : onClose} />
 
         {ACCOUNT_SWITCHING_KINDS.map((kind) => (
-          <AccountSection key={kind} kind={kind} disabled={!canWriteConfig} />
+          <AccountSection key={kind} kind={kind} disabled={!canWriteConfig} onSignInStarted={dirty.length ? undefined : onClose} />
         ))}
 
         {CODE_MODE_AGENTS && (

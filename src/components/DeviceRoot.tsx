@@ -9,6 +9,7 @@ import {
   switchDevice,
   LOCAL_DEVICE_ID,
 } from "@/lib/device"
+import { deliveriesSettled } from "@/lib/commandDelivery"
 import { knowsDeviceTheme, rememberDeviceTheme, shownDeviceTheme, subscribeDeviceThemes } from "@/lib/deviceThemes"
 import { matchDeviceSwitchIndex, matchDeviceCycle } from "@/lib/keybindings"
 import { useMachineSwipe } from "@/lib/machineSwipe"
@@ -232,16 +233,21 @@ export function DeviceRoot() {
     // probe can still be in flight; its answer is about the old target.
     const scope = getActiveDeviceScope()
     const stillCurrent = () => getActiveDeviceScope() === scope
+    let recovered = false
     setRetrying(true)
     try {
       const next = problemFromTest(await testDevice(activeDeviceId))
       if (!stillCurrent()) return
       setProblem(next)
-      // Remount App so every data hook refetches from the recovered device.
-      if (next === null) setRetries((current) => ({ ...current, [activeDeviceId]: (current[activeDeviceId] ?? 0) + 1 }))
+      recovered = next === null
     } finally {
       if (stillCurrent()) setRetrying(false)
     }
+    if (!recovered) return
+    // Remount App so every data hook refetches from the recovered device, once
+    // the messages that waited for it are through: the remount would cancel them.
+    await deliveriesSettled(activeDeviceId)
+    if (stillCurrent()) setRetries((current) => ({ ...current, [activeDeviceId]: (current[activeDeviceId] ?? 0) + 1 }))
   }, [activeDeviceId, testDevice])
 
   // Connectivity banner: authFetch dispatches this only for the hub's own

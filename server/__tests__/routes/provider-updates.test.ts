@@ -86,7 +86,7 @@ describe("GET /api/provider-updates", () => {
   it("returns the advisory list", async () => {
     const { res, json } = await get("/")
     expect(res.statusCode).toBe(200)
-    expect(json()).toEqual({ providers: [claudeInfo] })
+    expect(json()).toEqual({ providers: [{ ...claudeInfo, defaultAccountId: "default" }] })
   })
 
   it("passes sub-paths and non-GET methods through", async () => {

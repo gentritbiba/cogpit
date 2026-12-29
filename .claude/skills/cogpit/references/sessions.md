@@ -31,6 +31,25 @@ cogpit-session children
 and `--name` select how it runs. Long prompts can come from stdin:
 `cogpit-session new - --wait < task.md`.
 
+For Claude Code and Codex, `cogpit-session accounts` lists local account
+IDs, labels and each agent's `defaultId`. Add `--agent codex` to filter or
+`--usage` for quota and reset times (host administrators only). Skip archived
+entries. Each child can use its own account, for example
+`cogpit-session new "Check the tests" --agent codex --instance ID`.
+For a local account with a unique label you can use `--account "Work"` instead.
+Omit `--instance` for that machine's Cogpit default or pass `--instance default`
+for the system login. A remote child needs an ID from its own host.
+Native subagents share their agent process's login. Use separate Cogpit
+children for independent accounts.
+
+In Settings → Agents, add and sign in to accounts and pick the default for
+new sessions. The composer shows the percentage used next to the account.
+Each turn shows its transcript’s profile, including after a default change.
+Choose an account in the composer before sending. For an
+existing session, finish the turn first and review the context handoff. It
+starts a new session in the same project with up to 12 recent text turns
+(24,000 characters), excluding attachments and tool results.
+
 Sessions default to `bypassPermissions` (ACP, which has no such mode, runs
 supervised) and to your own effort when they run your agent. Use
 `--mode default` when approval is needed, `--effort` to pick another level.

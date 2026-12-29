@@ -25,6 +25,7 @@ import { signInTargetFor, startAgentSignIn } from "@/lib/agents/signIn"
 import { AgentInstallHelp, AgentSignInCard, AgentSignInEndingNotice, NoAgentReady } from "@/components/AgentSetupHelp"
 import { findFileMention, replaceFileMention } from "@/lib/fileMentions"
 import { useProjectFileSuggestions } from "@/hooks/useProjectFileSuggestions"
+import { toast } from "sonner"
 import { submitUserQuestionAnswers } from "@/lib/askUserApi"
 import { submitCopilotPlanResponse } from "@/lib/copilotPlanApi"
 import { useCapability } from "@/hooks/useCapability"
@@ -171,7 +172,7 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
     promptSuggestion,
     signInEndsAt,
   } = useSessionControls()
-  const { chat: { status, error, isConnected, sendMessage: onSend, interrupt: onInterrupt } } = useSessionChatContext()
+  const { chat: { status, error, waitingDelivery, isConnected, sendMessage: onSend, interrupt: onInterrupt } } = useSessionChatContext()
   const canInterrupt = isConnected || isLive
 
   const [text, setText] = useState(initial.text)
@@ -322,6 +323,10 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
     setPlanResponseError(null)
   }, [planRequestId])
 
+  const [waitingAnswer, setWaitingAnswer] = useState(false)
+  const answerDelivery = useRef<AbortController | null>(null)
+  useEffect(() => () => answerDelivery.current?.abort(), [sessionId])
+
   const submitUserQuestion = useCallback(async (answer: string) => {
     const interaction = pendingInteraction
     if (!sessionId || interaction?.type !== "question") return
@@ -331,14 +336,21 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
 
     // A message typed here instead of on the card sets the questions aside;
     // an agent that records that is told the user replied in chat.
+    answerDelivery.current?.abort()
+    const delivery = new AbortController()
+    answerDelivery.current = delivery
+    const wait = { signal: delivery.signal, onWaiting: setWaitingAnswer }
     const result = capabilitiesFor(agentKind ?? DEFAULT_AGENT_KIND).skipQuestions
-      ? await submitUserQuestionAnswers(sessionId, interaction.toolUseId, answer, "replied_in_chat")
-      : await submitUserQuestionAnswers(sessionId, interaction.toolUseId, { [question.question]: answer })
+      ? await submitUserQuestionAnswers(sessionId, interaction.toolUseId, answer, "replied_in_chat", wait)
+      : await submitUserQuestionAnswers(sessionId, interaction.toolUseId, { [question.question]: answer }, undefined, wait)
 
     // The question may no longer be answerable server-side (tool already
     // errored, session restarted, …). Never swallow the user's text — deliver
-    // it as a regular message instead so the input can't appear frozen.
-    return result.ok || await onSend(answer)
+    // it as a regular message instead so the input can't appear frozen. An
+    // answer that may have arrived goes back into the composer instead.
+    if (result.gone) return onSend(answer)
+    if (!result.ok && !delivery.signal.aborted) toast.error("Your answer could not be confirmed. Check the conversation before sending it again.")
+    return result.ok
   }, [pendingInteraction, sessionId, onSend, agentKind])
 
   const submitPlanResponse = useCallback(async (
@@ -622,6 +634,12 @@ const ScopedChatInput = forwardRef<ChatInputHandle, ChatInputProps & { scope: st
         {signInHelp && <AgentSignInCard target={signInTarget} className="mb-2" onDismiss={() => setSignInHelp(false)} />}
         {signInEndsAt && signInEndsAt !== dismissedSignInEnd && !signInHelp && (
           <AgentSignInEndingNotice target={signInTarget} endsAt={signInEndsAt} className="mb-2" onDismiss={() => setDismissedSignInEnd(signInEndsAt)} />
+        )}
+        {(waitingDelivery || waitingAnswer) && (
+          <div role="status" className="motion-enter mb-2 flex items-center gap-2 px-2 text-xs text-muted-foreground">
+            <span className="flex-1">Can’t connect right now. Your message will send when the connection is back.</span>
+            <Button type="button" variant="ghost" size="xs" onClick={() => { waitingDelivery?.cancel(); answerDelivery.current?.abort() }}>Cancel</Button>
+          </div>
         )}
         <ContextChips items={context} attachments={images} onRemove={removeContext} onOpenQuoteSource={openQuoteSource} className="mb-2" />
         {contextError && (

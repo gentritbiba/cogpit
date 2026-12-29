@@ -149,6 +149,7 @@ export function vaultConnector(connector: Connector): VaultConnector {
     provider: provider ?? apps.find((app) => connector.auth.type === "oauth" && app.id === connector.auth.appId)?.provider ?? null,
     sameTools: hasSameTools(connector),
     identify: identifyFor(connector.presetId),
+    ...(preset?.id === "figma-files" && { adapter: "figma" }),
   }
 }
 

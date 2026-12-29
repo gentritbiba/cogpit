@@ -75,7 +75,7 @@ export function prepareRun(store: OrchestrationStore, occurrence: TriggerOccurre
       dirName: definition.project.dirName,
       cwd: definition.project.cwd,
       agent: provider.agent,
-      ...(provider.instanceId !== "default" ? { instanceId: provider.instanceId } : {}),
+      instanceId: provider.instanceId,
       message: promptFor(definition, occurrence),
       name: `${definition.name} · ${new Date(occurrence.dueAt).toISOString().slice(0, 16).replace("T", " ")}`,
       ...(provider.model ? { model: provider.model } : {}),

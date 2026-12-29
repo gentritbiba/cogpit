@@ -7,6 +7,7 @@ import type { HistoryBytes, TimelineScrollController } from "@/lib/timelineScrol
 import type { SessionView } from "../../shared/session/sessionDigest"
 import type { RateLimitBlock } from "../../shared/session/rateLimit"
 import type { SseConnectionState } from "@/hooks/useLiveSession"
+import type { AgentAccount } from "../../shared/contracts/agentAccounts"
 import type { SessionSource } from "@/lib/sessionSource"
 import type { UseUndoRedoResult } from "@/hooks/useUndoRedo"
 import type { PtyChatStatus } from "@/hooks/usePtyChat"
@@ -22,6 +23,8 @@ export interface ChatState {
   status: PtyChatStatus
   error: string | undefined
   pendingMessages: string[]
+  /** Set while a message waits for the connection to come back; `cancel` returns it to the composer. */
+  waitingDelivery: { cancel: () => void } | null
   isConnected: boolean
   /** Resolves false when the message was not sent because the session may not be driven here. */
   sendMessage: (
@@ -58,6 +61,7 @@ export interface SessionContextValue {
   activeToolCallId: string | null
   /** Where the open session was loaded from; in the session context, where `session` was. */
   sessionSource: SessionSource | null
+  sessionAccounts?: AgentAccount[]
   /** Whether the session is actively streaming */
   isLive: boolean
   /** SSE connection state */

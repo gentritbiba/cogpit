@@ -26,11 +26,11 @@ vi.mock("../../agents/runtimes", async () => {
     typeof import("../../../shared/session/agent-descriptors")
   >("../../../shared/session/agent-descriptors")
   return {
-    allRuntimes: () => AGENT_KINDS.map((kind) => ({
+    allRuntimes: () => [...AGENT_KINDS.map((kind) => ({
       kind,
       descriptor: descriptorFor(kind),
       describeRuntime: runtimes[kind].describeRuntime,
-    })),
+    })), { kind: "claude", instanceId: "work", descriptor: descriptorFor("claude"), describeRuntime: async () => ({ available: true }) }],
   }
 })
 
@@ -95,6 +95,12 @@ describe("agent runtime routes", () => {
     expect(statusCode).toBe(200)
     expect(json()).toEqual(snapshot)
     expect(runtimes[kind].describeRuntime).toHaveBeenCalledWith(false)
+  })
+
+  it("names the account it answered for", async () => {
+    const handler = register().get("/api/claude/runtime")!
+    expect((await invoke(handler, "/?instanceId=work")).json()).toEqual({ available: true, instanceId: "work" })
+    expect((await invoke(handler, "/?instanceId=gone")).statusCode).toBe(404)
   })
 
   it("forwards an explicit refresh past the runtime's own cache", async () => {

@@ -12,6 +12,7 @@ vi.mock("@/lib/conversationState", async (importOriginal) => ({
 
 import { authFetch } from "@/lib/auth"
 import { admitReceipt } from "@/lib/conversationState"
+import { __resetDeliveriesForTest } from "@/lib/commandDelivery"
 import { usePtyChat } from "../usePtyChat"
 
 const mockedAuthFetch = vi.mocked(authFetch)
@@ -23,6 +24,7 @@ function reply(body: unknown, status = 200, headers?: HeadersInit): Response {
 describe("usePtyChat", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    __resetDeliveriesForTest()
   })
 
   it("starts with idle status and empty pending queue", () => {
@@ -223,7 +225,7 @@ describe("usePtyChat", () => {
     expect(body.sessionId).toBe("e6ab6cc7-cd47-4056-9c5d-52ff33fdabb3")
   })
 
-  it("sets error status on network error", async () => {
+  it("sets error status when a send fails", async () => {
     mockedAuthFetch.mockRejectedValueOnce(new Error("Network failure"))
 
     const { result } = renderHook(() =>
@@ -237,7 +239,7 @@ describe("usePtyChat", () => {
     })
 
     expect(result.current.status).toBe("error")
-    expect(result.current.error).toContain("Delivery could not be confirmed")
+    expect(result.current.error).toBe("Network failure")
   })
 
   it("ignores AbortError without setting error state", async () => {
@@ -354,6 +356,45 @@ describe("usePtyChat", () => {
     }))
   })
 
+  it("holds a message while the connection is down, and hands it back when cancelled", async () => {
+    mockedAuthFetch.mockRejectedValue(new TypeError("Failed to fetch"))
+    const { result } = renderHook(() =>
+      usePtyChat({
+        sessionSource: { dirName: "proj", fileName: "sess.jsonl", watchOffset: 0, loadId: 1 },
+      })
+    )
+
+    let delivery!: Promise<boolean>
+    await act(async () => { delivery = result.current.sendMessage("hello") })
+    expect(result.current.waitingDelivery).not.toBeNull()
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.pendingMessages).toEqual(["hello"])
+
+    await act(async () => { result.current.waitingDelivery!.cancel() })
+    expect(await delivery).toBe(false)
+    expect(result.current.waitingDelivery).toBeNull()
+    expect(result.current.status).toBe("idle")
+    expect(mockedAuthFetch).not.toHaveBeenCalledWith("/api/interrupt-session", expect.anything())
+  })
+
+  it("removes the message that failed, not the one sent after it", async () => {
+    let refuse!: (response: Response) => void
+    mockedAuthFetch.mockImplementationOnce(() => new Promise((resolve) => { refuse = resolve })).mockImplementation(() => new Promise(() => {}))
+    const { result } = renderHook(() =>
+      usePtyChat({
+        sessionSource: { dirName: "proj", fileName: "sess.jsonl", watchOffset: 0, loadId: 1 },
+      })
+    )
+    let first!: Promise<boolean>
+    act(() => { first = result.current.sendMessage("first") })
+    act(() => { void result.current.sendMessage("second") })
+    await act(async () => {
+      refuse(reply({ error: "nope" }, 500, { "Content-Type": "application/json" }))
+      expect(await first).toBe(false)
+    })
+    expect(result.current.pendingMessages).toEqual(["second"])
+  })
+
   it("interrupt does nothing without sessionId", () => {
     const { result } = renderHook(() =>
       usePtyChat({ sessionSource: null })
@@ -436,7 +477,7 @@ describe("usePtyChat", () => {
     })
 
     expect(result.current.status).toBe("error")
-    expect(result.current.error).toContain("Delivery could not be confirmed")
+    expect(result.current.error).toBe("Unknown error")
   })
 
   it("uses default error message when response has no error field", async () => {

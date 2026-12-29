@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { joinMultiSelect, submitUserQuestionAnswers } from "@/lib/askUserApi"
+import { __resetIdentityForTest, setActiveIdentity } from "@/lib/device"
 
 function ok(status = 200): Response {
   return new Response(null, { status })
@@ -56,6 +57,43 @@ describe("submitUserQuestionAnswers", () => {
     expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: true })
     history.pushState({}, "", "/shared/s")
     expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: true })
+  })
+
+  it("does not offer a 404 as a message once the browser is on another machine or account", async () => {
+    vi.mocked(fetch).mockImplementationOnce(async () => { history.pushState({}, "", "/d/dev_x/"); return ok(404) })
+    expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: false })
+    vi.mocked(fetch).mockImplementationOnce(async () => { setActiveIdentity("u_bob"); return ok(404) })
+    expect(await submitUserQuestionAnswers("s", "t", {})).toEqual({ ok: false, gone: false })
+    __resetIdentityForTest()
+  })
+
+  it("does not offer a 404 as a message when an attempt before may have answered", async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(ok(404))
+    const answered = submitUserQuestionAnswers("s", "t", {})
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await answered).toEqual({ ok: false, gone: false })
+    vi.useRealTimers()
+  })
+
+  it("waits long only for a caller that shows the wait, which can cancel it", async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"))
+    const quiet = vi.fn()
+    void submitUserQuestionAnswers("s", "t", {}).then(quiet)
+    const shown = vi.fn()
+    const cancel = new AbortController()
+    const onWaiting = vi.fn()
+    void submitUserQuestionAnswers("s", "t2", {}, undefined, { signal: cancel.signal, onWaiting }).then(shown)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(quiet).toHaveBeenCalledWith({ ok: false, gone: false })
+    expect(shown).not.toHaveBeenCalled()
+    expect(onWaiting.mock.calls).toEqual([[true]])
+    cancel.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shown).toHaveBeenCalledWith({ ok: false, gone: false })
+    expect(onWaiting.mock.calls).toEqual([[true], [false]])
+    vi.useRealTimers()
   })
 
   it("resolves rather than throwing when the request fails", async () => {

@@ -15,12 +15,16 @@ import {
   forPerson,
   VaultError,
   type CredentialOwner,
+  type Login,
+  type LoginHeader,
+  type ServiceRefusal,
+  type UpstreamTarget,
   type StoredConnection,
   type UpstreamTool,
   type Vault,
   type VaultConnector,
 } from "./types"
-import { createUpstream, refusalDetail, type Login, type LoginHeader, type ServiceRefusal, type UpstreamLimits, type UpstreamTarget } from "./upstream"
+import { createUpstream, refusalDetail, type UpstreamLimits } from "./upstream"
 
 /** Refreshed this long before it ends, so a call does not start with a token about to. */
 const REFRESH_AHEAD_MS = 60_000
@@ -224,7 +228,7 @@ export function createLocalVault({
   }
 
   function target(connector: VaultConnector, service: string, holder: string, login: Login): UpstreamTarget {
-    return { name: connector.name, url: serviceUrl(connector, service), stateless: connector.provider === "google", holder, login }
+    return { name: connector.name, adapter: connector.adapter, url: serviceUrl(connector, service), stateless: connector.provider === "google", holder, login }
   }
 
   function anonymousTarget(connector: VaultConnector, service: string): UpstreamTarget {
@@ -363,7 +367,7 @@ export function createLocalVault({
       })
       return identifiedAccount(result)
     } catch (error) {
-      if (signal.aborted || (error instanceof VaultError && error.code === "BAD_SIGN_IN")) throw error
+      if (connector.adapter === "figma" || signal.aborted || (error instanceof VaultError && error.code === "BAD_SIGN_IN")) throw error
       return null
     }
   }

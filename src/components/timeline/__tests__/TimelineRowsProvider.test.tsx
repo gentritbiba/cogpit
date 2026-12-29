@@ -12,6 +12,7 @@ import type { ToolCall, Turn, TurnContentBlock } from "../../../../shared/sessio
 // blocks keep their identity.
 const mocks = vi.hoisted(() => ({
   session: null as unknown as SessionView,
+  source: null as null | { dirName: string },
   undoEnabled: false,
   openBranches: (() => {}) as (turnIndex: number) => void,
   statusRenders: new Map<string, number>(),
@@ -31,7 +32,8 @@ vi.mock("@/contexts/SessionContext", () => ({
   useSessionContextOptional: () => null,
   useSessionContext: () => ({
     session: mocks.session,
-    sessionSource: null,
+    sessionSource: mocks.source,
+    sessionAccounts: [{ id: "default", label: "System login" }, { id: "work", label: "Work" }],
     activeTurnIndex: null,
     activeToolCallId: null,
     isLive: true,
@@ -113,6 +115,7 @@ function show(session: SessionView, rerender?: (ui: React.ReactElement) => void)
 }
 
 beforeEach(() => {
+  mocks.source = null
   mocks.undoEnabled = false
   mocks.openBranches = () => {}
   mocks.statusRenders.clear()
@@ -121,6 +124,19 @@ beforeEach(() => {
 })
 
 describe("TimelineRowsProvider", () => {
+  it.each(["claude", "codex"] as const)("labels each %s turn by its transcript profile", async (kind) => {
+    const { descriptorFor } = await import("../../../../shared/session/agent-descriptors")
+    const descriptor = descriptorFor(kind)
+    const dirName = descriptor.dirName.encode("/repo")
+    mocks.source = { dirName: `instance__work__${dirName}` }
+    const session = sessionOf([turnOf("first", []), turnOf("next", [])])
+    const { rerender } = show(session)!
+    expect(screen.getAllByText(`${descriptor.displayName} · Work`)).toHaveLength(2)
+    mocks.source = { dirName }
+    show(session, rerender)
+    expect(screen.getAllByText(`${descriptor.displayName} · System login`)).toHaveLength(2)
+  })
+
   it("lets a streamed session update with unchanged facts re-render neither a mounted tool card nor a settled row", () => {
     const settled = [turnOf("t0", [{ kind: "tool_calls", toolCalls: [call("c0")] }]), turnOf("t1", [{ kind: "tool_calls", toolCalls: [call("c1")] }])]
     const liveCalls: TurnContentBlock = { kind: "tool_calls", toolCalls: [call("c2")] }

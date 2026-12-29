@@ -1,4 +1,5 @@
 import { parseSettingsChange, type SessionSettingField } from "../../shared/contracts/sessionSettings"
+import { ACCOUNT_CHANGED, accountChanged } from "../lib/expectedAccount"
 import { ErrorCodes, RouteError, sendError } from "../lib/routeError"
 import { setSessionsArchived } from "../lib/sessionArchive"
 import { settleTurnSettings } from "../lib/sessionSettings"
@@ -87,6 +88,7 @@ export function registerSessionSendRoutes(use: UseFn) {
         return
       }
       const receivedAt = Date.now()
+      if (accountChanged(req)) return sendError(res, ACCOUNT_CHANGED)
 
       const authorized = await authorizeSession(req, res, { sessionId }, "interact")
       if (authorized === null) return

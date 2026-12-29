@@ -58,8 +58,6 @@ const targets: AuditTarget[] = [
       ["tar:1251785", "high"],
       ["tar:1251786", "high"],
       ["tar:1253684", "high"],
-      // plist is fixed only in 5.0.1; electron-builder pins 3.1.0 and only reads our own app's property lists with it.
-      ["plist:1253785", "high"],
     ]),
   },
   {

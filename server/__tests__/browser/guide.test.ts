@@ -58,8 +58,10 @@ describe("the browser guide", () => {
     expect(browserGuide).toContain("window.__markup?.svg.remove()")
   })
 
-  it("tells the agent to name the browser and to hand logins to the user", () => {
-    expect(browserGuide).toContain("open the Browser panel to watch")
-    expect(browserGuide).toMatch(/log in inside the Browser panel/)
+  it("allows agent sign-in and explains when the user needs to take over", () => {
+    expect(browser).toContain("open the Browser panel to watch")
+    expect(browser).toContain("Sign in with credentials you have permission to use")
+    expect(browser).toContain("If you lack credentials")
+    expect(browser).toContain("need the user to approve a 2FA prompt")
   })
 })

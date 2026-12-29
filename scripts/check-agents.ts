@@ -49,6 +49,8 @@ const OWNED_PATTERNS: readonly RegExp[] = [
   /^shared\/session\/codex-[a-z-]+\.ts$/,
   /^shared\/session\/agents\.ts$/,
   /^shared\/session\/agent-descriptors\.ts$/,
+  // Shared runtime quota readers used by the dock and the account list.
+  /^shared\/session\/agentQuota\.ts$/,
   // The vocabulary itself: AgentKind and the detection order live here.
   /^shared\/session\/types\.ts$/,
   // The generated cogpit-memory copies of exactly the above.

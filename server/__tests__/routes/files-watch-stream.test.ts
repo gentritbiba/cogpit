@@ -769,7 +769,7 @@ describe("/api/task-output streaming", () => {
 
     expect(readSizes.length).toBeGreaterThan(1)
     expect(Math.max(...readSizes)).toBeLessThanOrEqual(256 * 1024)
-    expect(harness.frames.length).toBe(readSizes.length)
+    expect(parseFrames(harness.frames).filter((event) => event.type === "output")).toHaveLength(readSizes.length)
     harness.closeConnection()
   })
 

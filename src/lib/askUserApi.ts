@@ -11,7 +11,11 @@ import { readError } from "@/lib/httpJson"
 import { answerShareQuestion } from "@/lib/shareApi"
 import type { QuestionUnanswered, UserQuestionAnswers } from "../../shared/contracts/pendingInput"
 import { isSharedPath } from "@/lib/sharePath"
-import { deliverCommand } from "./commandDelivery"
+import { deliverCommand, type DeliveryOptions } from "./commandDelivery"
+import { pinActiveDevice } from "./device"
+
+/** How long an answer waits for the connection where nothing says that it waits. */
+const QUIET_PATIENCE_MS = 15_000
 
 /** Answers keyed by the exact question text the agent asked. */
 export type UserQuestionAnswerMap = Record<string, string>
@@ -23,7 +27,11 @@ export function joinMultiSelect(labels: Iterable<string>): string {
 
 export interface AnswerResult {
   ok: boolean
-  /** True when the server no longer knows about this question. */
+  /**
+   * True when the server no longer knows about this question, so its answer
+   * may go as a message instead. Never when an attempt before may have
+   * answered it, nor when the browser has moved to another machine or account.
+   */
   gone: boolean
   /** Why the server refused the answer, when it said. */
   error?: string
@@ -45,13 +53,16 @@ export async function postAnswer(url: string, body: unknown): Promise<AnswerResu
 /**
  * Answer a blocked question. With `unanswered`, the agent is told the user
  * skipped it, or sent `answers` as a chat message instead of answering; only
- * an agent with `capabilities.skipQuestions` takes that.
+ * an agent with `capabilities.skipQuestions` takes that. With `wait`, for a
+ * caller that shows it and can cancel it, the answer waits for a lost
+ * connection as long as a message does.
  */
 export function submitUserQuestionAnswers(
   sessionId: string,
   toolUseId: string,
   answers: UserQuestionAnswers,
   unanswered?: QuestionUnanswered,
+  wait?: Required<Pick<DeliveryOptions, "signal" | "onWaiting">>,
 ): Promise<AnswerResult> {
   // A share guest reaches the same handler through the token-scoped namespace,
   // where the session comes from the cookie. Routed here rather than at each
@@ -60,6 +71,12 @@ export function submitUserQuestionAnswers(
   if (isSharedPath(window.location.pathname)) {
     return answerShareQuestion(toolUseId, answers, unanswered)
   }
-  return deliverCommand("/api/ask-user-answer", { sessionId, toolUseId, answers, ...(unanswered && { unanswered }) })
-    .then((res) => ({ ok: res.ok, gone: res.status === 404 }), () => ({ ok: false, gone: false }))
+  const pin = pinActiveDevice()
+  let repeated = false
+  return deliverCommand("/api/ask-user-answer", { sessionId, toolUseId, answers, ...(unanswered && { unanswered }) }, {
+    pin,
+    signal: wait?.signal,
+    deadline: wait ? undefined : Date.now() + QUIET_PATIENCE_MS,
+    onWaiting: (waiting) => { repeated = true; wait?.onWaiting(waiting) },
+  }).then((res) => ({ ok: res.ok, gone: res.status === 404 && !repeated && pin.current() }), () => ({ ok: false, gone: false }))
 }

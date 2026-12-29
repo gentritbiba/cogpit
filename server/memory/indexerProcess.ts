@@ -97,8 +97,9 @@ export function startIndexerProcess(options: IndexerProcessOptions): SessionInde
     started.on("error", (error) => gone(started, error.message))
     started.on("exit", (code, signal) => gone(started, signal ?? `exit ${code}`))
     // Neither the process nor its channel keeps a server alive that has nothing else to do.
+    // Bun's channel has no unref.
     started.unref()
-    started.channel?.unref()
+    started.channel?.unref?.()
     send({ type: "start", dir: options.dir, startDelayMs: options.startDelayMs })
   }
 

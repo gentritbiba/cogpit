@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { STREAM_HEARTBEAT_FRAME } from "../../../shared/contracts/streamHeartbeat"
 import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -511,11 +512,16 @@ describe("GET /api/screen/events", () => {
     const reader = response.body!.getReader()
     const decoder = new TextDecoder()
     let buffered = ""
-    const nextEvent = async () => {
+    const nextFrame = async () => {
       while (!buffered.includes("\n\n")) buffered += decoder.decode((await reader.read()).value)
       const end = buffered.indexOf("\n\n")
       const event = buffered.slice(0, end)
       buffered = buffered.slice(end + 2)
+      return event
+    }
+    const nextEvent = async () => {
+      let event = await nextFrame()
+      while (`${event}\n\n` === STREAM_HEARTBEAT_FRAME) event = await nextFrame()
       return event
     }
     const first = await nextEvent()

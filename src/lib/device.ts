@@ -120,7 +120,7 @@ export interface DevicePin {
   readonly deviceId: string
   /** The hub's registry revision of a remote machine when the flow began, which the hub checks each request against. */
   readonly revision: number
-  /** The account this browser was signed in to the hub as, which this machine's own server checks; null without accounts. */
+  /** The account this browser was signed in to the hub as, which it checks before acting or passing the request on; null without accounts. */
   readonly account: string | null
   /** The active machine, its connection and the signed-in account are still the ones the flow started on. */
   current(): boolean

@@ -345,6 +345,7 @@ interface MobileChatInputSettingsProps extends CommonSettingsControlProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   catalogOptions: readonly ModelOption[]
+  accountPicker?: ReactNode
   mobileExtra?: ReactNode
 }
 
@@ -381,6 +382,7 @@ export function MobileChatInputSettings({
   onRefreshMcpServers,
   mcpLoading,
   onMcpAuth,
+  accountPicker,
   mobileExtra,
   changeAndApply,
 }: MobileChatInputSettingsProps) {
@@ -463,6 +465,7 @@ export function MobileChatInputSettings({
               changeAndApply={changeAndApply}
             />
 
+            {accountPicker}
             <MobileAdvancedControls
               agentKind={agentKind}
               isNewSession={isNewSession}

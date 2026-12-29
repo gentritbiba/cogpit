@@ -16,7 +16,9 @@ const render = (ui: React.ReactElement, options?: RenderOptions) => renderUi(ui,
 // Mock jsonFetch — needed when "Open SKILL.md" button is clicked / answer submission
 const mockJsonFetchFn = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) })
 vi.mock("@/lib/auth", () => ({
-  authFetch: vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) }),
+  authFetch: (url: string, init?: RequestInit) => init?.body
+    ? mockJsonFetchFn(url, JSON.parse(init.body as string))
+    : Promise.resolve({ ok: true, json: async () => ({}) }),
   jsonFetch: (...args: unknown[]) => mockJsonFetchFn(...args),
   authUrl: (url: string) => url,
   isRemoteClient: vi.fn().mockReturnValue(false),
@@ -1130,7 +1132,7 @@ describe("ToolCallCard AskUserQuestion inline form", () => {
     expect(screen.queryByText("Send answer")).toBeNull()
   })
 
-  it("calls jsonFetch with correct payload on form submit", async () => {
+  it("sends the correct payload on form submit", async () => {
     mockJsonFetchFn.mockClear()
     mockJsonFetchFn.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) })
 

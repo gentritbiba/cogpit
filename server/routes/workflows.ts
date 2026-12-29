@@ -14,6 +14,7 @@
  *
  * Mirrors the team-watch SSE pattern (debounced fs.watch → {type:"update"}).
  */
+import { STREAM_HEARTBEAT_FRAME, STREAM_HEARTBEAT_MS } from "../../shared/contracts/streamHeartbeat"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { soleDescriptorWhere } from "../../shared/session/agent-descriptors"
 import { authorizeSession, reportSessionEvent } from "../edition"
@@ -226,9 +227,10 @@ export function registerWorkflowRoutes(use: UseFn) {
 
     res.write(`data: ${JSON.stringify({ type: "init" })}\n\n`)
 
+    res.write(STREAM_HEARTBEAT_FRAME)
     const heartbeat = setInterval(() => {
-      if (!closed) res.write(": heartbeat\n\n")
-    }, 15000)
+      if (!closed) res.write(STREAM_HEARTBEAT_FRAME)
+    }, STREAM_HEARTBEAT_MS)
 
     req.on("close", () => {
       closed = true

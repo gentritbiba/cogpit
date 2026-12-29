@@ -2,6 +2,8 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, type React
 import { useSessionContext } from "@/contexts/SessionContext"
 import { WORKING_STATUSES } from "@/lib/sessionActivity"
 import type { SessionSource } from "@/lib/sessionSource"
+import { splitInstanceDirName } from "../../../shared/session/instances"
+import { descriptorForDirName } from "../../../shared/session/agent-descriptors"
 import type { Branch } from "../../../shared/session/types"
 import type { ComposerAttachment, ComposerContextItem, QuoteSource } from "../../../shared/session/composerContext"
 import { DisclosureProvider } from "./disclosure"
@@ -14,6 +16,7 @@ import { DisclosureProvider } from "./disclosure"
 export interface TimelineRowFacts {
   sessionId: string | null
   sessionSource: SessionSource | null
+  accountLabel?: string
   cwd: string
   isLive: boolean
   isSubAgentView: boolean
@@ -71,8 +74,15 @@ export function TimelineRowsProvider({ sessionKey, children }: {
   sessionKey?: string
   children: ReactNode
 }) {
-  const { session, sessionSource, activeToolCallId, isLive, isSubAgentView, permissions, pendingInteraction, undoRedo, actions } = useSessionContext()
+  const { session, sessionSource, sessionAccounts, activeToolCallId, isLive, isSubAgentView, permissions, pendingInteraction, undoRedo, actions } = useSessionContext()
   const sessionId = session?.sessionId ?? null
+  // A handoff starts a different transcript. Every turn here belongs to this source, even after the default changes.
+  const descriptor = sessionSource && descriptorForDirName(sessionSource.dirName)
+  const { instanceId } = splitInstanceDirName(sessionSource?.dirName)
+  const profile = sessionAccounts?.find((account) => account.id === instanceId)?.label
+  const accountLabel = descriptor?.capabilities.accountSwitching
+    ? `${descriptor.displayName} · ${profile ?? (instanceId === "default" ? "System login" : instanceId)}`
+    : undefined
   const cwd = session?.cwd ?? ""
   const turnCount = session?.turns.length ?? 0
   const live = isLive && session !== null
@@ -92,6 +102,7 @@ export function TimelineRowsProvider({ sessionKey, children }: {
   const facts = useMemo<TimelineRowFacts>(() => ({
     sessionId,
     sessionSource,
+    accountLabel,
     cwd,
     isLive: live,
     isSubAgentView,
@@ -110,7 +121,7 @@ export function TimelineRowsProvider({ sessionKey, children }: {
     addComposerContext,
     openQuoteSource,
   }), [
-    sessionId, sessionSource, cwd, live, isSubAgentView, turnCount, activeToolCallId, permissions.send, permissions.answer,
+    sessionId, sessionSource, accountLabel, cwd, live, isSubAgentView, turnCount, activeToolCallId, permissions.send, permissions.answer,
     openQuestionId, undoRedo.branches, branchesAtTurn, restoreToHere, openBranches, branchFromHere,
     editCommand, expandCommand, addComposerContext, openQuoteSource,
   ])
