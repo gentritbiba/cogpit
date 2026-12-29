@@ -39,6 +39,7 @@ export type ProviderUpdateStatus =
   | "unknown"
 
 export interface ProviderUpdateInfo {
+  defaultAccountId?: string
   provider: ProviderUpdateId
   displayName: string
   /** npm package the version check reads, for display and support. */

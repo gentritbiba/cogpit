@@ -1,5 +1,5 @@
 import { memo, useMemo } from "react"
-import { RotateCcw } from "lucide-react"
+import { RotateCcw, UserRound } from "lucide-react"
 import { UserMessage } from "./UserMessage"
 import { AgentMessageCard } from "./AgentMessageCard"
 import { AssistantText } from "./AssistantText"
@@ -357,9 +357,10 @@ interface TurnActionProps {
 
 /** Restore and branches, for a turn; shown under its prompt, on hover where there is hover. */
 function TurnActions({ index, branchCount, isMobile, onRestoreToHere, onOpenBranches, time }: TurnActionProps & { time?: string }) {
+  const account = useTimelineRowFacts()?.accountLabel
   const clock = time ? clockLabel(time) : ""
   const hasBranches = branchCount > 0 && Boolean(onOpenBranches)
-  if (!onRestoreToHere && !hasBranches && !clock) return null
+  if (!onRestoreToHere && !hasBranches && !clock && !account) return null
   // Only branches are always drawn, so only they keep a line; the rest appears over the gap it leaves.
   const inFlow = isMobile || hasBranches
   return (
@@ -385,6 +386,12 @@ function TurnActions({ index, branchCount, isMobile, onRestoreToHere, onOpenBran
           </Button>
         )}
       </span>
+      {account && (
+        <span className="inline-flex min-w-0 items-center gap-1" title={account} aria-label={`Turn ${index + 1} account: ${account}`}>
+          <UserRound className="size-3 shrink-0" aria-hidden />
+          <span className="max-w-56 truncate">{account}</span>
+        </span>
+      )}
       {hasBranches && (
         <BranchIndicator
           branchCount={branchCount}

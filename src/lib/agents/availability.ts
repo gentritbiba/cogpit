@@ -93,7 +93,8 @@ export function isAgentInstalled(snapshot: readonly ProviderUpdateInfo[] | null,
  * answered that nothing can run it, or that its account is signed out.
  */
 export function isAgentSetUp(snapshot: readonly ProviderUpdateInfo[] | null, kind: AgentKind): boolean {
-  return isAgentInstalled(snapshot, kind) && agentAvailability(snapshot, kind)?.signedIn !== false
+  const info = agentAvailability(snapshot, kind)
+  return isAgentInstalled(snapshot, kind) && (info?.signedIn !== false || !!info.defaultAccountId)
 }
 
 /** The agents the server says are set up, in display order; none until it has answered. */

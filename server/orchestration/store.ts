@@ -127,6 +127,7 @@ export class OrchestrationStore {
           CREATE INDEX IF NOT EXISTS task_unread_by_parent ON tasks(${TASK_FIELD.parent},scope) WHERE ${UNREAD_TASK};
           CREATE INDEX IF NOT EXISTS task_unpruned ON tasks(${TASK_FIELD.acknowledgedAt}) WHERE ${UNPRUNED_TASK};
           CREATE TABLE IF NOT EXISTS instances(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS account_defaults(agent TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE);
           CREATE TABLE IF NOT EXISTS transitions(conversation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS operations(scope TEXT NOT NULL,id TEXT NOT NULL,fingerprint TEXT NOT NULL,input TEXT NOT NULL,result TEXT,PRIMARY KEY(scope,id));
           CREATE TABLE IF NOT EXISTS crew_chat_messages(sequence INTEGER PRIMARY KEY AUTOINCREMENT,root_id TEXT NOT NULL,scope TEXT NOT NULL,id TEXT NOT NULL,fingerprint TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(scope,id));
@@ -750,6 +751,22 @@ export class OrchestrationStore {
       this.db.prepare("DELETE FROM trigger_secrets WHERE retired_at IS NOT NULL AND retired_at<?").run(cutoff)
       this.db.prepare("DELETE FROM execution_grants WHERE revoked_at IS NOT NULL AND revoked_at<?").run(cutoff)
       return more
+    })
+  }
+  defaultAccount(agent: ProviderInstance["agent"]): string {
+    const row = this.db.prepare("SELECT instance_id FROM account_defaults WHERE agent=?").get(agent) as Row | undefined
+    return row ? String(row.instance_id) : "default"
+  }
+  setDefaultAccount(agent: ProviderInstance["agent"], id: string): void {
+    this.transaction(() => {
+      if (id === "default") {
+        this.db.prepare("DELETE FROM account_defaults WHERE agent=?").run(agent)
+        return
+      }
+      if (!this.instances().some((item) => item.id === id && item.agent === agent && !item.retired)) {
+        throw new OrchestrationError(404, "Account not found")
+      }
+      this.db.prepare("INSERT INTO account_defaults VALUES(?,?) ON CONFLICT(agent) DO UPDATE SET instance_id=excluded.instance_id").run(agent, id)
     })
   }
   /** Read on every session lookup, so kept until this connection writes one or another connection commits. */

@@ -33,6 +33,7 @@ describe("ChatInputSettings mobile", () => {
         permissionMode="default"
         onPermissionModeChange={onPermissionModeChange}
         isNewSession
+        accountPicker={<button type="button">Work account</button>}
         mobileExtra={<button type="button">Set goal</button>}
       />,
     )
@@ -45,6 +46,7 @@ describe("ChatInputSettings mobile", () => {
     expect(within(sheet).getByRole("heading", { name: "Model and behavior" })).toBeInTheDocument()
     expect(within(sheet).getByRole("heading", { name: "Long-running goal" })).toBeInTheDocument()
     expect(within(sheet).getByRole("button", { name: "Set goal" })).toBeInTheDocument()
+    expect(within(sheet).getByRole("button", { name: "Work account" })).toBeInTheDocument()
 
     const agentSelect = within(sheet).getByRole("combobox", { name: "Agent" })
     const modelSelect = within(sheet).getByRole("combobox", { name: "Model" })

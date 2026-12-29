@@ -22,14 +22,9 @@ const SAVED_CONFIG = {
 }
 
 const ACCOUNTS_REPORT = {
-  status: "ok",
-  tool: "claude-swap",
-  version: "0.26.0",
-  activeSlot: 2,
-  accounts: [
-    { slot: 1, alias: "work", email: "work@example.com", organization: null, active: false, disabled: false, usageStatus: "ok", usage: null },
-    { slot: 2, alias: null, email: "me@example.com", organization: null, active: true, disabled: false, usageStatus: "ok", usage: null },
-  ],
+  defaultId: "work",
+  administer: true,
+  accounts: [{ id: "default", label: "System login" }, { id: "work", label: "Work" }],
 }
 
 function mockConfig(
@@ -38,7 +33,7 @@ function mockConfig(
   agentChecks: unknown[] = [],
 ) {
   mocks.authFetch.mockImplementation((url: string, init?: RequestInit) => {
-    if (url === "/api/agent-accounts/claude") return Promise.resolve({ ok: true, json: async () => accounts })
+    if (url.startsWith("/api/agent-accounts/")) return Promise.resolve({ ok: true, json: async () => accounts })
     if (url === "/api/config" && init?.method === "POST") {
       return Promise.resolve({ ok: true, json: async () => ({ success: true, claudeDir: SAVED_CONFIG.claudeDir }) })
     }
@@ -289,7 +284,7 @@ describe("ConfigDialog account switcher", () => {
     mocks.authFetch.mockReset()
   })
 
-  it("shows no accounts section when the switcher is not installed", async () => {
+  it("shows no accounts section on older servers without account support", async () => {
     mockConfig()
     renderDialog()
     await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
@@ -299,13 +294,14 @@ describe("ConfigDialog account switcher", () => {
     expect(screen.queryByRole("button", { name: /Claude Code accounts/ })).not.toBeInTheDocument()
   })
 
-  it("shows the managed accounts when the switcher is installed", async () => {
+  it("lists both agents with their defaults", async () => {
     mockConfig({}, ACCOUNTS_REPORT)
     renderDialog()
     await userEvent.click(screen.getByRole("tab", { name: "Agents" }))
 
     const trigger = await screen.findByRole("button", { name: /Claude Code accounts/ })
-    expect(trigger).toHaveTextContent("me@example.com · 2 accounts")
+    expect(trigger).toHaveTextContent("Work · 2 accounts")
+    expect(await screen.findByRole("button", { name: /Codex accounts/ })).toHaveTextContent("Work · 2 accounts")
   })
 })
 

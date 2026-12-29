@@ -9,6 +9,8 @@ import { friendlyModelName, resolveDefaultModelName } from "./settings/modelOpti
 import type { CommonSettingsControlProps, SettingOption } from "./settings/types"
 
 export interface ChatInputSettingsProps {
+  accountPicker?: ReactNode
+  instanceId?: string
   agentKind?: AgentKind
   onAgentKindChange?: (agentKind: AgentKind) => void
   /** An agent the session can return to under an account of its own, set up or not under the default one. */
@@ -58,6 +60,8 @@ export interface ChatInputSettingsProps {
 }
 
 export const ChatInputSettings = memo(function ChatInputSettings({
+  accountPicker,
+  instanceId,
   agentKind = DEFAULT_AGENT_KIND,
   onAgentKindChange,
   accountAgentKind,
@@ -116,7 +120,7 @@ export const ChatInputSettings = memo(function ChatInputSettings({
     fastTier,
     autoPermissionMode: autoModeAvailable,
     normalizeEffort,
-  } = useModelCapabilities(agentKind, selectedModel)
+  } = useModelCapabilities(agentKind, selectedModel, instanceId)
 
   // Claude and Codex model families are distinguishable by id. Copilot offers
   // models from several families, so its active model always belongs here.
@@ -180,6 +184,7 @@ export const ChatInputSettings = memo(function ChatInputSettings({
           open={mobileOpen}
           onOpenChange={setMobileOpen}
           catalogOptions={catalogOptions}
+          accountPicker={accountPicker}
           mobileExtra={mobileExtra}
         />
         {fullAccess.dialog}
@@ -189,7 +194,7 @@ export const ChatInputSettings = memo(function ChatInputSettings({
 
   return (
     <>
-      <DesktopChatInputSettings {...commonSettingsProps} trailingExtra={trailingExtra} />
+      <DesktopChatInputSettings {...commonSettingsProps} trailingExtra={<>{accountPicker}{trailingExtra}</>} />
       {fullAccess.dialog}
     </>
   )

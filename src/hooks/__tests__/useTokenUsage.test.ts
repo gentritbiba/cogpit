@@ -13,7 +13,7 @@ import {
   mapClaudeRuntimeResponse,
   mapCodexRuntimeResponse,
   mapCopilotRuntimeResponse,
-} from "@/lib/agents/quota"
+} from "../../../shared/session/agentQuota"
 import { useTokenUsage } from "../useTokenUsage"
 
 const mockedAuthFetch = vi.mocked(authFetch)
@@ -35,6 +35,15 @@ function jsonResponse(data: Record<string, unknown>): Response {
 }
 
 describe("mapCodexRuntimeResponse", () => {
+  it("reports a weekly-only primary window under sevenDay", () => {
+    const mapped = mapCodexRuntimeResponse({
+      available: true,
+      rateLimits: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 10_080 }, secondary: null } },
+    })
+    expect(mapped?.fiveHour).toBeUndefined()
+    expect(mapped?.sevenDay).toEqual({ utilization: 25, label: "7-day" })
+  })
+
   it.each([
     ["promax", "Pro 500"],
     ["prolite", "Pro 100"],
@@ -213,6 +222,13 @@ describe("useTokenUsage", () => {
     expect(mockedAuthFetch).not.toHaveBeenCalled()
     expect(intervalSpy).not.toHaveBeenCalled()
     expect(result.current).toMatchObject({ usage: null, loading: false, available: false })
+  })
+
+  it("uses the selected profile and never falls back to system usage for it", async () => {
+    mockedAuthFetch.mockResolvedValue(new Response(null, { status: 404 }))
+    renderHook(() => useTokenUsage("claude", "work"))
+    await act(async () => { await Promise.resolve() })
+    expect(mockedAuthFetch).toHaveBeenCalledExactlyOnceWith("/api/claude/runtime?instanceId=work", expect.anything())
   })
 
   it("fetches and maps Copilot quota from its own runtime endpoint", async () => {

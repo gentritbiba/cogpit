@@ -1,10 +1,10 @@
 import { useEffect, useState, useCallback, useRef } from "react"
 import { authFetch } from "@/lib/auth"
 import { DEFAULT_AGENT_KIND, type AgentKind } from "@/lib/agents"
-import { quotaSourceFor, type UsageData } from "@/lib/agents/quota"
+import { quotaSourceFor, type UsageData } from "../../shared/session/agentQuota"
 import { useCapability } from "@/hooks/useCapability"
 
-export type { UsageData } from "@/lib/agents/quota"
+export type { UsageData } from "../../shared/session/agentQuota"
 
 interface UseTokenUsageResult {
   usage: UsageData | null
@@ -15,7 +15,7 @@ interface UseTokenUsageResult {
 
 const POLL_INTERVAL = 5 * 60 * 1000
 
-export function useTokenUsage(agentKind: AgentKind = DEFAULT_AGENT_KIND): UseTokenUsageResult {
+export function useTokenUsage(agentKind: AgentKind = DEFAULT_AGENT_KIND, instanceId = "default"): UseTokenUsageResult {
   const canViewUsage = useCapability("viewUsage")
   const [usage, setUsage] = useState<UsageData | null>(null)
   const [loading, setLoading] = useState(false)
@@ -38,9 +38,10 @@ export function useTokenUsage(agentKind: AgentKind = DEFAULT_AGENT_KIND): UseTok
     setLoading(true)
     try {
       const source = quotaSourceFor(agentKind)
-      let res = await authFetch(source.endpoint, { signal: controller.signal })
+      const endpoint = instanceId === "default" ? source.endpoint : `${source.endpoint}?instanceId=${encodeURIComponent(instanceId)}`
+      let res = await authFetch(endpoint, { signal: controller.signal })
       let read = source.read
-      if (source.legacy && !res.ok && !controller.signal.aborted) {
+      if (instanceId === "default" && source.legacy && !res.ok && !controller.signal.aborted) {
         res = await authFetch(source.legacy.endpoint, { signal: controller.signal })
         read = source.legacy.read
       }
@@ -70,7 +71,7 @@ export function useTokenUsage(agentKind: AgentKind = DEFAULT_AGENT_KIND): UseTok
         setLoading(false)
       }
     }
-  }, [agentKind, canViewUsage])
+  }, [agentKind, canViewUsage, instanceId])
 
   useEffect(() => {
     setUsage(null)

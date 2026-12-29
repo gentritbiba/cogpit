@@ -5,18 +5,10 @@ import { providerSetupCommand } from "../agents/signIn"
 import { runtimeFor } from "../agents/runtimes"
 import { removeInstanceRuntime } from "../agents/instanceRuntimes"
 import { sendAgentError } from "./agentErrors"
-import { AGENT_KINDS, type AgentKind } from "../../shared/session/agent-descriptors"
-import { accountSwitcherFor } from "../agents/accounts"
+import { AGENT_KINDS, descriptorFor, type AgentKind } from "../../shared/session/agent-descriptors"
+import { agentAccounts } from "../agents/accounts"
 import { sendJson, withJsonBody, type UseFn } from "../http"
 
-/**
- * GET  /api/agent-accounts/:kind         — logins the agent's switcher manages
- *                                          and which one is live.
- * POST /api/agent-accounts/:kind/switch  — `{ slot }` makes that login live.
- *
- * 404 for agents without a switcher. The body only ever names a slot from the
- * list; the command itself is Cogpit's.
- */
 export function registerAgentAccountRoutes(use: UseFn) {
   use("/api/provider-instances", async (req, res, next) => {
     if (req.method === "GET") {
@@ -37,6 +29,7 @@ export function registerAgentAccountRoutes(use: UseFn) {
         const runtime = runtimeFor(instance.agent, instance.id)
         if (body.action === "runtime") return sendJson(res, 200, { runtime: await runtime.describeRuntime(true), models: await runtime.listModels() })
         if (body.action !== "remove") return sendJson(res, 400, { error: "Unknown instance action" })
+        if (orchestrationStore().defaultAccount(instance.agent) === instance.id) return sendJson(res, 409, { error: "Choose another default before archiving this account" })
         if (runtime.isBusy?.() || runtime.listActive().length || runtime.listPendingApprovals().length || orchestrationStore().pending().some((command) => orchestrationStore().conversation(command.receipt.conversationId)?.binding.instanceId === instance.id)) return sendJson(res, 409, { error: "Finish or cancel this instance’s work before removing it" })
         orchestrationStore().putInstance({ ...instance, retired: true })
         await removeInstanceRuntime(instance.id)
@@ -48,41 +41,24 @@ export function registerAgentAccountRoutes(use: UseFn) {
     const segments = new URL(req.url || "/", "http://localhost").pathname.split("/").filter(Boolean)
     const [kind, action, ...rest] = segments
     if (!(AGENT_KINDS as readonly string[]).includes(kind ?? "") || rest.length > 0) return next()
-    const switcher = accountSwitcherFor(kind as AgentKind)
-
-    if (action === undefined && req.method === "GET") {
-      if (!switcher) {
-        sendJson(res, 404, { error: `${kind} has no account switcher` })
-        return
-      }
+    const agent = kind as AgentKind
+    if (!descriptorFor(agent).capabilities.accountSwitching) return sendJson(res, 404, { error: "Accounts are unavailable for this agent" })
+    const administer = mayActHostWide(req)
+    if (!action && req.method === "GET") {
+      const usage = new URL(req.url || "/", "http://localhost").searchParams.has("usage")
       try {
-        sendJson(res, 200, await switcher.describe())
-      } catch (err) {
-        sendJson(res, 500, { error: String(err) })
-      }
+        sendJson(res, 200, await agentAccounts(agent, administer, usage))
+      } catch (error) { sendAgentError(res, error, "Unable to load accounts") }
       return
     }
-
-    if (action === "switch" && req.method === "POST") {
-      if (!switcher) {
-        sendJson(res, 404, { error: `${kind} has no account switcher` })
-        return
-      }
-      withJsonBody<{ slot?: unknown }>(req, res, async (body) => {
-        const slot = body?.slot
-        if (typeof slot !== "number" || !Number.isInteger(slot) || slot <= 0) {
-          sendJson(res, 400, { error: "slot must be a positive integer" })
-          return
-        }
-        try {
-          sendJson(res, 200, await switcher.switchTo(slot))
-        } catch (err) {
-          sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
-        }
-      })
-      return
-    }
-
-    next()
+    if (action !== "switch" || req.method !== "POST") return next()
+    if (!administer) return sendJson(res, 403, { error: "Only a host administrator can change the default account" })
+    withJsonBody<{ instanceId?: unknown }>(req, res, (body) => {
+      if (typeof body?.instanceId !== "string" || !body.instanceId) return sendJson(res, 400, { error: "An account ID is required" })
+      try {
+        orchestrationStore().setDefaultAccount(agent, body.instanceId)
+        sendJson(res, 200, { defaultId: body.instanceId })
+      } catch (error) { sendAgentError(res, error, "Unable to change the default account") }
+    })
   })
 }

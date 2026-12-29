@@ -67,6 +67,17 @@ describe("useProjectSessionLaunch", () => {
     projects()
   })
 
+  it("opens a new draft under the selected default and can switch it back to the system login", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude", signedIn: false }), defaultAccountId: "work" }])
+    await refreshAgentAvailability()
+    const { result, rerender } = renderHook((options) => useProjectSessionLaunch(options), { initialProps: baseOptions })
+    await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
+    expect(dispatch).toHaveBeenLastCalledWith(pending("instance__work__-repo", "/repo"))
+    rerender({ ...baseOptions, pendingDirName: "instance__work__-repo", pendingCwd: "/repo" })
+    await act(async () => result.current.pendingAgentKindChange("claude", "default"))
+    expect(dispatch).toHaveBeenLastCalledWith(pending("-repo", "/repo"))
+  })
+
   it("starts a Claude project immediately", async () => {
     const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
 

@@ -1,8 +1,8 @@
-import { splitInstanceDirName } from "../../shared/session/instances"
+import { instanceDirName, splitInstanceDirName } from "../../shared/session/instances"
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react"
 import { toast } from "sonner"
 import { useNewSession } from "@/hooks/useNewSession"
-import { chooseAgent, isAgentSetUp, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
+import { agentAvailability, chooseAgent, isAgentSetUp, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
 import { fetchStartFolder } from "@/lib/folders"
 import { dirNameToPath } from "@/lib/format"
 import { loadProjects } from "@/lib/projectsStore"
@@ -137,12 +137,16 @@ export function useProjectSessionLaunch({
    * Resolves whether it started: not when the user moved on while it was
    * worked out, nor, with `needsAgent`, when no agent could take its message.
    */
-  const handleStartNewSession = useCallback(async (dirName: string, cwd?: string, needsAgent = false): Promise<boolean> => {
+  const handleStartNewSession = useCallback(async (dirName: string, cwd?: string, needsAgent = false, accountId?: string): Promise<boolean> => {
     const isCurrent = claimStart()
     const resolved = await resolveStart(dirName, cwd, needsAgent)
     if (!isCurrent() || (needsAgent && !resolved.ready)) return false
-    setBegunIn(resolved)
-    beginNewSession(resolved.dirName, resolved.folder)
+    const { instanceId, nativeDirName } = splitInstanceDirName(resolved.dirName)
+    const info = agentAvailability(readAgentAvailability(), agentKindForDirName(resolved.dirName))
+    const id = instanceId !== "default" ? instanceId : accountId ?? info?.defaultAccountId ?? "default"
+    const target = { ...resolved, dirName: instanceDirName(id, nativeDirName) }
+    setBegunIn(target)
+    beginNewSession(target.dirName, target.folder)
     return true
   }, [beginNewSession, claimStart, resolveStart])
 
@@ -161,7 +165,7 @@ export function useProjectSessionLaunch({
   }, [claimStart, defaultAgentKind, handleStartNewSession])
 
   const { creatingSession } = newSession
-  const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind) => {
+  const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind, accountId?: string) => {
     if (!pendingDirName || creatingSession) return
     const isCurrent = claimStart()
     const folder = pendingCwd
@@ -173,9 +177,11 @@ export function useProjectSessionLaunch({
       return
     }
     const origin = begunIn
-    const dirName = origin?.folder === folder && agentKindForDirName(origin.dirName) === agentKind
+    const original = origin?.folder === folder && agentKindForDirName(origin.dirName) === agentKind
+    const id = accountId ?? agentAvailability(readAgentAvailability(), agentKind)?.defaultAccountId ?? "default"
+    const dirName = original && !accountId
       ? origin.dirName
-      : await dirNameFor(agentKind, folder)
+      : instanceDirName(id, splitInstanceDirName(await dirNameFor(agentKind, folder)).nativeDirName)
     if (isCurrent()) beginNewSession(dirName, folder)
   }, [pendingDirName, pendingCwd, creatingSession, begunIn, claimStart, projectPathOf, dirNameFor, beginNewSession])
 

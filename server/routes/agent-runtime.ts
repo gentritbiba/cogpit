@@ -20,7 +20,10 @@ export function registerAgentRuntimeRoutes(use: UseFn): void {
       const url = new URL(req.url ?? "/", "http://localhost")
       if (url.pathname !== "/" && url.pathname !== "") return next()
 
-      void runtime.describeRuntime(url.searchParams.get("refresh") === "1").then(
+      const id = url.searchParams.get("instanceId")
+      const target = !id || id === "default" ? runtime : allRuntimes().find((item) => item.kind === runtime.kind && item.instanceId === id)
+      if (!target) return sendJson(res, 404, { error: "Account not found" })
+      void target.describeRuntime(url.searchParams.get("refresh") === "1").then(
         (snapshot) => { sendJson(res, 200, snapshot as Record<string, unknown>) },
         (error) => {
           sendJson(res, 502, {

@@ -126,15 +126,21 @@ export async function createSession(
   if (!requestedDirName && !isUsablePath(requestedCwd)) {
     throw new RouteError(400, ErrorCodes.INVALID_REQUEST, "dirName or an absolute cwd is required")
   }
-  const dirName = instanceId ? instanceDirName(instanceId, splitInstanceDirName(requestedDirName ?? projectDirNameFor(agent ?? agentKindForDirName(undefined), requestedCwd as string)).nativeDirName) : requestedDirName ?? projectDirNameFor(agent ?? agentKindForDirName(undefined), requestedCwd as string)
-  const kind = agentKindForDirName(dirName)
-  const spawnCwd = await resolveSpawnCwd(dirName, requestedCwd)
+  const project = requestedDirName ?? projectDirNameFor(agent ?? agentKindForDirName(undefined), requestedCwd as string)
+  const kind = agentKindForDirName(project)
+  const scoped = splitInstanceDirName(project)
+  const account = instanceId ?? (scoped.instanceId === "default" ? orchestrationStore().defaultAccount(kind) : scoped.instanceId)
+  if (typeof account !== "string" || !/^[A-Za-z0-9-]+$/.test(account)) {
+    throw new RouteError(400, ErrorCodes.INVALID_REQUEST, "Invalid account ID")
+  }
+  const dirName = instanceDirName(account, scoped.nativeDirName)
+  const spawnCwd = await resolveSpawnCwd(requestedCwd === undefined && scoped.instanceId === "default" ? project : dirName, requestedCwd)
   if (spawnCwd instanceof RouteError) throw spawnCwd
   const missing = await sessionFolderProblem(spawnCwd)
   if (missing) throw new RouteError(400, ErrorCodes.INVALID_REQUEST, missing)
   const cwd = await canonicalCwd(spawnCwd)
 
-  const runtime = runtimeFor(kind, splitInstanceDirName(dirName).instanceId)
+  const runtime = runtimeFor(kind, account)
   const startRequest = {
     ...request,
     dirName: cwd === spawnCwd ? dirName : descriptorForDirName(dirName).dirName.encode(cwd),

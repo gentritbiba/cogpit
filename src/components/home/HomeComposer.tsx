@@ -14,7 +14,9 @@ import { chooseAgent, noAgentSetUp, useAgentAvailability } from "@/lib/agents/av
 import { NoAgentReady } from "@/components/AgentSetupHelp"
 import { projectName } from "@/lib/format"
 import type { PermissionMode } from "@/lib/permissions"
-import { splitInstanceDirName } from "../../../shared/session/instances"
+import { AccountPicker } from "../ChatInput/AccountPicker"
+import { useAgentAccounts } from "@/hooks/useAgentAccounts"
+import { instanceDirName, splitInstanceDirName } from "../../../shared/session/instances"
 
 export interface HomeProject {
   dirName: string
@@ -40,7 +42,7 @@ export interface HomeStart {
    * dropped images, as its first turn, with the access chosen on the home if
    * any. Resolves whether it was sent.
    */
-  onStart: (dirName: string, cwd: string | undefined, message: string, images?: Array<{ data: string; mediaType: string }>, permissionMode?: PermissionMode) => Promise<boolean>
+  onStart: (dirName: string, cwd: string | undefined, message: string, images?: Array<{ data: string; mediaType: string }>, permissionMode?: PermissionMode, accountId?: string) => Promise<boolean>
 }
 
 /** What a getting-started guide above the composer can show and offer. */
@@ -80,12 +82,15 @@ export function HomeComposer({
   const project = picked ?? recent[0] ?? (startFolder ? folderProject(start.defaultAgentKind, startFolder) : null)
   const message = text.trim()
   const availability = useAgentAvailability()
-  const { instanceId } = splitInstanceDirName(project?.dirName)
+  const { instanceId: projectAccount } = splitInstanceDirName(project?.dirName)
+  const [account, setAccount] = useState<{ kind: AgentKind; id: string } | null>(null)
   const projectKind = project ? agentKindForDirName(project.dirName) : start.defaultAgentKind
   // A folder under an account of its own keeps that account's agent.
-  const agentKind = instanceId === "default"
+  const agentKind = projectAccount === "default"
     ? chooseAgent(availability, [pickedKind ?? projectKind, projectKind, start.defaultAgentKind])
     : projectKind
+  const { report } = useAgentAccounts(agentKind)
+  const instanceId = account?.kind === agentKind ? account.id : projectAccount === "default" ? report?.defaultId ?? "default" : projectAccount
   const noAgent = instanceId === "default" && noAgentSetUp(availability)
   const { imageInput, options: modelOptions } = useModelCapabilities(agentKind, start.model.selectedModel, instanceId)
   const { images, uploading, isDragOver, imageError, hasUnsupportedAttachments, dismissImageError, removeImage, clearImages, handleDragOver, handleDragLeave, handleDrop, handlePaste } = useImageUpload(imageInput)
@@ -97,6 +102,7 @@ export function HomeComposer({
   const selectedModel = modelOptions.some((option) => option.value === start.model.selectedModel) ? start.model.selectedModel : ""
 
   const choose = (dirName: string, cwd?: string) => {
+    setAccount(null)
     setPicked({ dirName, cwd, name: cwd ? projectName(cwd) : dirName })
     fieldRef.current?.focus()
   }
@@ -109,11 +115,12 @@ export function HomeComposer({
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (!project || !canStart || submitting.current) return
-    const dirName = project.cwd && agentKind !== projectKind ? projectDirNameFor(agentKind, project.cwd) : project.dirName
+    const native = project.cwd && agentKind !== projectKind ? projectDirNameFor(agentKind, project.cwd) : splitInstanceDirName(project.dirName).nativeDirName
+    const dirName = instanceDirName(instanceId, native)
     submitting.current = true
     setStarting(true)
     try {
-      const sent = await start.onStart(dirName, project.cwd, message, images.length > 0 ? images.map(({ data, mediaType }) => ({ data, mediaType })) : undefined, accessDraft[agentKind])
+      const sent = await start.onStart(dirName, project.cwd, message, images.length > 0 ? images.map(({ data, mediaType }) => ({ data, mediaType })) : undefined, accessDraft[agentKind], ...(account?.kind === agentKind ? [instanceId] : []))
       if (!sent) return
       setText("")
       clearImages()
@@ -181,7 +188,9 @@ export function HomeComposer({
             <ChatInputSettings
               isNewSession
               agentKind={agentKind}
-              onAgentKindChange={instanceId === "default" ? setPickedKind : undefined}
+              onAgentKindChange={projectAccount === "default" ? setPickedKind : undefined}
+              instanceId={instanceId}
+              accountPicker={<AccountPicker kind={agentKind} report={report} value={instanceId} onChoose={(id) => setAccount({ kind: agentKind, id })} />}
               selectedModel={selectedModel}
               onModelChange={start.model.onModelChange}
               selectedEffort={start.model.selectedEffort}

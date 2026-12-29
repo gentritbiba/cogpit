@@ -9,6 +9,7 @@ import type { IncomingMessage } from "node:http"
 import type { CommandReceipt } from "../../shared/contracts/orchestration"
 import { isAbsolute, resolve } from "node:path"
 import { AGENT_KINDS, agentKindForDirName, descriptorFor, type AgentKind } from "../../shared/session/agent-descriptors"
+import { agentAccounts } from "../agents/accounts"
 import { resolveSessionAgent } from "../agents/runtimes"
 import { sessionEffort } from "../lib/sessionSettings"
 import type { PendingInput, PendingInputResponse } from "../agents/pendingInput"
@@ -63,7 +64,8 @@ export const USAGE = `Usage: ${CLI_NAME} <command> [args]
 
 Start and drive other agent sessions through Cogpit. Output is JSON unless noted.
 
-  new MESSAGE [--device NAME] [--cwd DIR] [--agent ${AGENT_KINDS.join("|")}] [--instance ID] [--model M]
+  accounts [--agent KIND] [--usage]   List local accounts and defaults for --instance
+  new MESSAGE [--device NAME] [--cwd DIR] [--agent ${AGENT_KINDS.join("|")}] [--instance ID | --account NAME] [--model M]
       [--effort E] [--mode MODE] [--worktree NAME] [--name TITLE] [--questions user|agent]
       [--env auto|target|caller|none] [--env-files GLOBS] [--target-checkout DIR]
       [--wait] [--timeout SECS]
@@ -342,7 +344,7 @@ function localCwd(inv: CliInvocation, cwdFlag: string | undefined): string {
 async function newCommand(inv: CliInvocation, rest: string[]): Promise<CliOutput> {
   const args = parseArgs(
     rest,
-    ["device", "cwd", "agent", "instance", "model", "effort", "mode", "worktree", "name", "questions", "timeout", "env", "env-files", "target-checkout"],
+    ["device", "cwd", "agent", "instance", "account", "model", "effort", "mode", "worktree", "name", "questions", "timeout", "env", "env-files", "target-checkout"],
     ["wait"],
   )
   const message = messageArg(args, "new")
@@ -353,6 +355,16 @@ async function newCommand(inv: CliInvocation, rest: string[]): Promise<CliOutput
   const kind = (agent as AgentKind | undefined) ?? agentKindForDirName(undefined)
   const deviceName = args.values.get("device")
   const host = deviceName === undefined ? localHost : hostNamed(deviceName)
+  let instanceId = args.values.get("instance")
+  const account = args.values.get("account")
+  if (account !== undefined) {
+    if (instanceId !== undefined) throw new UsageError("Choose either --account NAME or --instance ID")
+    if (host.remote) throw new UsageError("Use --instance ID with the remote machine’s account ID")
+    const { accounts } = await agentAccounts(kind, false)
+    const matches = accounts.filter((item) => item.label.toLowerCase() === account.trim().toLowerCase())
+    if (matches.length !== 1) throw new UsageError("Account name missing or ambiguous. List accounts with cogpit-session accounts and use --instance ID.")
+    instanceId = matches[0]!.id
+  }
   const cwdFlag = args.values.get("cwd")
   if (host.remote && cwdFlag !== undefined && !isAbsolute(cwdFlag)) {
     throw new UsageError(`--cwd must be an absolute path on ${host.name}; ${CLI_NAME} projects --device ${host.name} lists them`)
@@ -381,7 +393,7 @@ async function newCommand(inv: CliInvocation, rest: string[]): Promise<CliOutput
   const started = await host.create({
     cwd: sent?.remoteCwd ?? (host.remote ? cwdFlag! : localCwd(inv, cwdFlag)),
     agent: agent as AgentKind | undefined,
-    ...(args.values.has("instance") ? { instanceId: args.values.get("instance") } : {}),
+    ...(instanceId !== undefined ? { instanceId } : {}),
     ...(inv.req ? { req: inv.req } : {}),
     message: sent ? `${handoffBriefing(sent, resolveDeviceName(process.env, hostname()))}\n\n${message}` : message,
     mode: args.values.get("mode") ?? (descriptorFor(kind).cli.requiresConfiguration ? "default" : "bypassPermissions"),
@@ -901,6 +913,16 @@ async function chatCommand(inv: CliInvocation, rest: string[]): Promise<CliOutpu
 }
 
 const COMMANDS: Record<string, (inv: CliInvocation, rest: string[]) => Promise<CliOutput>> = {
+  accounts: async (inv, rest) => {
+    const args = parseArgs(rest, ["agent"], ["usage"])
+    const selected = args.values.get("agent")
+    const kinds = AGENT_KINDS.filter((kind) => descriptorFor(kind).capabilities.accountSwitching && (!selected || selected === kind))
+    if (!kinds.length || args.positionals.length) throw new UsageError("Use accounts [--agent KIND] [--usage]")
+    if (args.switches.has("usage")) requireAdmin(inv, "read account usage")
+    return json(await Promise.all(kinds.map(async (agent) => ({
+      agent, ...await agentAccounts(agent, inv.admin, args.switches.has("usage")),
+    }))))
+  },
   new: newCommand,
   send: sendCommand,
   wait: waitCommand,
@@ -929,7 +951,7 @@ const COMMANDS: Record<string, (inv: CliInvocation, rest: string[]) => Promise<C
 }
 
 /** Commands agents poll; counting them would count waiting, not use. */
-const READ_ONLY_COMMANDS = new Set(["wait", "status", "result", "receipt", "queue", "tasks", "children", "devices", "projects"])
+const READ_ONLY_COMMANDS = new Set(["accounts", "wait", "status", "result", "receipt", "queue", "tasks", "children", "devices", "projects"])
 
 export async function runSessionCli(inv: CliInvocation): Promise<CliOutput> {
   const [command, ...rest] = inv.argv

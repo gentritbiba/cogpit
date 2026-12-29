@@ -1,3 +1,6 @@
+import { AccountPicker } from "@/components/ChatInput/AccountPicker"
+import { useAgentAccounts } from "@/hooks/useAgentAccounts"
+import { splitInstanceDirName } from "../shared/session/instances"
 import { ConversationComposer } from "@/components/ConversationComposer"
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, lazy, Suspense, type ReactNode } from "react"
 import { Loader2, AlertTriangle, RefreshCw } from "lucide-react"
@@ -211,6 +214,8 @@ export default function App() {
   const pendingPath = state.pendingCwd ?? (state.pendingDirName ? dirNameToPath(state.pendingDirName) : null)
   const currentAgentKind = state.sessionSource?.agentKind
     ?? agentKindForDirName(state.sessionSource?.dirName ?? state.pendingDirName ?? null)
+  const { report: accountReport } = useAgentAccounts(currentAgentKind)
+  const { instanceId: currentAccount } = splitInstanceDirName(state.sessionSource?.dirName ?? state.pendingDirName)
   const currentProcess = sessionId ? procBySession.get(sessionId) : undefined
   const agentCapabilities = capabilitiesFor(currentAgentKind)
   const isReadOnlySession = isExternallyDrivenSession(currentAgentKind, currentProcess)
@@ -530,8 +535,8 @@ export default function App() {
   // composer, where the user now is, instead of disappearing.
   const [queuedFirstMessage, setQueuedFirstMessage] = useState<{ message: string; images?: Array<{ data: string; mediaType: string }>; settle: (sent: boolean) => void } | null>(null)
   const setPermissionModeFor = perms.setModeFor
-  const handleStartNewSessionWith = useCallback(async (dirName: string, cwd: string | undefined, message: string, images?: Array<{ data: string; mediaType: string }>, permissionMode?: PermissionMode) => {
-    if (!await handleStartNewSession(dirName, cwd, true)) return false
+  const handleStartNewSessionWith = useCallback(async (dirName: string, cwd: string | undefined, message: string, images?: Array<{ data: string; mediaType: string }>, permissionMode?: PermissionMode, accountId?: string) => {
+    if (!await handleStartNewSession(dirName, cwd, true, accountId)) return false
     // Access chosen on the home is the new session's: stored only once the
     // session open behind the home is closed, so it never changes that one.
     if (permissionMode) setPermissionModeFor(agentKindForDirName(dirName), permissionMode)
@@ -811,9 +816,11 @@ export default function App() {
   const currentSessionId = sessionId
   const canHandoff = currentSessionId !== null && readOnlyReason === null
     && state.mainView === "sessions" && (!isMobile || state.mobileTab === "chat")
+  const [handoffAccount, setHandoffAccount] = useState<string>()
   const [providerHandoffSessionId, setProviderHandoffSessionId] = useState<string | null>(null)
   useEffect(() => { setProviderHandoffSessionId(null) }, [currentSessionId, canHandoff])
   const handleProviderHandoff = useCallback(() => {
+    setHandoffAccount(undefined)
     if (canHandoff) setProviderHandoffSessionId(currentSessionId)
   }, [currentSessionId, canHandoff])
   const handleProviderHandoffOpenChange = useCallback((open: boolean) => {
@@ -890,6 +897,7 @@ export default function App() {
   // provider reads from the store. Chat and scroll live in their own context.
   const sessionControls = useMemo<SessionControls>(() => ({
     sessionSource: state.sessionSource,
+    sessionAccounts: accountReport?.accounts,
     isLive,
     sseState,
     isCompacting,
@@ -921,7 +929,7 @@ export default function App() {
       handleOpenQuoteSource,
     },
   }), [
-    state.sessionSource,
+    state.sessionSource, accountReport,
     isLive, sseState, isCompacting, turnError, promptSuggestion, rateLimit, signInEndsAt,
     undoRedo, pendingInteraction, isSubAgentView, sessionPermissions,
     permReqs.requests, permReqs.responding, permReqs.respond, permReqs.respondAll,
@@ -1196,9 +1204,15 @@ export default function App() {
 
   const goalSessionId = agentCapabilities.goals ? sessionId : null
 
+  const accountPicker = <AccountPicker kind={currentAgentKind} report={accountReport} value={currentAccount} handoff={!isNewSession}
+    onChoose={isNewSession ? (id) => void pendingAgentKindChange(currentAgentKind, id) : canHandoff ? (id) => {
+      setHandoffAccount(id === "default" ? currentAgentKind : id)
+      setProviderHandoffSessionId(currentSessionId)
+    } : undefined} />
   const buildChatInputSettings = (includeGoal: boolean) => (
     <ChatInputSettings
       mobile={isMobile}
+      instanceId={currentAccount}
       agentKind={currentAgentKind}
       accountAgentKind={isNewSession ? pendingAccountAgent : null}
       onAgentKindChange={isNewSession ? (kind) => { void pendingAgentKindChange(kind) } : undefined}
@@ -1226,6 +1240,7 @@ export default function App() {
       onMcpAuth={mcpEnabled ? handleMcpAuth : undefined}
       permissionMode={perms.config.mode}
       onPermissionModeChange={perms.setMode}
+      accountPicker={accountPicker}
       mobileExtra={includeGoal && goalSessionId ? <GoalTrigger /> : undefined}
       trailingExtra={includeGoal && goalSessionId ? <GoalTrigger /> : undefined}
     />
@@ -1254,6 +1269,7 @@ export default function App() {
       sessionId={sessionId}
       readOnly={isReadOnlySession || !sessionPermissions.send}
       onOpen={actions.handleDashboardSelect}
+      handoffAccount={handoffAccount}
       handoffOpen={canHandoff && providerHandoffSessionId === currentSessionId}
       onHandoffOpenChange={handleProviderHandoffOpenChange}
     >

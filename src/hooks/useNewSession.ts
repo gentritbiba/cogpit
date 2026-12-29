@@ -1,3 +1,4 @@
+import { splitInstanceDirName } from "../../shared/session/instances"
 import type { ComposerCreated } from "@/lib/composerDraftIdentity"
 import { useState, useCallback, useRef, type Dispatch } from "react"
 import type { PermissionsConfig } from "@/lib/permissions"
@@ -237,6 +238,7 @@ export function useNewSession({
         const { capabilities } = descriptor
         const requestBody = {
           dirName,
+          instanceId: splitInstanceDirName(dirName).instanceId,
           // A lossy dirName cannot be decoded back to the cwd, so the server
           // has to be told it.
           cwd: descriptor.dirName.lossy ? (cwd ?? undefined) : undefined,
