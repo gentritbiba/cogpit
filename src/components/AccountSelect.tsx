@@ -6,10 +6,11 @@ export function AccountSelect({ choice, className, disabled, onChoose }: {
   disabled?: boolean
   onChoose: (id: string) => void
 }) {
-  const { instanceId, accounts, confirmed, failed } = choice
+  const { instanceId, accounts, failed } = choice
+  const listed = instanceId === "default" || accounts.some((account) => account.id === instanceId)
   return (
     <select className={className} value={instanceId ?? ""} disabled={disabled} onChange={(event) => onChoose(event.target.value)}>
-      {!confirmed && (
+      {!listed && (
         <option value={instanceId ?? ""} disabled>
           {instanceId === undefined ? "Choose an account" : failed ? "Account unavailable" : "Checking account…"}
         </option>

@@ -157,7 +157,9 @@ export function useProjectSessionLaunch({
     const resolved = await resolveStart(dirName, cwd, needsAgent)
     if (!isCurrent() || (needsAgent && !resolved.ready)) return false
     const { instanceId, nativeDirName } = splitInstanceDirName(resolved.dirName)
-    const chosen = instanceId !== "default" ? instanceId : accountId
+    // An account belongs to its agent: one that fell back to another agent starts under that one's default.
+    const sameAgent = agentKindForDirName(resolved.dirName) === agentKindForDirName(dirName)
+    const chosen = instanceId !== "default" ? instanceId : sameAgent ? accountId : undefined
     setBegunIn({ dirName: beginUnder(nativeDirName, resolved.folder, chosen), folder: resolved.folder, accountId: chosen })
     return true
   }, [beginUnder, claimStart, resolveStart])

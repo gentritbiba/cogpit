@@ -20,7 +20,7 @@ export function useAccountChoice(agent: AgentKind, chosen: string | null) {
     return () => controller.abort()
   }, [])
   const accounts = instances.filter((instance) => instance.agent === agent && (!instance.retired || instance.id === instanceId))
-  /** Whether the form can name the account it would use. */
-  const confirmed = instanceId === "default" || accounts.some((account) => account.id === instanceId)
+  /** Whether the form can name the account it would use, and the server would take it. */
+  const confirmed = instanceId === "default" || accounts.some((account) => account.id === instanceId && !account.retired)
   return { instanceId, instances, accounts, confirmed, failed }
 }

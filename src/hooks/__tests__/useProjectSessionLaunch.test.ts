@@ -106,6 +106,17 @@ describe("useProjectSessionLaunch", () => {
     expect(await accountSent("default")).toBe("default")
   })
 
+  it("leaves the chosen account behind when the start falls back to another agent", async () => {
+    mocks.fetchProviderUpdates.mockResolvedValue([
+      makeProviderUpdateInfo({ provider: "claude", signedIn: false }),
+      { ...makeProviderUpdateInfo({ provider: "codex" }), defaultAccountId: "work" },
+    ])
+    await refreshAgentAvailability()
+    const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+    await act(async () => result.current.handleStartNewSession("-repo", "/repo", true, "default"))
+    expect(dispatch).toHaveBeenLastCalledWith(pending(`instance__work__${encodeCodexDirName("/repo")}`, "/repo"))
+  })
+
   it("settles on the account list's default when availability could not say", async () => {
     _resetAgentAvailabilityForTests()
     mocks.fetchProviderUpdates.mockRejectedValue(new Error("unavailable"))

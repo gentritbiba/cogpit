@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { makeProviderUpdateInfo } from "@/__tests__/fixtures"
 
-const mocks = vi.hoisted(() => ({ providerUpdates: vi.fn(), status: 200, instances: [] as Array<{ id: string; agent: string; label: string }> }))
+const mocks = vi.hoisted(() => ({ providerUpdates: vi.fn(), status: 200, instances: [] as Array<{ id: string; agent: string; label: string; retired?: boolean }> }))
 vi.mock("@/lib/providerUpdates", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/providerUpdates")>()),
   fetchProviderUpdates: mocks.providerUpdates,
@@ -73,6 +73,14 @@ describe("the review session's provider", () => {
     expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
     fireEvent.change(account, { target: { value: "default" } })
     expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled()
+  })
+
+  it("names a removed account but starts nothing under it", async () => {
+    mocks.providerUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
+    mocks.instances = [{ id: "work", agent: "claude", label: "Work", retired: true }]
+    await providerSelect()
+    expect(screen.getByLabelText<HTMLSelectElement>("Account").selectedOptions[0]).toHaveTextContent("Work (removed)")
+    expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
   })
 
   it("asks for an account when nothing says which is the default", async () => {
