@@ -45,8 +45,13 @@ function compressEventStream(res: ServerResponse): void {
 
   // A slow reader holds the encoder back, and the encoder whoever writes to it.
   encoder.on("data", (chunk: Buffer) => { if (!write(chunk)) encoder.pause() })
-  res.on("drain", () => encoder.resume())
-  encoder.on("drain", () => res.emit("drain"))
+  let passingOn = false
+  res.on("drain", () => { if (!passingOn) encoder.resume() })
+  encoder.on("drain", () => {
+    passingOn = true
+    res.emit("drain")
+    passingOn = false
+  })
   Object.defineProperty(res, "writableNeedDrain", { get: () => encoder.writableNeedDrain })
   encoder.on("end", () => end())
   encoder.on("error", () => res.destroy())

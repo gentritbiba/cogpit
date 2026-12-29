@@ -3,7 +3,7 @@ import { useState, useCallback, useMemo, useRef, useEffect } from "react"
 import type { SessionSource } from "@/lib/sessionSource"
 import type { PermissionsConfig } from "@/lib/permissions"
 import { authFetch } from "@/lib/auth"
-import { deliverCommand } from "@/lib/commandDelivery"
+import { deliverCommand, sendInOrder } from "@/lib/commandDelivery"
 import { pinActiveDevice } from "@/lib/device"
 import { admitReceipt } from "@/lib/conversationState"
 import { agentKindForDirName, sessionIdFromFileName } from "@/lib/agents"
@@ -183,10 +183,12 @@ export function usePtyChat({ sessionSource, parsedSessionId, cwd, permissions, o
           settingsChange: settingsChange.length > 0 ? settingsChange : undefined,
         }
 
-        const { res, errorMessage, receipt } = await fetchWithModelFallback(
+        const { signal } = abortController
+        const { res, errorMessage, receipt } = await sendInOrder(sessionId, { signal, pin }, (deadline) => fetchWithModelFallback(
           (modelOverride) => deliverCommand("/api/send-message", { ...requestBody, model: modelOverride }, {
-            signal: abortController.signal,
+            signal,
             pin,
+            deadline,
             onWaiting: (waiting) => setWaitingCount((count) => count + (waiting ? 1 : -1)),
           }),
           {
@@ -195,7 +197,7 @@ export function usePtyChat({ sessionSource, parsedSessionId, cwd, permissions, o
             errorFallback: (r) => `Request failed (${r.status})`,
             onModelRejected,
           },
-        )
+        ))
         deliveryControllers.current.delete(abortController)
         // The timeline now shows the accepted command from the queue instead of the optimistic copy.
         if (!res.ok || (receipt && admitReceipt(receipt))) dropPending()

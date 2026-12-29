@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect } from "vitest"
+import { describe, it, expect, vi } from "vitest"
 import { randomBytes } from "node:crypto"
 import { createGunzip, gunzipSync } from "node:zlib"
 import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http"
@@ -306,6 +306,29 @@ describe("compressionMiddleware with event streams", () => {
     expect(received).toBe(total * chunk.length)
     close()
   })
+
+  it("holds little back for a stalled reader even of a stream that compresses well", async () => {
+    let held = 0
+    let written = 0
+    const { response, close } = await open(async (_req, res) => {
+      res.writeHead(200, HEADERS)
+      const chunk = `data: ${"the same words again ".repeat(12_500)}\n\n`
+      while (!res.destroyed && written < 20_000) {
+        written += 1
+        if (!res.write(chunk)) await drained(res)
+        held = Math.max(held, res.writableLength)
+      }
+    })
+    response.pause()
+    await vi.waitFor(async () => {
+      const before = written
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(written).toBe(before)
+    }, { timeout: 15_000, interval: 0 })
+    expect(written).toBeLessThan(20_000)
+    expect(held).toBeLessThan(200_000)
+    close()
+  }, 20_000)
 
   it("lets go of a writer whose reader leaves", async () => {
     let finished!: () => void

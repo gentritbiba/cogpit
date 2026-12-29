@@ -290,10 +290,12 @@ A browser may reach its machine over a tunnel or a phone's signal, so:
   `STREAM_HEARTBEAT_MS` (`shared/contracts/streamHeartbeat.ts`). A client follows its
   `EventSource` with `StreamHeartbeat` (`src/lib/streamHeartbeat.ts`) and reconnects when
   the beats stop, which is how it notices a connection that died without an error.
-- `deliverCommand` (`src/lib/commandDelivery.ts`) keeps a message until the connection is
-  back, under one durable command id and in the order it was written, for up to
-  `DELIVERY_PATIENCE_MS`. It is pinned to the machine and account it was written on: the
-  hub and the command routes refuse it for another account (`server/lib/expectedAccount.ts`).
+- `deliverCommand` (`src/lib/commandDelivery.ts`) keeps a command until the connection is
+  back, under one durable command id, for up to `DELIVERY_PATIENCE_MS`. A machine from
+  before v3.1.0 ignores that id, so it is never sent a command twice. `sendInOrder` keeps a
+  session's messages in the order they were written; an answer to a question does not wait
+  for them. Both are pinned to the machine and account they started on: the hub and the
+  command routes refuse them for another account (`server/lib/expectedAccount.ts`).
   `DeviceRoot` remounts a recovered machine's app only after `deliveriesSettled`.
 
 ## Screen control

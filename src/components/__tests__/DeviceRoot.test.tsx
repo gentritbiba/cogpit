@@ -195,7 +195,7 @@ describe("DeviceRoot offline banner", () => {
     const sends = vi.fn<() => Promise<Response>>()
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockImplementationOnce(() => new Promise((resolve) => { accept = resolve }))
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).endsWith("/api/send-message") ? sends() : new Response("{}"))
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).endsWith("/api/send-message") ? sends() : Response.json({ sessionApi: 2 }))
     render(<DeviceRoot />)
     const delivery = deliverCommand("/api/send-message", { sessionId: "s1", message: "hi" })
     fireUnreachable()

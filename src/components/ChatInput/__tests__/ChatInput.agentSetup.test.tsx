@@ -128,7 +128,7 @@ describe("ChatInput agent setup", () => {
     mocks.submitUserQuestionAnswers.mockResolvedValue({ ok: true, gone: false })
     render(<ChatInput agentKind="claude" />)
     send("make it teal")
-    await waitFor(() => expect(mocks.submitUserQuestionAnswers).toHaveBeenCalledWith("s1", "toolu_1", "make it teal", "replied_in_chat"))
+    await waitFor(() => expect(mocks.submitUserQuestionAnswers).toHaveBeenCalledWith("s1", "toolu_1", "make it teal", "replied_in_chat", expect.objectContaining({ signal: expect.any(AbortSignal) })))
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })
 
@@ -145,12 +145,27 @@ describe("ChatInput agent setup", () => {
     if (messages === 0) await waitFor(() => expect(screen.getByLabelText("Message")).toHaveValue("make it teal"))
   })
 
+  it("shows an answer waiting for the connection, and hands it back when cancelled", async () => {
+    mocks.pendingInteraction = { type: "question", toolUseId: "toolu_1", questions: [{ question: "Pick a color?", options: [] }] }
+    mocks.submitUserQuestionAnswers.mockImplementation((_session, _tool, _answer, _unanswered, { signal, onWaiting }) => new Promise((resolve) => {
+      onWaiting(true)
+      signal.addEventListener("abort", () => { onWaiting(false); resolve({ ok: false, gone: false }) })
+    }))
+    render(<ChatInput agentKind="claude" />)
+    send("make it teal")
+    expect(await screen.findByText(/Can’t connect right now/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.getByLabelText("Message")).toHaveValue("make it teal"))
+    expect(screen.queryByText(/Can’t connect right now/)).not.toBeInTheDocument()
+    expect(mocks.sendMessage).not.toHaveBeenCalled()
+  })
+
   it("answers the first question with the typed text for an agent that cannot take a chat reply", async () => {
     mocks.pendingInteraction = { type: "question", toolUseId: "q-1", questions: [{ question: "Pick a color?", options: [] }] }
     mocks.submitUserQuestionAnswers.mockResolvedValue({ ok: true, gone: false })
     render(<ChatInput agentKind="codex" />)
     send("Blue")
-    await waitFor(() => expect(mocks.submitUserQuestionAnswers).toHaveBeenCalledWith("s1", "q-1", { "Pick a color?": "Blue" }))
+    await waitFor(() => expect(mocks.submitUserQuestionAnswers).toHaveBeenCalledWith("s1", "q-1", { "Pick a color?": "Blue" }, undefined, expect.objectContaining({ signal: expect.any(AbortSignal) })))
   })
 
   it("explains a missing agent before anything is sent", async () => {
