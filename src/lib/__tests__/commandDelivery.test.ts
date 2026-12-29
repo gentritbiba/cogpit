@@ -10,7 +10,7 @@ import { DELIVERY_PATIENCE_MS, __resetDeliveriesForTest, deliverCommand, deliver
 const offline = () => Promise.reject(new TypeError("Failed to fetch"))
 const accepted = () => Promise.resolve(Response.json({ success: true }, { status: 202 }))
 const gateway = (headers: HeadersInit) => Promise.resolve(new Response("{}", { status: 502, headers }))
-const sent = () => mocks.authFetch.mock.calls.map(([, init]) => JSON.parse(init.body) as { commandId: string; message: string })
+const sent = () => mocks.authFetch.mock.calls.map(([, init]) => JSON.parse(init.body) as { commandId: string; message: string; repeated?: true })
 const send = (message: string, options: { signal?: AbortSignal; onWaiting?: (waiting: boolean) => void } = {}, sessionId = "s1") => {
   const signal = options.signal ?? new AbortController().signal
   return sendInOrder(sessionId, { signal, pin: pin() }, (deadline) => deliverCommand("/api/send-message", { sessionId, message }, { ...options, signal, deadline }))
