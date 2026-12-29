@@ -39,8 +39,13 @@ describe("BROWSER_CONTEXT_APPEND", () => {
     expect(BROWSER_CONTEXT_APPEND).toContain("signed-in accounts")
   })
 
-  it("teaches a manual handoff and the limits of panel awareness", () => {
-    expect(BROWSER_CONTEXT_APPEND).toContain("login, 2FA")
+  it("lets agents sign in with authorized credentials", () => {
+    expect(BROWSER_CONTEXT_APPEND).toContain("Sign in with credentials you have permission to use")
+    expect(BROWSER_CONTEXT_APPEND).toContain("Never ask for credentials in chat")
+  })
+
+  it("pauses for a requested or necessary handoff and explains panel awareness", () => {
+    expect(BROWSER_CONTEXT_APPEND).toContain("If the user wants or needs to take over")
     expect(BROWSER_CONTEXT_APPEND).toContain("pause browser actions")
     expect(BROWSER_CONTEXT_APPEND).toContain("Wait for their confirmation, select the handoff tab, take a fresh snapshot")
     expect(BROWSER_CONTEXT_APPEND).toContain("panel and your tool can select different tabs")

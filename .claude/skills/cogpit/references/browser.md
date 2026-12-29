@@ -45,9 +45,11 @@ keep explicit private names and report the browser actually used.
 
 ## Login and bot checks
 
-For login or 2FA, ask the user to log in inside the Browser panel, naming the
-browser and tab. Pause browser actions, wait for confirmation, select that tab,
-and take a fresh snapshot before continuing. Do not request credentials in chat.
+Sign in with credentials you have permission to use. Never ask for credentials
+in chat. If you lack credentials, need the user to approve a 2FA prompt, or
+the user wants to take over, name the browser and tab and ask them to finish
+the step in the Browser panel. Pause browser actions, wait for confirmation,
+select that tab, and take a fresh snapshot before continuing.
 
 Browsers are headless. Open a window only for a bot check that refuses headless
 Chromium. Close and relaunch that same browser using
