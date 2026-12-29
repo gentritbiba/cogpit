@@ -111,15 +111,15 @@ export function sendInOrder<T>(sessionId: string, { signal, pin }: { signal: Abo
 export function deliverCommand(url: string, body: Record<string, unknown>, { signal, onWaiting, pin = pinActiveDevice(), deadline = Date.now() + DELIVERY_PATIENCE_MS }: DeliveryOptions = {}): Promise<Response> {
   return tracked(pin.deviceId, async () => {
     const commandId = typeof body.commandId === "string" ? body.commandId : crypto.randomUUID()
-    const content = JSON.stringify({ ...body, commandId })
     let failure: unknown
     let delay = FIRST_RETRY_MS
     try {
       for (;;) {
         try {
-          const repeatable = !failure || await by(deadline, deliversOnce(url, pin, signal))
           // After a wait another account may be signed in, and must not send this one's message.
-          if (!repeatable || Date.now() >= deadline || !pin.current()) {
+          const allowed = () => Date.now() < deadline && pin.current()
+          const repeatable = allowed() && (!failure || await by(deadline, deliversOnce(url, pin, signal)))
+          if (!repeatable || !allowed()) {
             throw new Error(failure
               ? `Delivery could not be confirmed. Your draft is retained. Check receipt ${commandId} before sending again.`
               : "This was not sent. Your draft is retained.", { cause: failure })
@@ -127,7 +127,7 @@ export function deliverCommand(url: string, body: Record<string, unknown>, { sig
           const response = await authFetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: content,
+            body: JSON.stringify({ ...body, commandId, ...(failure !== undefined && url === ANSWER_URL && { repeated: true }) }),
             signal,
             pin,
           })

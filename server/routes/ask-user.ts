@@ -79,7 +79,8 @@ export function registerAskUserRoutes(
       answers?: unknown
       unanswered?: unknown
       commandId?: unknown
-    }>(req, res, async ({ sessionId, toolUseId, answers, unanswered, commandId }) => {
+      repeated?: unknown
+    }>(req, res, async ({ sessionId, toolUseId, answers, unanswered, commandId, repeated }) => {
       const receivedAt = Date.now()
       if (!sessionId || typeof sessionId !== "string") {
         sendJson(res, 400, { error: "sessionId is required" })
@@ -133,6 +134,11 @@ export function registerAskUserRoutes(
         const answer = fingerprint([sessionId, toolUseId, answers, unanswered ?? null])
         const earlier = key === null ? undefined : given.get(key)
         if (earlier && earlier.answer !== answer) return sendJson(res, 409, { error: "commandId was reused with another answer" })
+        // Its first attempt never arrived, so the agent may be asking something else by now.
+        if (repeated === true && !earlier && !runtime.listPendingQuestions(sessionId).some((question) => question.toolUseId === toolUseId)) {
+          sendJson(res, 404, { error: "Question not found or already answered" })
+          return
+        }
         // In the turn before the agent can act on the answer, and out again if it never took it.
         if (!earlier) refused = answeringTurn(req, authorized.sessionId, "question")
         const accepted = await (earlier?.outcome ?? (key === null ? give() : giveOnce(key, answer, give)))

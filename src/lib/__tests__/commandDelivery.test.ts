@@ -145,6 +145,7 @@ describe("deliverCommand", () => {
     const repeated = answer()
     await vi.advanceTimersByTimeAsync(1_000)
     expect((await repeated).ok).toBe(true)
+    expect(sent().slice(-2).map((body) => body.repeated)).toEqual([undefined, true])
   })
 
   it("sends nothing past its deadline, however slowly the machine says what it is", async () => {
@@ -157,6 +158,17 @@ describe("deliverCommand", () => {
     expect(mocks.authFetch).toHaveBeenCalledTimes(1)
     await expect(deliverCommand("/api/send-message", { sessionId: "s1", message: "hi" }, { deadline: Date.now() })).rejects.toThrow("This was not sent")
     expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops at its deadline while the machine stays out of reach", async () => {
+    mocks.authFetch.mockImplementation(offline)
+    mocks.hello.mockImplementation(offline)
+    const late = expect(deliverCommand("/api/send-message", { sessionId: "s1", message: "hi" }, { deadline: Date.now() + 15_000 })).rejects.toThrow("Delivery could not be confirmed")
+    await vi.advanceTimersByTimeAsync(15_100)
+    await late
+    const probes = mocks.hello.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.hello).toHaveBeenCalledTimes(probes)
   })
 
   it("asks a machine once, and this one never", async () => {

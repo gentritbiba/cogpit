@@ -159,6 +159,18 @@ describe("POST /api/ask-user-answer", () => {
     expect(answerQuestion).toHaveBeenCalledTimes(2)
   })
 
+  it("gives a repeated answer that never arrived before only to the question it names", async () => {
+    const answerQuestion = vi.fn(async () => TAKEN_BY_TURN)
+    const listPendingQuestions = vi.fn(() => [normalizeCopilotQuestion(copilotQuestion({ requestId: "q2" }))])
+    const runtimes = registryOf({ copilot: fakeRuntime("copilot", { answerQuestion, listPendingQuestions }) }, "copilot")
+    const repeat = (toolUseId: string) => post(runtimes, { sessionId: "copilot-1", toolUseId, answers: "Yes", commandId: `for-${toolUseId}`, repeated: true })
+
+    expect((await repeat("q1")).res._getStatus()).toBe(404)
+    expect(answerQuestion).not.toHaveBeenCalled()
+    expect((await repeat("q2")).res._getStatus()).toBe(200)
+    expect(answerQuestion).toHaveBeenCalledTimes(1)
+  })
+
   it("answers nothing for another account than the one it was meant to come from", async () => {
     const runtime = fakeRuntime("claude", { answerQuestion: vi.fn(async () => TAKEN_BY_TURN) })
     const { res } = await post(registryOf({ claude: runtime }), { sessionId: "s", toolUseId: "t", answers: "Yes" }, undefined, { [EXPECTED_ACCOUNT_HEADER]: "u_alice" })
