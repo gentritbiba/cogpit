@@ -402,11 +402,12 @@ function dispatch(
     currentProxyReq = proxyReq
     let abandoned = false
     let connected = false
-    // A direct route that fails gives way to the registered one, unless the device may already be acting on the request.
+    // A direct route that fails gives way to the registered one, but a request the device may already be acting on is not sent again.
     const leaveDirectLink = (): boolean => {
-      if (!link || (connected && !isRead) || currentProxyRes || responded || abandoned || invalidated || res.destroyed) return false
-      abandoned = true
+      if (!link || currentProxyRes || responded || abandoned || invalidated || res.destroyed) return false
       dropDirectLink(device.id, link)
+      if (connected && !isRead) return false
+      abandoned = true
       proxyReq.destroy()
       attempt(device, lease, allowRetry, reuse, null)
       return true

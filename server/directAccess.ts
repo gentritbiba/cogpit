@@ -56,6 +56,8 @@ let active: { server: Server; cert: string } | null = null
 
 /** Serve TLS connections on `server`'s port along with the plain ones. Returns what drops connections that never got going. */
 export function attachDirectAccess(server: Server): () => void {
+  // Bun reports a connection only with its first request, too late to look for TLS.
+  if (process.versions.bun) return () => {}
   const [serve] = server.listeners("connection") as ((socket: Socket) => void)[]
   const { key, cert } = selfSignedCertificate()
   // Only hubs come this way, and TLS 1.3 has no renegotiation to limit.

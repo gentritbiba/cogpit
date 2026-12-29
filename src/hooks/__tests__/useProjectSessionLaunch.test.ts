@@ -78,6 +78,32 @@ describe("useProjectSessionLaunch", () => {
     expect(dispatch).toHaveBeenLastCalledWith(pending("-repo", "/repo"))
   })
 
+  it("sends the first message under an account chosen just before, without looking anything up", async () => {
+    mockAuthFetch.mockReturnValue(new Promise(() => {}))
+    const { result } = renderHook(() => useProjectSessionLaunch({ ...baseOptions, pendingDirName: "-repo", pendingCwd: "/repo" }))
+    act(() => {
+      void result.current.pendingAgentKindChange("claude", "work")
+      void result.current.createAndSend("hello")
+    })
+    const [url, init] = mockAuthFetch.mock.calls[0]!
+    expect(url).toBe("/api/create-and-send")
+    expect(JSON.parse(init!.body as string)).toMatchObject({ dirName: "instance__work__-repo", instanceId: "work" })
+  })
+
+  it("leaves the account to the server until it has said which is the default", async () => {
+    mockAuthFetch.mockReturnValue(new Promise(() => {}))
+    const accountSent = async (defaultAccountId?: string) => {
+      mocks.fetchProviderUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId }])
+      await refreshAgentAvailability()
+      const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
+      await act(async () => result.current.handleStartNewSession("-repo", "/repo"))
+      act(() => { void result.current.createAndSend("hello") })
+      return JSON.parse(mockAuthFetch.mock.calls.at(-1)![1]!.body as string).instanceId
+    }
+    expect(await accountSent()).toBeUndefined()
+    expect(await accountSent("default")).toBe("default")
+  })
+
   it("starts a Claude project immediately", async () => {
     const { result } = renderHook(() => useProjectSessionLaunch(baseOptions))
 

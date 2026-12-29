@@ -315,4 +315,17 @@ describe("useTokenUsage", () => {
     expect(result.current.usage?.agentKind).toBe("codex")
     expect(result.current.usage?.fiveHour?.utilization).toBe(12)
   })
+
+  it("shows nothing for an account when an older server answers for the system login", async () => {
+    const answer = { available: true, usage: { rate_limits: { five_hour: { utilization: 99 } } } }
+    mockedAuthFetch.mockResolvedValue(jsonResponse(answer))
+    const old = renderHook(() => useTokenUsage("claude", "work"))
+    await vi.waitFor(() => expect(old.result.current.loading).toBe(false))
+    expect(old.result.current.usage).toBeNull()
+    old.unmount()
+
+    mockedAuthFetch.mockResolvedValue(jsonResponse({ ...answer, instanceId: "work" }))
+    const current = renderHook(() => useTokenUsage("claude", "work"))
+    await vi.waitFor(() => expect(current.result.current.usage?.fiveHour?.utilization).toBe(99))
+  })
 })

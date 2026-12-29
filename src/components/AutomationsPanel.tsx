@@ -7,7 +7,7 @@ import { useOfferedAgents } from "@/components/ChatInput/settings/modelOptions"
 import { useModelOptions } from "@/hooks/useModelOptions"
 import { authFetch } from "@/lib/auth"
 import { DEFAULT_AGENT_KIND, descriptorFor, projectDirNameFor, type AgentKind } from "@/lib/agents"
-import { chooseAgent, readAgentAvailability } from "@/lib/agents/availability"
+import { chooseAgent, defaultAccountFor, readAgentAvailability, useAgentAvailability } from "@/lib/agents/availability"
 import { copyToClipboard } from "@/lib/utils"
 import type { WorkspacePanelProps } from "@/plugin-api"
 import { WEEKDAYS, type AutomationDefinition, type AutomationRun, type AutomationSchedule, type AutomationTask, type Weekday } from "../../shared/contracts/automations"
@@ -42,7 +42,8 @@ interface Draft {
   prompt: string
   cwd: string
   agent: AgentKind
-  instanceId: string
+  /** Null until one is chosen: the agent's default account. */
+  instanceId: string | null
   model: string
   workspace: AutomationDefinition["workspace"]
   scheduleKind: "none" | "interval" | "daily"
@@ -65,7 +66,7 @@ function draftOf(task: AutomationTask | null, cwd: string | null): Draft {
     prompt: task?.prompt ?? "",
     cwd: task?.project.cwd ?? cwd ?? "",
     agent: task?.provider.agent ?? chooseAgent(readAgentAvailability(), [DEFAULT_AGENT_KIND]),
-    instanceId: task?.provider.instanceId ?? "default",
+    instanceId: task?.provider.instanceId ?? null,
     model: task?.provider.model ?? "",
     workspace: task?.workspace ?? "project",
     scheduleKind: schedule ? schedule.kind : task ? "none" : "daily",
@@ -82,13 +83,13 @@ function draftOf(task: AutomationTask | null, cwd: string | null): Draft {
   }
 }
 
-function definitionOf(draft: Draft): AutomationDefinition {
+function definitionOf(draft: Draft, instanceId: string): AutomationDefinition {
   const cwd = draft.cwd.trim()
   return {
     name: draft.name,
     prompt: draft.prompt,
     project: { dirName: projectDirNameFor(draft.agent, cwd), cwd },
-    provider: { agent: draft.agent, instanceId: draft.instanceId, ...(draft.model.trim() ? { model: draft.model.trim() } : {}) },
+    provider: { agent: draft.agent, instanceId, ...(draft.model.trim() ? { model: draft.model.trim() } : {}) },
     workspace: draft.workspace,
     schedule: draft.scheduleKind === "none" ? null : draft.scheduleKind === "interval"
       ? { kind: "interval", everyMinutes: draft.everyMinutes }
@@ -110,7 +111,9 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [instances, setInstances] = useState<Array<{ id: string; agent: AgentKind; label: string; retired?: boolean }>>([])
-  const models = useModelOptions(draft.agent, draft.instanceId)
+  const availability = useAgentAvailability()
+  const instanceId = draft.instanceId ?? defaultAccountFor(availability, draft.agent)
+  const models = useModelOptions(draft.agent, instanceId)
   const offeredAgents = useOfferedAgents(draft.agent, instances)
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }))
   useEffect(() => {
@@ -126,7 +129,7 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
         event.preventDefault()
         setSaving(true)
         setError(null)
-        void onSave(definitionOf(draft), draft.paused ? "paused" : "active").catch((failure: unknown) => setError(failure instanceof Error ? failure.message : "Could not save")).finally(() => setSaving(false))
+        void onSave(definitionOf(draft, instanceId), draft.paused ? "paused" : "active").catch((failure: unknown) => setError(failure instanceof Error ? failure.message : "Could not save")).finally(() => setSaving(false))
       }}
     >
       <label htmlFor={field("name")}>Name</label>
@@ -137,13 +140,13 @@ function TaskForm({ task, cwd, onSave, onCancel }: {
       <input id={field("cwd")} className={`${INPUT} font-mono`} value={draft.cwd} required placeholder="/path/to/project" onChange={(event) => set("cwd", event.target.value)} />
       <div className="grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-1">Provider
-          <select className={INPUT} value={draft.agent} onChange={(event) => setDraft((current) => ({ ...current, agent: event.target.value as AgentKind, instanceId: "default", model: "" }))}>
+          <select className={INPUT} value={draft.agent} onChange={(event) => setDraft((current) => ({ ...current, agent: event.target.value as AgentKind, instanceId: null, model: "" }))}>
             {offeredAgents.map((kind) => <option key={kind} value={kind}>{descriptorFor(kind).displayName}</option>)}
           </select>
         </label>
         <label className="flex flex-col gap-1">Account
-          <select className={INPUT} value={draft.instanceId} onChange={(event) => set("instanceId", event.target.value)}>
-            <option value="default">Default</option>
+          <select className={INPUT} value={instanceId} onChange={(event) => set("instanceId", event.target.value)}>
+            <option value="default">System login</option>
             {instances.filter((instance) => instance.agent === draft.agent && !instance.retired).map((instance) => <option key={instance.id} value={instance.id}>{instance.label}</option>)}
           </select>
         </label>

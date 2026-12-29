@@ -2,7 +2,7 @@ import { instanceDirName, splitInstanceDirName } from "../../shared/session/inst
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react"
 import { toast } from "sonner"
 import { useNewSession } from "@/hooks/useNewSession"
-import { agentAvailability, chooseAgent, isAgentSetUp, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
+import { agentAvailability, chooseAgent, defaultAccountFor, isAgentSetUp, loadAgentAvailability, noAgentSetUp, readAgentAvailability } from "@/lib/agents/availability"
 import { fetchStartFolder } from "@/lib/folders"
 import { dirNameToPath } from "@/lib/format"
 import { loadProjects } from "@/lib/projectsStore"
@@ -131,7 +131,18 @@ export function useProjectSessionLaunch({
   }, [sessions])
 
   /** The account and folder the pending session was begun in, to return to when its provider is switched back. */
-  const [begunIn, setBegunIn] = useState<{ dirName: string; folder?: string } | null>(null)
+  const [begunIn, setBegunIn] = useState<{ dirName: string; folder?: string; accountId?: string } | null>(null)
+
+  /** Opens the draft under an account: the chosen one, else the agent's default as far as the server has said it. */
+  const beginUnder = useCallback((nativeDirName: string, folder: string | undefined, accountId: string | undefined) => {
+    const agentKind = agentKindForDirName(nativeDirName)
+    const availability = readAgentAvailability()
+    const id = accountId ?? defaultAccountFor(availability, agentKind)
+    const settled = accountId !== undefined || agentAvailability(availability, agentKind)?.defaultAccountId !== undefined
+    const dirName = instanceDirName(id, nativeDirName)
+    beginNewSession(dirName, folder, settled && id === "default")
+    return dirName
+  }, [beginNewSession])
 
   /**
    * Resolves whether it started: not when the user moved on while it was
@@ -142,13 +153,10 @@ export function useProjectSessionLaunch({
     const resolved = await resolveStart(dirName, cwd, needsAgent)
     if (!isCurrent() || (needsAgent && !resolved.ready)) return false
     const { instanceId, nativeDirName } = splitInstanceDirName(resolved.dirName)
-    const info = agentAvailability(readAgentAvailability(), agentKindForDirName(resolved.dirName))
-    const id = instanceId !== "default" ? instanceId : accountId ?? info?.defaultAccountId ?? "default"
-    const target = { ...resolved, dirName: instanceDirName(id, nativeDirName) }
-    setBegunIn(target)
-    beginNewSession(target.dirName, target.folder)
+    const chosen = instanceId !== "default" ? instanceId : accountId
+    setBegunIn({ dirName: beginUnder(nativeDirName, resolved.folder, chosen), folder: resolved.folder, accountId: chosen })
     return true
-  }, [beginNewSession, claimStart, resolveStart])
+  }, [beginUnder, claimStart, resolveStart])
 
   const handleStartNewFolder = useCallback((cwd: string) => {
     const dirName = projectDirNameFor(defaultAgentKind, cwd)
@@ -168,6 +176,11 @@ export function useProjectSessionLaunch({
   const handlePendingSessionAgentChange = useCallback(async (agentKind: AgentKind, accountId?: string) => {
     if (!pendingDirName || creatingSession) return
     const isCurrent = claimStart()
+    // Another account of the same agent needs nothing looked up, so a message sent right after already goes under it.
+    if (accountId !== undefined && pendingCwd !== null && agentKindForDirName(pendingDirName) === agentKind) {
+      beginUnder(splitInstanceDirName(pendingDirName).nativeDirName, pendingCwd, accountId)
+      return
+    }
     const folder = pendingCwd
       ?? await projectPathOf(pendingDirName)
       ?? (descriptorForDirName(pendingDirName).dirName.lossy ? null : dirNameToPath(pendingDirName))
@@ -178,12 +191,9 @@ export function useProjectSessionLaunch({
     }
     const origin = begunIn
     const original = origin?.folder === folder && agentKindForDirName(origin.dirName) === agentKind
-    const id = accountId ?? agentAvailability(readAgentAvailability(), agentKind)?.defaultAccountId ?? "default"
-    const dirName = original && !accountId
-      ? origin.dirName
-      : instanceDirName(id, splitInstanceDirName(await dirNameFor(agentKind, folder)).nativeDirName)
-    if (isCurrent()) beginNewSession(dirName, folder)
-  }, [pendingDirName, pendingCwd, creatingSession, begunIn, claimStart, projectPathOf, dirNameFor, beginNewSession])
+    const dirName = original && !accountId ? origin.dirName : await dirNameFor(agentKind, folder)
+    if (isCurrent()) beginUnder(splitInstanceDirName(dirName).nativeDirName, folder, accountId ?? (original ? origin.accountId : undefined))
+  }, [pendingDirName, pendingCwd, creatingSession, begunIn, claimStart, projectPathOf, dirNameFor, beginUnder])
 
   /** A message on its way settles the provider: a switch still being worked out is dropped. */
   const createSession = newSession.createAndSend

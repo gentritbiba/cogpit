@@ -146,12 +146,15 @@ describe("a tunnelled device on the hub's own network", () => {
     expect(await cameDirect()).toBe(false)
   })
 
-  it("does not repeat a write the device may have taken", async () => {
+  it("does not repeat a write the device may have taken, and sends the next one over the tunnel", async () => {
     await untilDirect()
     seen = []
     respond = (req) => req.socket.destroy()
     expect((await call("/api/thing", { method: "POST" }, "{}")).status).toBe(502)
     expect(seen).toHaveLength(1)
+    respond = (_req, res) => res.end("ok")
+    expect((await call("/api/thing", { method: "POST" }, "{}")).status).toBe(200)
+    expect(seen.map(({ direct }) => direct)).toEqual([true, false])
   })
 
   it("repeats a read over the tunnel when the direct route drops it", async () => {
@@ -297,6 +300,18 @@ describe("the device's port", () => {
     expect(directAccess()).toBeNull()
     drop()
     await new Promise((resolve) => local.close(resolve))
+  })
+
+  it("is left alone under Bun, whose connections arrive with a request already read from them", async () => {
+    Object.defineProperty(process.versions, "bun", { value: "1.4.3", configurable: true })
+    const underBun = http.createServer()
+    const listeners = underBun.listeners("connection")
+    try {
+      attachDirectAccess(underBun)
+      expect(underBun.listeners("connection")).toEqual(listeners)
+    } finally {
+      delete (process.versions as Record<string, string | undefined>).bun
+    }
   })
 
   it("speaks TLS 1.3 only", async () => {

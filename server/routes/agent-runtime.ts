@@ -24,7 +24,7 @@ export function registerAgentRuntimeRoutes(use: UseFn): void {
       const target = !id || id === "default" ? runtime : allRuntimes().find((item) => item.kind === runtime.kind && item.instanceId === id)
       if (!target) return sendJson(res, 404, { error: "Account not found" })
       void target.describeRuntime(searchParams.get("refresh") === "1").then(
-        (snapshot) => { sendJson(res, 200, snapshot as Record<string, unknown>) },
+        (snapshot) => { sendJson(res, 200, { ...snapshot as Record<string, unknown>, ...(target.instanceId && { instanceId: target.instanceId }) }) },
         (error) => {
           sendJson(res, 502, {
             available: false,

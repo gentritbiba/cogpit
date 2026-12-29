@@ -171,11 +171,14 @@ export function useNewSession({
   const pendingDirNameRef = useRef<string | null>(null)
   /** The exact cwd selected for the pending session, when known. */
   const pendingCwdRef = useRef<string | null>(null)
+  /** The system login is meant, rather than an account nobody has settled, which the server picks. */
+  const systemLoginRef = useRef(false)
 
   /** Instantly show the empty chat view for a new session (no backend call). */
   const handleNewSession = useCallback(
-    (dirName: string, cwd?: string) => {
+    (dirName: string, cwd?: string, systemLogin = false) => {
       pendingDirNameRef.current = dirName
+      systemLoginRef.current = systemLogin
       pendingCwdRef.current = cwd ?? null
       setCreateError(null)
       setCreatingSession(false)
@@ -236,9 +239,10 @@ export function useNewSession({
       try {
         const descriptor = descriptorFor(agentKind)
         const { capabilities } = descriptor
+        const { instanceId } = splitInstanceDirName(dirName)
         const requestBody = {
           dirName,
-          instanceId: splitInstanceDirName(dirName).instanceId,
+          instanceId: instanceId !== "default" || systemLoginRef.current ? instanceId : undefined,
           // A lossy dirName cannot be decoded back to the cwd, so the server
           // has to be told it.
           cwd: descriptor.dirName.lossy ? (cwd ?? undefined) : undefined,

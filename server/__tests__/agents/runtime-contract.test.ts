@@ -535,6 +535,15 @@ describe("agent asymmetries the registry must not flatten", () => {
       .resolves.toEqual({ delivery: "busy" })
   })
 
+  it("matches a Copilot answer by its words, unless it must be for the question it names", async () => {
+    copilot.isSessionActive.mockReturnValue(true)
+    copilot.getPendingUserInputs.mockReturnValue([{ sessionId: "c1", requestId: "q2", question: "Next?", allowFreeform: true, askedAt: 1 }])
+    await expect(runtimeFor("copilot").answerQuestion("c1", "q1", "Yes", undefined, true)).resolves.toBeNull()
+    expect(copilot.answerUserInput).not.toHaveBeenCalled()
+    await expect(runtimeFor("copilot").answerQuestion("c1", "q1", "Yes")).resolves.toEqual({ message: null })
+    await expect(runtimeFor("copilot").answerQuestion("c1", "q2", "Yes", undefined, true)).resolves.toEqual({ message: null })
+  })
+
   it("has no question channel for Codex", async () => {
     expect(runtimeFor("codex").listPendingQuestions()).toEqual([])
     await expect(runtimeFor("codex").answerQuestion("t1", "q1", "yes")).resolves.toBeNull()

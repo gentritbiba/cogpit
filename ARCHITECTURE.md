@@ -283,8 +283,12 @@ A browser may reach its machine over a tunnel or a phone's signal, so:
 
 - `server/compression.ts` gzips JSON, text and event streams. Each event is flushed as it
   is written. The hub proxy forwards the browser's `Accept-Encoding` and pipes the
-  device's compressed bytes through.
-  A stream that replays a file waits for a slow reader with `drained`
+  device's compressed bytes through, except between a browser on the hub's own machine
+  and a device it reaches directly.
+- `server/hub/directLink.ts` finds the direct route to a tunnelled device on the same
+  network, over the TLS that `server/directAccess.ts` adds to the server's port. A device
+  running on Bun offers none and keeps its registered address.
+- A stream that replays a file waits for a slow reader with `drained`
   (`server/lib/drained.ts`).
 - Every event stream writes `STREAM_HEARTBEAT_FRAME` on connect and every
   `STREAM_HEARTBEAT_MS` (`shared/contracts/streamHeartbeat.ts`). A client follows its

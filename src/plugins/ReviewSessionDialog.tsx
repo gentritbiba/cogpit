@@ -7,7 +7,7 @@ import { useOfferedAgents } from "@/components/ChatInput/settings/modelOptions"
 import { useModelOptions } from "@/hooks/useModelOptions"
 import { authFetch } from "@/lib/auth"
 import { AGENT_KINDS, descriptorFor, type AgentKind } from "@/lib/agents"
-import { setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
+import { defaultAccountFor, setUpAgents, useAgentAvailability } from "@/lib/agents/availability"
 import type { ReviewSessionInput } from "./runtimeClient"
 
 const INPUT = "w-full rounded border bg-background px-2 py-1 text-sm"
@@ -30,9 +30,11 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
   const id = useId()
   const guide = request.purpose === "guide"
   const [chosenAgent, setAgent] = useState<AgentKind | null>(null)
-  const ready = setUpAgents(useAgentAvailability()).filter((kind) => WORKTREE_AGENTS.includes(kind))
+  const availability = useAgentAvailability()
+  const ready = setUpAgents(availability).filter((kind) => WORKTREE_AGENTS.includes(kind))
   const agent = chosenAgent ?? [...ready, ...WORKTREE_AGENTS][0]!
-  const [instanceId, setInstanceId] = useState("default")
+  const [chosenAccount, setInstanceId] = useState<string | null>(null)
+  const instanceId = chosenAccount ?? defaultAccountFor(availability, agent)
   const [model, setModel] = useState("")
   const [instruction, setInstruction] = useState("")
   const [instances, setInstances] = useState<Array<{ id: string; agent: AgentKind; label: string; retired?: boolean }>>([])
@@ -69,13 +71,13 @@ export function ReviewSessionDialog({ pluginName, request, projectPath, start, o
       <div className="flex flex-col gap-2 text-sm">
         <div className="grid grid-cols-2 gap-2">
           <label className="flex flex-col gap-1">Provider
-            <select className={INPUT} value={agent} disabled={starting} onChange={(event) => { setAgent(event.target.value as AgentKind); setInstanceId("default"); setModel("") }}>
+            <select className={INPUT} value={agent} disabled={starting} onChange={(event) => { setAgent(event.target.value as AgentKind); setInstanceId(null); setModel("") }}>
               {offeredAgents.filter((kind) => WORKTREE_AGENTS.includes(kind)).map((kind) => <option key={kind} value={kind}>{descriptorFor(kind).displayName}</option>)}
             </select>
           </label>
           <label className="flex flex-col gap-1">Account
             <select className={INPUT} value={instanceId} disabled={starting} onChange={(event) => setInstanceId(event.target.value)}>
-              <option value="default">Default</option>
+              <option value="default">System login</option>
               {instances.filter((instance) => instance.agent === agent && !instance.retired).map((instance) => <option key={instance.id} value={instance.id}>{instance.label}</option>)}
             </select>
           </label>

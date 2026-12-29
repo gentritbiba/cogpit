@@ -129,16 +129,12 @@ export function registerAskUserRoutes(
           if (old.receipt.sessionId !== sessionId || old.payload.questionId !== toolUseId || fingerprint(old.payload.answerInput) !== fingerprint(answers)) return sendJson(res, 409, { error: "commandId was reused with another answer" })
           return sendJson(res, 202, { ok: true, receipt: old.receipt })
         }
-        const give = () => runtime.answerQuestion(sessionId, toolUseId, answers, unanswered)
+        // A repeat whose first attempt never arrived may find the agent asking something else.
+        const give = () => runtime.answerQuestion(sessionId, toolUseId, answers, unanswered, ...(repeated === true ? [true] as const : []))
         const key = typeof commandId === "string" ? `${commandScope(req)}\n${commandId}` : null
         const answer = fingerprint([sessionId, toolUseId, answers, unanswered ?? null])
         const earlier = key === null ? undefined : given.get(key)
         if (earlier && earlier.answer !== answer) return sendJson(res, 409, { error: "commandId was reused with another answer" })
-        // Its first attempt never arrived, so the agent may be asking something else by now.
-        if (repeated === true && !earlier && !runtime.listPendingQuestions(sessionId).some((question) => question.toolUseId === toolUseId)) {
-          sendJson(res, 404, { error: "Question not found or already answered" })
-          return
-        }
         // In the turn before the agent can act on the answer, and out again if it never took it.
         if (!earlier) refused = answeringTurn(req, authorized.sessionId, "question")
         const accepted = await (earlier?.outcome ?? (key === null ? give() : giveOnce(key, answer, give)))

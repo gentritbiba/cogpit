@@ -54,4 +54,11 @@ describe("the review session's provider", () => {
 
     expect(await providerSelect()).toEqual({ value: "codex", offered: ["claude", "codex"] })
   })
+
+  it("starts on the agent's default account", async () => {
+    mocks.providerUpdates.mockResolvedValue([{ ...makeProviderUpdateInfo({ provider: "claude" }), defaultAccountId: "work" }])
+    mocks.instances = [{ id: "work", agent: "claude", label: "Work" }]
+    await providerSelect()
+    expect(screen.getByLabelText<HTMLSelectElement>("Account").value).toBe("work")
+  })
 })

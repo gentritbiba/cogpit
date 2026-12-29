@@ -27,10 +27,7 @@ export function registerProviderUpdateRoutes(use: UseFn) {
     if (url.pathname !== "/") return next()
 
     try {
-      const providers = (await getProviderUpdates()).map((info) => {
-        const defaultAccountId = orchestrationStore().defaultAccount(info.provider)
-        return defaultAccountId === "default" ? info : { ...info, defaultAccountId }
-      })
+      const providers = (await getProviderUpdates()).map((info) => ({ ...info, defaultAccountId: orchestrationStore().defaultAccount(info.provider) }))
       sendJson(res, 200, { providers })
     } catch (err) {
       sendJson(res, 500, { error: String(err) })

@@ -60,7 +60,8 @@ export function useTokenUsage(agentKind: AgentKind = DEFAULT_AGENT_KIND, instanc
 
       const data = await res.json() as Record<string, unknown>
       if (!isCurrentRequest()) return
-      const mapped = read(data)
+      // An older server ignores the account and answers for the system login.
+      const mapped = instanceId === "default" || data.instanceId === instanceId ? read(data) : null
       setAvailable(mapped !== null)
       setUsage(mapped ? { ...mapped, agentKind, fetchedAt: Date.now() } : null)
     } catch {
