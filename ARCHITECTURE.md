@@ -291,8 +291,9 @@ A browser may reach its machine over a tunnel or a phone's signal, so:
   `EventSource` with `StreamHeartbeat` (`src/lib/streamHeartbeat.ts`) and reconnects when
   the beats stop, which is how it notices a connection that died without an error.
 - `deliverCommand` (`src/lib/commandDelivery.ts`) keeps a command until the connection is
-  back, under one durable command id, for up to `DELIVERY_PATIENCE_MS`. A machine from
-  before v3.1.0 ignores that id, so it is never sent a command twice. `sendInOrder` keeps a
+  back, under one durable command id, for up to `DELIVERY_PATIENCE_MS`. Before it
+  repeats one, it reads from a remote machine's `/api/hello` that repeats are taken once
+  (`sessionApi` 2 for messages, `answerReceipts` for answers). `sendInOrder` keeps a
   session's messages in the order they were written; an answer to a question does not wait
   for them. Both are pinned to the machine and account they started on: the hub and the
   command routes refuse them for another account (`server/lib/expectedAccount.ts`).

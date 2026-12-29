@@ -132,6 +132,33 @@ describe("deliverCommand", () => {
     expect(onWaiting.mock.calls).toEqual([[true], [false]])
   })
 
+  it("repeats an answer only to a machine that takes a repeated one once", async () => {
+    const answer = () => deliverCommand("/api/ask-user-answer", { sessionId: "s1", toolUseId: "t1", answers: "Yes" })
+    mocks.authFetch.mockImplementationOnce(offline).mockImplementation(accepted)
+    const refused = expect(answer()).rejects.toThrow("Delivery could not be confirmed")
+    await vi.advanceTimersByTimeAsync(1_000)
+    await refused
+    expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+
+    mocks.hello.mockImplementation(() => Promise.resolve(Response.json({ sessionApi: 2, answerReceipts: 1 })))
+    mocks.authFetch.mockImplementationOnce(offline)
+    const repeated = answer()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect((await repeated).ok).toBe(true)
+  })
+
+  it("sends nothing past its deadline, however slowly the machine says what it is", async () => {
+    mocks.authFetch.mockImplementation(offline)
+    mocks.hello.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(Response.json({ sessionApi: 2 })), 60_000)))
+    const late = expect(deliverCommand("/api/send-message", { sessionId: "s1", message: "hi" }, { deadline: Date.now() + 15_000 })).rejects.toThrow("Delivery could not be confirmed")
+    await vi.advanceTimersByTimeAsync(15_000)
+    await late
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+    await expect(deliverCommand("/api/send-message", { sessionId: "s1", message: "hi" }, { deadline: Date.now() })).rejects.toThrow("This was not sent")
+    expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+  })
+
   it("asks a machine once, and this one never", async () => {
     mocks.authFetch.mockImplementationOnce(offline).mockImplementationOnce(offline).mockImplementation(accepted)
     const remote = send("hi")

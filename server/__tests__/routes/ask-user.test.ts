@@ -126,8 +126,7 @@ function makeReqRes(body: string, method = "POST") {
   return { req, res, next, simulate }
 }
 
-async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string, headers: Record<string, string> = {}) {
-  const handler = buildHandler("/api/ask-user-answer", runtimes)
+async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string, headers: Record<string, string> = {}, handler = buildHandler("/api/ask-user-answer", runtimes)) {
   const { req, res, next, simulate } = makeReqRes(
     typeof body === "string" ? body : JSON.stringify(body),
   )
@@ -145,6 +144,21 @@ async function post(runtimes: QuestionRuntimes, body: unknown, guestOf?: string,
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe("POST /api/ask-user-answer", () => {
+  it("gives a running turn a repeated answer once, though it has asked its next question", async () => {
+    const answerQuestion = vi.fn(async () => TAKEN_BY_TURN)
+    const runtimes = registryOf({ copilot: fakeRuntime("copilot", { answerQuestion }) }, "copilot")
+    const handler = buildHandler("/api/ask-user-answer", runtimes)
+    const answer = (commandId: string, answers: string) => post(runtimes, { sessionId: "s", toolUseId: "q1", answers, commandId }, undefined, {}, handler)
+
+    for (const { res } of await Promise.all([answer("command-1", "Yes"), answer("command-1", "Yes")])) expect(res._getStatus()).toBe(200)
+    expect((await answer("command-1", "Yes")).res._getData()).toEqual({ ok: true })
+    expect(answerQuestion).toHaveBeenCalledTimes(1)
+
+    expect((await answer("command-1", "No")).res._getStatus()).toBe(409)
+    await answer("command-2", "Yes")
+    expect(answerQuestion).toHaveBeenCalledTimes(2)
+  })
+
   it("answers nothing for another account than the one it was meant to come from", async () => {
     const runtime = fakeRuntime("claude", { answerQuestion: vi.fn(async () => TAKEN_BY_TURN) })
     const { res } = await post(registryOf({ claude: runtime }), { sessionId: "s", toolUseId: "t", answers: "Yes" }, undefined, { [EXPECTED_ACCOUNT_HEADER]: "u_alice" })

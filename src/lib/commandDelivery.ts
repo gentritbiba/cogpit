@@ -6,6 +6,7 @@ export const DELIVERY_PATIENCE_MS = 10 * 60_000
 const FIRST_RETRY_MS = 500
 const MAX_RETRY_MS = 10_000
 const REACHABLE_EVENT = "cogpit-device-reachable"
+const ANSWER_URL = "/api/ask-user-answer"
 /** The `sessionApi` a machine names in its hello since it keeps durable commands. */
 const DURABLE_SESSION_API = 2
 
@@ -22,7 +23,7 @@ export interface DeliveryOptions {
 /** The last message on its way to each session. */
 const lines = new Map<string, Promise<unknown>>()
 const underway = new Set<{ deviceId: string; settled: Promise<unknown> }>()
-/** Machines known to deliver a repeated command id once. */
+/** Machines known to deliver a repeated command id once, per route. */
 const durable = new Set<string>()
 
 /** Nothing reached the machine: a gateway in between answered for it, or the hub could not reach it. */
@@ -63,20 +64,27 @@ async function tracked<T>(deviceId: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Whether a command may be sent again after its answer was lost. Machines before v3.1.0 ignore command ids and would deliver it twice. */
-async function deliversOnce(pin: DevicePin, signal?: AbortSignal): Promise<boolean> {
+/** Whether a command may be sent again after its answer was lost. An older machine ignores the command id and would act on it twice. */
+async function deliversOnce(url: string, pin: DevicePin, signal?: AbortSignal): Promise<boolean> {
   if (pin.deviceId === LOCAL_DEVICE_ID) return true
-  const machine = `${pin.deviceId}@${pin.revision}`
+  const machine = `${pin.deviceId}@${pin.revision}${url}`
   if (durable.has(machine)) return true
   const response = await authFetch("/api/hello", { pin, signal })
   if (isUnreachable(response)) throw new TypeError("The machine could not be reached")
-  const hello = response.ok ? await response.json() as { sessionApi?: number } : {}
-  if ((hello.sessionApi ?? 0) < DURABLE_SESSION_API) return false
+  const hello = response.ok ? await response.json() as { sessionApi?: number; answerReceipts?: number } : {}
+  if (url === ANSWER_URL ? !hello.answerReceipts : (hello.sessionApi ?? 0) < DURABLE_SESSION_API) return false
   durable.add(machine)
   return true
 }
 
-/** Runs `send` once every message sent to the session before it is through, or not at all if that takes past its deadline. */
+/** What `work` resolves to, or undefined if it takes past `deadline`. */
+function by<T>(deadline: number, work: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout>
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, deadline - Date.now(), undefined) })
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
+/** Runs `send` once every message sent to the session before it is through, or its deadline has passed. */
 export function sendInOrder<T>(sessionId: string, { signal, pin }: { signal: AbortSignal; pin: DevicePin }, send: (deadline: number) => Promise<T>): Promise<T> {
   return tracked(pin.deviceId, async () => {
     const deadline = Date.now() + DELIVERY_PATIENCE_MS
@@ -87,10 +95,7 @@ export function sendInOrder<T>(sessionId: string, { signal, pin }: { signal: Abo
     lines.set(line, place)
     void place.then(() => { if (lines.get(line) === place) lines.delete(line) })
     try {
-      if (ahead) {
-        await pause(DELIVERY_PATIENCE_MS, { signal, until: ahead })
-        if (Date.now() >= deadline || !pin.current()) throw new Error("This was not sent. Your draft is retained.")
-      }
+      if (ahead) await pause(DELIVERY_PATIENCE_MS, { signal, until: ahead })
       return await send(deadline)
     } finally {
       leave()
@@ -112,9 +117,12 @@ export function deliverCommand(url: string, body: Record<string, unknown>, { sig
     try {
       for (;;) {
         try {
+          const repeatable = !failure || await by(deadline, deliversOnce(url, pin, signal))
           // After a wait another account may be signed in, and must not send this one's message.
-          if (failure && (Date.now() >= deadline || !pin.current() || !await deliversOnce(pin, signal))) {
-            throw new Error(`Delivery could not be confirmed. Your draft is retained. Check receipt ${commandId} before sending again.`, { cause: failure })
+          if (!repeatable || Date.now() >= deadline || !pin.current()) {
+            throw new Error(failure
+              ? `Delivery could not be confirmed. Your draft is retained. Check receipt ${commandId} before sending again.`
+              : "This was not sent. Your draft is retained.", { cause: failure })
           }
           const response = await authFetch(url, {
             method: "POST",

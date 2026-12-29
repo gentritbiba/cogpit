@@ -31,10 +31,27 @@ const DEFAULT_RUNTIMES: QuestionRuntimes = {
   resolveSessionAgent: defaultResolveSessionAgent,
 }
 
+/** How long an answer is remembered; longer than a browser goes on repeating it. */
+const ANSWER_MEMORY_MS = 15 * 60_000
+
 export function registerAskUserRoutes(
   use: UseFn,
   runtimes: QuestionRuntimes = DEFAULT_RUNTIMES,
 ) {
+  /**
+   * What the agent made of each answer, by command. A running turn keeps no
+   * receipt, and may ask its next question before an answer is repeated, which
+   * must not answer that one too.
+   */
+  const given = new Map<string, { at: number; answer: string; outcome: ReturnType<AgentRuntime["answerQuestion"]> }>()
+  const giveOnce = (key: string, answer: string, give: () => ReturnType<AgentRuntime["answerQuestion"]>) => {
+    const now = Date.now()
+    for (const [old, { at }] of given) if (now - at > ANSWER_MEMORY_MS) given.delete(old)
+    const outcome = give()
+    given.set(key, { at: now, answer, outcome })
+    return outcome
+  }
+
   /**
    * GET /api/user-questions — every question currently blocking a session the
    * caller may see, grouped by session.
@@ -111,16 +128,21 @@ export function registerAskUserRoutes(
           if (old.receipt.sessionId !== sessionId || old.payload.questionId !== toolUseId || fingerprint(old.payload.answerInput) !== fingerprint(answers)) return sendJson(res, 409, { error: "commandId was reused with another answer" })
           return sendJson(res, 202, { ok: true, receipt: old.receipt })
         }
+        const give = () => runtime.answerQuestion(sessionId, toolUseId, answers, unanswered)
+        const key = typeof commandId === "string" ? `${commandScope(req)}\n${commandId}` : null
+        const answer = fingerprint([sessionId, toolUseId, answers, unanswered ?? null])
+        const earlier = key === null ? undefined : given.get(key)
+        if (earlier && earlier.answer !== answer) return sendJson(res, 409, { error: "commandId was reused with another answer" })
         // In the turn before the agent can act on the answer, and out again if it never took it.
-        refused = answeringTurn(req, authorized.sessionId, "question")
-        const accepted = await runtime.answerQuestion(sessionId, toolUseId, answers, unanswered)
+        if (!earlier) refused = answeringTurn(req, authorized.sessionId, "question")
+        const accepted = await (earlier?.outcome ?? (key === null ? give() : giveOnce(key, answer, give)))
         if (!accepted) {
           refused()
           sendJson(res, 404, { error: "Question not found or already answered" })
           return
         }
         if (accepted.message === null) {
-          reportSessionEvent(req, "session.answer", session, { toolUseId, answers, ...(unanswered && { unanswered }) })
+          if (!earlier) reportSessionEvent(req, "session.answer", session, { toolUseId, answers, ...(unanswered && { unanswered }) })
         } else {
           if (commandId !== undefined) {
             const receipt = await admitSessionCommand({ sessionId, commandId, request: { ...accepted.message, filePath }, req, runtime, answer: accepted, answerInput: answers })
